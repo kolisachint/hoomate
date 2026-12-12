@@ -1,0 +1,141 @@
+import HoomateCore
+import SwiftUI
+
+/// A channel: its feed, where you ask, and its tasks.
+struct ChannelScreen: View {
+    @Environment(Store.self) private var store
+    let channelId: String
+    @Binding var path: [Route]
+    @State private var showTasks = false
+
+    var body: some View {
+        let channel = store.channel(channelId)
+        let tasks = store.tasks(in: channelId)
+        VStack(spacing: 0) {
+            Picker("View", selection: $showTasks) {
+                Text("Chat").tag(false)
+                Text(tasks.isEmpty ? "Tasks" : "Tasks (\(tasks.count))").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .accessibilityIdentifier("channel.view")
+            if showTasks {
+                TaskList(tasks: tasks) { path.append(.task($0)) }
+            } else {
+                feed(tasks: tasks)
+            }
+        }
+        .navigationTitle(channel?.name ?? "Channel")
+        .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
+    }
+
+    private func feed(tasks: [TaskInfo]) -> some View {
+        let messages = store.feed(channelId)
+        let byId = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if messages.isEmpty {
+                        Text("Ask anything here. A task starts for it, and it shows up below.")
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 24)
+                    }
+                    ForEach(messages, id: \.id) { message in
+                        VStack(alignment: .leading, spacing: 8) {
+                            MessageBubble(message: message)
+                            if message.card, let id = message.taskId, let task = byId[id] {
+                                TaskCard(task: task) { path.append(.task(id)) }
+                            }
+                        }
+                        .id(message.id)
+                    }
+                }
+                .padding(16)
+            }
+            .defaultScrollAnchor(.bottom)
+            .onChange(of: messages.last?.id) { _, last in
+                if let last { withAnimation { proxy.scrollTo(last, anchor: .bottom) } }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Composer(placeholder: "Ask in \(store.channel(channelId)?.name ?? "this channel")") {
+                store.ask(channel: channelId, text: $0)
+            }
+        }
+    }
+}
+
+/// A task under the message about it: its state, and its question when it waits on you.
+struct TaskCard: View {
+    let task: TaskInfo
+    let open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    StatusDot(status: task.state)
+                    Text(task.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.leading)
+                    Spacer()
+                    Text(task.stateLabel)
+                        .font(.caption)
+                        .foregroundStyle(Palette.color(task.state))
+                }
+                if let ask = task.ask, task.state == .needsYou {
+                    Text(ask.question)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(
+                        task.state == .needsYou ? Palette.needsYou : Color(.separator), lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("card.\(task.id)")
+    }
+}
+
+/// The channel's tasks: the open ones first, newest first.
+struct TaskList: View {
+    let tasks: [TaskInfo]
+    let open: (String) -> Void
+
+    var body: some View {
+        List {
+            if tasks.isEmpty {
+                Text("No tasks yet.").foregroundStyle(.secondary)
+            }
+            ForEach(tasks, id: \.id) { task in
+                Button { open(task.id) } label: {
+                    HStack(spacing: 10) {
+                        StatusDot(status: task.state)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(task.title).foregroundStyle(.primary)
+                            Text(task.stateLabel)
+                                .font(.caption)
+                                .foregroundStyle(Palette.color(task.state))
+                        }
+                        Spacer()
+                        Text(ago(thenMs: task.updatedAtMs, nowMs: Int64(Date().timeIntervalSince1970 * 1000)))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(minHeight: 44)
+                }
+            }
+        }
+        .listStyle(.plain)
+    }
+}

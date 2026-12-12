@@ -1,0 +1,15 @@
+[package]
+name = "hoomate-engine"
+description = "Workers for hoomate tasks: drives hoocode's app-server (one per channel folder, one thread per task), plus a scripted engine for demos and tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+hoomate-protocol.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

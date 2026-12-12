@@ -1,0 +1,142 @@
+# hoomate design
+
+hoomate is a personal agent app: one person and a swarm of agents, on the person's own laptop.
+It works like Claude Duet. You ask in a channel; a task starts for it; a worker does the work;
+when the task needs you it waits with its question and answer buttons, and you answer from
+whichever device is in your hand.
+
+This page is the design of v1 as built: the parts, the protocol, the decisions and what is
+deferred. Code layout: [../maps/packages.md](../maps/packages.md).
+
+## The tree
+
+```
+workstation            the laptop that runs the host (one per host)
+  group                grouping only, such as Family or Code
+    channel            where you work: a feed, a folder, standing instructions (AGENTS.md)
+      task             one piece of work: its state, its question, its thread, as text
+        session        the hoocode session behind the task, hidden (1:1 with the task)
+```
+
+- **Home** is the channel to ask in when you don't know where a thing belongs. It sits at the top
+  of the tree with its tasks right under it.
+- A **task** has four states, as in Duet: Working, Needs you, Stopped, Done. Needs you is amber
+  everywhere: the dot, the counts on folded branches, the Needs you filter.
+- A task waits on at most one **ask**: an approval (a command or a file change the worker wants),
+  a question, or finished work to look over. Each ask carries its answer buttons; a reply in
+  words also answers a question.
+- The **session** stays hidden. A task shows the line that opens it in the hoocode TUI
+  (`cd <folder> && hoocode --session <id>`) with a Copy button. Session integration in the apps
+  is deferred.
+
+## The parts
+
+```
+ iPhone (SwiftUI)        Mac / Linux (GPUI)          terminal
+   hoomate-ffi                 │                     hoomate CLI
+        └──────── hoomate-client + hoomate-core ─────────┘
+                           │  JSON lines over TCP (loopback or Tailscale), token
+                     hoomate host  (~/.hoomate)
+                      ├─ store: state.json, tasks/<id>.md
+                      ├─ coordinator per channel
+                      └─ engine: hoocode app-server per channel folder, one thread per task
+```
+
+### Host (`hoomate-host`)
+
+One process on the always-on laptop (`hoomate service` prints a launchd plist or systemd unit).
+A core thread owns the workspace and handles one input at a time: a client's request or an
+engine event. Each client has a reader and a writer thread; the engine runs on its own thread and
+its events come back through a channel. There is no async runtime.
+
+- **Store**: `~/.hoomate/state.json` holds the whole workspace with a revision number; every
+  change bumps the revision and is broadcast. Writes are atomic (temp file and rename). It keeps
+  the last 2000 messages per feed or thread and sends the last 200. Each task also gets a
+  readable `tasks/<id>.md`, written and never read.
+- **Coordinator**: in v1 a plain router, not a model. An ask in a channel starts a task (its
+  title is the ask's first line) and posts "I started a task for this" in the feed. A reply goes
+  to the task's worker as its next turn. A finished turn becomes a look-over ask with Mark done.
+  When a task starts waiting, the feed says so and an alert goes out.
+- **Restart**: a task that was Working or waiting on an approval when the host stopped is marked
+  Stopped, because its hoocode turn is gone.
+- **Security**: the host listens on 127.0.0.1:7466 by default. A client must send the 32-hex
+  token from `~/.hoomate/token` (mode 600) in its first message; the check is constant time.
+  Other devices reach the host over Tailscale (set `listen` to the laptop's Tailscale address).
+  `hoomate pair --rotate` replaces the token.
+
+### Engine (`hoomate-engine`)
+
+`HoocodeEngine` runs `hoocode app-server` (JSON-RPC over stdio), one process per channel folder,
+and one app-server thread per task: `initialize`, `thread/start` (its `sessionId` is the task's
+session), `turn/start` for the ask and each reply, `turn/interrupt` for Stop. It maps
+`item/commandExecution/requestApproval` and `item/fileChange/requestApproval` to an approval ask
+(Approve, Approve for this task, Decline → `accept`, `acceptForSession`, `decline`), agent messages
+to the task's thread, and commands and file changes to short activity lines. `ScriptedEngine`
+plays a fixed task for `--demo` and the tests.
+
+### Protocol (`hoomate-protocol`)
+
+One JSON object per line over TCP. Version 1.
+
+| From | Message | |
+|---|---|---|
+| client | `hello {protocol, token, client}` | first message |
+| client | `ask {channel_id, text, task_id?}` | ask in a channel |
+| client | `reply {task_id, text}` | the task's next turn |
+| client | `answer {task_id, ask_id, option_id}` | press an answer button |
+| client | `mark_done`, `stop {task_id}` | close or stop a task |
+| client | `add_channel {group, name, folder?}` | the group is made when missing |
+| client | `ping` | every 15 s; 45 s of silence drops the connection |
+| host | `welcome {protocol, host, rev, snapshot}` | the whole workspace |
+| host | `changed {rev, change}` | one upsert: workstation, group, channel, task or message |
+| host | `refused {reason}` | a request or the connection was refused, in words |
+| host | `pong` | |
+
+A client that sees a revision gap reconnects and gets a fresh snapshot. The pairing line is
+`hoomate://host:port?token=…`.
+
+### Shared core (`hoomate-core`, `hoomate-client`)
+
+Everything the apps have in common, with tests: the workspace a client holds and how changes
+apply, the counts, the tree rows (folding, the Needs you filter, "N done" rows), the keyboard
+moves, "5m ago". `hoomate-client` keeps one connection, reconnects with back-off, pings, and tells
+the app when to redraw. Both apps only draw.
+
+### Desktop app (`hoomate-desktop`)
+
+GPUI 0.3.14 (`gpui-pre`), one window: the tree on the left, the channel in the middle, the task on
+the right. Cmd/Ctrl \ hides the tree, Cmd/Ctrl ] hides the channel so the task takes its place,
+and every pane has keys. The text field and line editing are adapted from Inkuno.
+
+### iPhone app (`ios/`, `hoomate-ffi`)
+
+SwiftUI on iOS 17, drilled down: the tree (channels folded, with counts) → a channel (Chat and
+Tasks) → a task with full-width answer buttons. `hoomate-ffi` exports the client and the tree
+rows through UniFFI 0.31 as `HoomateCore.xcframework`, built by `scripts/build-ios-core.sh`; the
+project is generated by XcodeGen. The pairing line is kept in the Keychain. This is Inkuno's iOS
+setup.
+
+## Decisions
+
+| Date | Decision | Why |
+|---|---|---|
+| 2026-12-12 | Separate repo `kolisachint/hoomate`, CI and release copied from hoocode | Sachin asked for the same process as hoocode |
+| 2026-12-12 | The apps are hoomate's own (GPUI desktop, SwiftUI iPhone), not a panel inside Inkuno | One product, one release; Inkuno's components are reused where they fit |
+| 2026-12-12 | One Rust core for every client; the iPhone reaches it through UniFFI | Sachin: "core is same for mac and ios multi crate"; one place to fix and test |
+| 2026-12-12 | State is JSON in `~/.hoomate` with a Markdown copy per task, not a Cloud Notes vault | One writer, atomic saves, no sync conflicts; `HOOMATE_HOME` can point anywhere |
+| 2026-12-12 | Plain JSON lines over TCP with a token; remote access over Tailscale | Small enough to read in a log; no web server, no TLS to manage |
+| 2026-12-12 | The coordinator routes; it is not a model in v1 | Every task is one hoocode session already; a model coordinator comes later |
+| 2026-12-12 | Phone alerts through ntfy, opt-in | No Apple push setup or paid account for v1 |
+| 2026-12-12 | Sessions are shown as a TUI command, not opened in the apps | Sachin: defer session integration |
+| 2026-12-12 | macOS and iPhone CI run with the `ci:macos` label, as in hoocode | The repo is private and macOS minutes cost ten times as much |
+
+## Deferred
+
+- Opening a task's hoocode session inside the apps.
+- A model as the channel coordinator (planning, splitting work, summaries).
+- Schedules and routines per channel.
+- Apple push notifications, and a signed iPhone build (TestFlight, App Store).
+- Signed and notarized macOS builds; crates.io, Homebrew and AUR packages.
+- Discord and Slack channels, and other people in a workspace.
+- Moving the host between laptops (a lease), and more than one workstation.
+- Files, pictures and voice in asks.

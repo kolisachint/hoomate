@@ -1,0 +1,366 @@
+name: CI
+
+# The same gates as hoocode's ci.yml. Also called by release.yml, so a release
+# runs exactly these checks before it tags.
+#
+# Pull requests that touch only docs skip the compile jobs. `ci-ok` is the
+# single check to require in branch protection: it passes when every gate
+# passed or was skipped. There is no push trigger: main is checked by the PR
+# that merged, and the nightly schedule covers the rest.
+#
+# macOS and the iPhone app (test-macos) run nightly, in release gates and by
+# hand. On a pull request they run only when the PR carries the label
+# ci:macos, read live from the API, so adding the label and re-running works;
+# ci-macos-label.yml does that re-run when the label is added. This repo is
+# private: a macOS minute costs ten Linux minutes, so the label is opt-in.
+
+on:
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+  workflow_call:
+
+concurrency:
+  # github.workflow is the caller's name under workflow_call, so a release never
+  # cancels (or is cancelled by) the CI run of the same push.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: short
+  # What GPUI (hoomate-desktop) links on Linux: fonts, Wayland, X11 and the keyboard.
+  LINUX_DEPS: >-
+    build-essential pkg-config libfontconfig-dev libfreetype-dev libwayland-dev
+    libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+
+jobs:
+  changes:
+    # Decides whether the compile jobs run. Only a pull request whose changed
+    # files are all docs can skip them. Every other event runs them.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      macos: ${{ steps.macos.outputs.macos }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Decide whether the Rust jobs run
+        id: filter
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          rust=true
+          if [ "$EVENT" = pull_request ] && files=$(git diff --name-only "origin/$BASE...HEAD"); then
+            # Any path outside the docs allowlist keeps the Rust jobs on.
+            rust=false
+            while IFS= read -r f; do
+              case "$f" in
+                crates/*) rust=true ;;
+                docs/*|.github/ISSUE_TEMPLATE/*) ;;
+                *.md) ;;
+                *) rust=true ;;
+              esac
+            done <<< "$files"
+          fi
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          echo "changes: rust=$rust ($EVENT)"
+      - name: Decide whether macOS runs
+        id: macos
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Every event but a pull request runs macOS (nightly, release gates,
+          # by hand). A pull request needs the label ci:macos, read now rather
+          # than from the event, so a re-run after adding it picks it up.
+          macos=true
+          if [ "$EVENT" = pull_request ]; then
+            macos=false
+            if gh api "repos/$REPO/issues/$PR/labels" --jq '.[].name' | grep -qx 'ci:macos'; then
+              macos=true
+            fi
+          fi
+          echo "macos=$macos" >> "$GITHUB_OUTPUT"
+          echo "changes: macos=$macos ($EVENT)"
+
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - run: cargo fmt --all -- --check
+
+  clippy:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Linux libraries for GPUI
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq $LINUX_DEPS
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: clippy
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-targets: false
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # The bindings generator is behind a feature, so the line above skips it.
+      - run: cargo clippy --locked -p hoomate-ffi --features bindgen --all-targets -- -D warnings
+      - run: sccache --show-stats
+        if: always()
+
+  test:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Linux libraries for GPUI
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq $LINUX_DEPS
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-targets: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: cargo nextest run -P ci --locked --workspace --no-fail-fast
+      # The demo host end to end through the CLI: the same seeded host the iPhone walk uses.
+      - name: Demo host smoke test
+        run: |
+          cargo build --locked -p hoomate-cli
+          out=$(scripts/demo-host.sh "$RUNNER_TEMP/hoomate-demo")
+          HOOMATE_HOME="$RUNNER_TEMP/hoomate-demo" target/debug/hoomate tree
+          HOOMATE_HOME="$RUNNER_TEMP/hoomate-demo" target/debug/hoomate tree | head -1 | grep -q "(3 need you)"
+          kill "$(echo "$out" | tail -1)"
+      - run: sccache --show-stats
+        if: always()
+
+  test-macos:
+    # macOS: the desktop app builds, the platform-sensitive crates' tests (the
+    # launchd service file, paths, sockets), then the iPhone app: the Rust core
+    # for the simulator, the SwiftUI app, and the UI walk against a demo host,
+    # whose screenshots are uploaded pass or fail.
+    needs: changes
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.macos == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Toolchain (rust-toolchain.toml)
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test-macos
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-targets: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: macOS | build the desktop app and the CLI
+        run: cargo build --locked -p hoomate-desktop -p hoomate-cli
+      - name: macOS | platform tests
+        run: >-
+          cargo nextest run -P ci --locked --no-fail-fast
+          -p hoomate-client -p hoomate-host -p hoomate-cli -p hoomate-ffi -p hoomate-desktop
+      - name: iOS | install xcodegen
+        run: brew install xcodegen
+      - name: iOS | build the Rust core for the simulator
+        run: scripts/build-ios-core.sh debug --sim-only
+      - name: iOS | generate the Xcode project
+        working-directory: ios
+        run: xcodegen generate
+      - name: iOS | choose the newest available iPhone simulator
+        id: simulator
+        run: |
+          set -euo pipefail
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/simctl.json"
+          python3 - "$RUNNER_TEMP/simctl.json" >> "$GITHUB_OUTPUT" <<'PY'
+          import json, re, sys
+
+          devices = json.load(open(sys.argv[1]))["devices"]
+          candidates = []
+          for runtime, entries in devices.items():
+              match = re.search(r"SimRuntime\.iOS-(\d+)-(\d+)", runtime)
+              if not match:
+                  continue
+              for device in entries:
+                  if device.get("isAvailable") and device["name"].startswith("iPhone"):
+                      version = (int(match[1]), int(match[2]))
+                      # Prefer a plain (not Pro or Plus) iPhone, the 393 x 852 point screen.
+                      plain = re.fullmatch(r"iPhone \d+", device["name"]) is not None
+                      candidates.append((version, plain, device["name"], device["udid"]))
+          if not candidates:
+              sys.exit("no available iPhone simulator on this image")
+          best = max(candidates, key=lambda c: (c[0], c[1]))
+          print(f"name={best[2]}")
+          print(f"udid={best[3]}")
+          PY
+      - name: iOS | build for testing (simulator, unsigned)
+        working-directory: ios
+        env:
+          SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
+        run: |
+          set -euo pipefail
+          xcodebuild -project Hoomate.xcodeproj -scheme Hoomate \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -derivedDataPath build/DerivedData \
+            ONLY_ACTIVE_ARCH=YES COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build-for-testing
+      - name: iOS | UI walk against a demo host (simulator, unsigned)
+        env:
+          SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
+        run: |
+          set -euo pipefail
+          out=$(scripts/demo-host.sh "$RUNNER_TEMP/hoomate-demo")
+          host_pid=$(echo "$out" | tail -1)
+          trap 'kill "$host_pid" 2>/dev/null || true' EXIT
+          cd ios
+          TEST_RUNNER_HOOMATE_PAIRING="$(echo "$out" | head -1)" xcodebuild -project Hoomate.xcodeproj -scheme Hoomate \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -derivedDataPath build/DerivedData \
+            -resultBundlePath build/TestResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            test-without-building
+      - name: iOS | export the UI-walk screenshots
+        if: ${{ !cancelled() }}
+        working-directory: ios
+        run: |
+          set -uo pipefail
+          mkdir -p build/screenshots
+          if [ ! -d build/TestResults.xcresult ]; then
+            echo "no result bundle (the build or the test step did not reach the tests)"
+            exit 0
+          fi
+          export_dir="$RUNNER_TEMP/ui-attachments"
+          rm -rf "$export_dir"
+          xcrun xcresulttool export attachments --path build/TestResults.xcresult --output-path "$export_dir"
+          python3 "$GITHUB_WORKSPACE/scripts/copy-ui-screenshots.py" "$export_dir" build/screenshots
+      - name: iOS | upload the UI-walk screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-screenshots
+          path: ios/build/screenshots
+          retention-days: 14
+          if-no-files-found: ignore
+          overwrite: true
+      - name: iOS | upload the test result bundle on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-test-results
+          path: ios/build/TestResults.xcresult
+          retention-days: 7
+          if-no-files-found: ignore
+          overwrite: true
+      - run: sccache --show-stats
+        if: always()
+
+  doc:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Linux libraries for GPUI
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq $LINUX_DEPS
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: doc
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-targets: false
+      - run: cargo doc --locked --workspace --no-deps
+      - run: sccache --show-stats
+        if: always()
+
+  test-layout:
+    # Integration tests live in crates/*/tests/it/ (one `it` binary per crate),
+    # not as one binary per file.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          stray=$(find crates -path '*/tests/*.rs' -not -path '*/tests/it/*')
+          if [ -n "$stray" ]; then
+            echo "integration tests must live under tests/it/:"
+            echo "$stray"
+            exit 1
+          fi
+
+  guards:
+    # Cheap repo guards: the crate map matches the workspace, and the shell
+    # scripts parse.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/ci/packages_map.py --check
+      - run: bash -n scripts/*.sh ios/HoomateUITests/*.sh
+
+  ci-ok:
+    # The one required check. Skipped jobs (a docs-only PR skips the compile
+    # jobs; a PR without ci:macos skips test-macos) pass; any other result than
+    # success or skipped fails this, including cancelled.
+    needs: [changes, fmt, clippy, test, test-macos, doc, test-layout, guards]
+    if: always()
+    runs-on: ubuntu-latest
+    env:
+      NEEDS: ${{ toJSON(needs) }}
+    steps:
+      - name: Every gate passed or was skipped
+        run: |
+          bad=$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | .key' <<< "$NEEDS")
+          if [ -n "$bad" ]; then
+            echo "gates not green: $bad"
+            exit 1
+          fi
+          echo "all gates green or skipped"

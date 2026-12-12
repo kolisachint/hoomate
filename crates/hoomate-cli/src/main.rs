@@ -1,0 +1,455 @@
+//! `hoomate`: run the host, pair devices, and use it from a terminal.
+
+use std::process::ExitCode;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use hoomate_client::{Client, Pairing, Status};
+use hoomate_core::Workspace;
+use hoomate_core::tree::{self, RowKind, TreeState};
+use hoomate_engine::Engine;
+use hoomate_engine::hoocode::HoocodeEngine;
+use hoomate_engine::scripted::ScriptedEngine;
+use hoomate_host::alert::{Alerts, NtfyAlerts, Silent};
+use hoomate_host::store::Store;
+use hoomate_host::{Host, Listen, Paths, Workers, config, now_ms, token};
+use hoomate_protocol::{ClientMessage, TaskState};
+
+const HELP: &str = "\
+hoomate: one person and a swarm of agents, on your own laptop.
+
+Usage:
+  hoomate host [--demo] [--listen ADDR]   run the host (keep it running; see `hoomate service`)
+  hoomate pair [--rotate]                 print the line that pairs a device
+  hoomate channel add GROUP/NAME [--folder PATH]
+                                          add a channel (the group is made when missing)
+  hoomate ask [--channel NAME] TEXT...    ask in Home or a channel; a task starts for it
+  hoomate tree                            print the sidebar tree
+  hoomate watch                           print the tree again on every change
+  hoomate service                         print a launchd or systemd unit for the host
+  hoomate version
+
+Everything lives in ~/.hoomate (set HOOMATE_HOME to move it).
+--demo runs a scripted worker instead of hoocode, to try the apps.";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match dispatch(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("hoomate: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn dispatch(args: &[String]) -> Result<(), String> {
+    let (cmd, rest) = args
+        .split_first()
+        .map(|(c, r)| (c.as_str(), r))
+        .unwrap_or(("help", &[]));
+    match cmd {
+        "host" => host(rest),
+        "pair" => pair(rest),
+        "channel" => match rest.split_first() {
+            Some((sub, rest)) if sub == "add" => channel_add(rest),
+            _ => Err("usage: hoomate channel add GROUP/NAME [--folder PATH]".into()),
+        },
+        "ask" => ask(rest),
+        "tree" => tree_cmd(false),
+        "watch" => tree_cmd(true),
+        "service" => service(),
+        "version" | "--version" | "-V" => {
+            println!("hoomate {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        "help" | "--help" | "-h" => {
+            println!("{HELP}");
+            Ok(())
+        }
+        other => Err(format!("unknown command `{other}`; try `hoomate help`")),
+    }
+}
+
+/// Splits `--flag value` options from the words.
+struct Args {
+    words: Vec<String>,
+    opts: Vec<(String, Option<String>)>,
+}
+
+fn parse(args: &[String], with_value: &[&str], switches: &[&str]) -> Result<Args, String> {
+    let mut out = Args {
+        words: Vec::new(),
+        opts: Vec::new(),
+    };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--" {
+            out.words.extend(it.by_ref().cloned());
+        } else if with_value.contains(&a.as_str()) {
+            let v = it.next().ok_or_else(|| format!("{a} needs a value"))?;
+            out.opts.push((a.clone(), Some(v.clone())));
+        } else if switches.contains(&a.as_str()) {
+            out.opts.push((a.clone(), None));
+        } else if a.starts_with("--") {
+            return Err(format!("unknown option {a}"));
+        } else {
+            out.words.push(a.clone());
+        }
+    }
+    Ok(out)
+}
+
+impl Args {
+    fn get(&self, name: &str) -> Option<&str> {
+        self.opts
+            .iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .and_then(|(_, v)| v.as_deref())
+    }
+    fn has(&self, name: &str) -> bool {
+        self.opts.iter().any(|(n, _)| n == name)
+    }
+}
+
+fn paths() -> Result<Paths, String> {
+    Paths::from_env().map_err(|e| e.to_string())
+}
+
+fn host(args: &[String]) -> Result<(), String> {
+    let a = parse(args, &["--listen"], &["--demo"])?;
+    let paths = paths()?;
+    let mut cfg = paths.load_config().map_err(|e| e.to_string())?;
+    if let Some(l) = a.get("--listen") {
+        cfg.listen = l.into();
+    }
+    let token = token::load_or_create(&paths.token()).map_err(|e| e.to_string())?;
+    let store = Store::open(paths.state()).map_err(|e| e.to_string())?;
+    let name = cfg.name.clone().unwrap_or_else(config::host_name);
+
+    let (cmd_tx, cmd_rx) = mpsc::channel();
+    let (ev_tx, ev_rx) = mpsc::channel();
+    let engine: Box<dyn Engine> = if a.has("--demo") {
+        Box::new(ScriptedEngine::new(ev_tx, Duration::from_millis(1500)))
+    } else {
+        Box::new(HoocodeEngine::new(&cfg.hoocode, ev_tx))
+    };
+    let alerts: Box<dyn Alerts> = match cfg.ntfy.clone() {
+        Some(n) => Box::new(NtfyAlerts(n)),
+        None => Box::new(Silent),
+    };
+    let mut host = Host::new(store, cmd_tx, alerts, Box::new(now_ms))
+        .with_dirs(paths.channels(), paths.tasks());
+    host.boot(&name);
+
+    let demo = a.has("--demo");
+    hoomate_host::run(
+        host,
+        Listen {
+            addr: cfg.listen.clone(),
+            token,
+            name,
+        },
+        Workers {
+            engine,
+            cmds: cmd_rx,
+            events: ev_rx,
+        },
+        |addr| {
+            eprintln!(
+                "hoomate host: listening on {addr}{}; state in {}",
+                if demo { " (demo worker)" } else { "" },
+                paths.home.display()
+            );
+            eprintln!("hoomate host: run `hoomate pair` to pair a device");
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// The address devices should use: the listen address, or this laptop's Tailscale address when
+/// the host listens on every interface.
+fn reachable(listen: &str) -> String {
+    let (ip, port) = listen.rsplit_once(':').unwrap_or((listen, "7466"));
+    if (ip == "0.0.0.0" || ip == "[::]")
+        && let Some(ts) = tailscale_ip()
+    {
+        return format!("{ts}:{port}");
+    }
+    listen.to_string()
+}
+
+fn tailscale_ip() -> Option<String> {
+    let out = std::process::Command::new("tailscale")
+        .args(["ip", "-4"])
+        .output()
+        .ok()?;
+    let s = String::from_utf8(out.stdout).ok()?;
+    s.lines()
+        .next()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+}
+
+fn pair(args: &[String]) -> Result<(), String> {
+    let a = parse(args, &[], &["--rotate"])?;
+    let paths = paths()?;
+    let cfg = paths.load_config().map_err(|e| e.to_string())?;
+    let token = if a.has("--rotate") {
+        token::rotate(&paths.token())
+    } else {
+        token::load_or_create(&paths.token())
+    }
+    .map_err(|e| e.to_string())?;
+    let addr = reachable(&cfg.listen);
+    let line = format!("hoomate://{addr}?token={token}");
+    println!("{line}");
+    if addr.starts_with("127.") || addr.starts_with("localhost") {
+        eprintln!(
+            "\nThe host listens on {addr}, which only this laptop can reach. To pair your phone, \
+             set \"listen\" in {} to this laptop's Tailscale address (or 0.0.0.0:7466) and \
+             restart the host.",
+            paths.config().display()
+        );
+    }
+    if a.has("--rotate") {
+        eprintln!("Restart the host: devices paired with the old line will be refused.");
+    }
+    Ok(())
+}
+
+/// A client on this laptop, connected and caught up.
+fn local_client() -> Result<Client, String> {
+    let paths = paths()?;
+    let cfg = paths.load_config().map_err(|e| e.to_string())?;
+    let token = token::load_or_create(&paths.token()).map_err(|e| e.to_string())?;
+    let addr = cfg
+        .listen
+        .replace("0.0.0.0", "127.0.0.1")
+        .replace("[::]", "[::1]");
+    let pairing =
+        Pairing::parse(&format!("hoomate://{addr}?token={token}")).map_err(|e| e.to_string())?;
+    let client = Client::start(
+        pairing,
+        format!("hoomate-cli {}", env!("CARGO_PKG_VERSION")),
+        Box::new(|_| {}),
+    );
+    let start = Instant::now();
+    loop {
+        match client.status() {
+            Status::Connected { .. } if client.workspace().workstation.is_some() => {
+                return Ok(client);
+            }
+            Status::Refused { reason } => return Err(reason),
+            Status::Offline { reason } if start.elapsed() > Duration::from_secs(3) => {
+                return Err(format!("{reason} (start it with `hoomate host`)"));
+            }
+            _ if start.elapsed() > Duration::from_secs(10) => {
+                return Err("the host did not answer".into());
+            }
+            _ => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+}
+
+fn send_and_close(client: Client, m: ClientMessage) -> Result<(), String> {
+    client.send(&m).map_err(|e| e.to_string())?;
+    // Give the host a moment to read before the socket closes.
+    std::thread::sleep(Duration::from_millis(150));
+    client.stop();
+    Ok(())
+}
+
+fn channel_add(args: &[String]) -> Result<(), String> {
+    let a = parse(args, &["--folder"], &[])?;
+    let [path] = a.words.as_slice() else {
+        return Err("usage: hoomate channel add GROUP/NAME [--folder PATH]".into());
+    };
+    let Some((group, name)) = path.split_once('/') else {
+        return Err("name the group too, like Family/Konkan trip".into());
+    };
+    let folder = a.get("--folder").map(|f| {
+        let p = std::path::Path::new(f);
+        if p.is_relative() && !f.starts_with('~') {
+            std::env::current_dir()
+                .map(|d| d.join(p))
+                .unwrap_or_else(|_| p.into())
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            f.to_string()
+        }
+    });
+    let client = local_client()?;
+    send_and_close(
+        client,
+        ClientMessage::AddChannel {
+            group: group.trim().into(),
+            name: name.trim().into(),
+            folder,
+        },
+    )?;
+    println!("Added {}/{}.", group.trim(), name.trim());
+    Ok(())
+}
+
+fn ask(args: &[String]) -> Result<(), String> {
+    let a = parse(args, &["--channel"], &[])?;
+    let text = a.words.join(" ");
+    if text.trim().is_empty() {
+        return Err("usage: hoomate ask [--channel NAME] TEXT...".into());
+    }
+    let client = local_client()?;
+    let ws = client.workspace();
+    let channel = match a.get("--channel") {
+        None => ws.home().ok_or("there is no Home channel yet")?.id.clone(),
+        Some(name) => ws
+            .channels
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case(name))
+            .ok_or_else(|| format!("no channel named {name}"))?
+            .id
+            .clone(),
+    };
+    send_and_close(
+        client,
+        ClientMessage::Ask {
+            channel_id: channel,
+            text,
+            task_id: None,
+        },
+    )?;
+    println!("Asked. Follow it with `hoomate watch` or in the app.");
+    Ok(())
+}
+
+fn print_tree(ws: &Workspace) {
+    let st = TreeState::default();
+    let host = ws
+        .workstation
+        .as_ref()
+        .map(|w| w.name.as_str())
+        .unwrap_or("hoomate");
+    println!("{host}  ({} need you)", ws.needs_you());
+    for row in tree::rows(ws, &st) {
+        let mark = match &row.kind {
+            RowKind::Task(TaskState::Working) => "◐ ",
+            RowKind::Task(TaskState::NeedsYou) => "● ",
+            RowKind::Task(TaskState::Stopped) => "■ ",
+            RowKind::Task(TaskState::Done) => "✓ ",
+            _ => "",
+        };
+        let badge = if row.badge > 0 {
+            format!("  ({})", row.badge)
+        } else {
+            String::new()
+        };
+        println!(
+            "{}{mark}{}{badge}",
+            "  ".repeat(row.depth as usize),
+            row.label
+        );
+        if let hoomate_core::tree::NodeId::Task(id) = &row.id
+            && let Some(t) = ws.task(id)
+            && let Some(ask) = &t.ask
+        {
+            println!("{}  ↳ {}", "  ".repeat(row.depth as usize), ask.question);
+        }
+    }
+}
+
+fn tree_cmd(watch: bool) -> Result<(), String> {
+    let client = local_client()?;
+    print_tree(&client.workspace());
+    if !watch {
+        client.stop();
+        return Ok(());
+    }
+    let mut last = client.workspace().rev;
+    loop {
+        std::thread::sleep(Duration::from_millis(250));
+        let ws = client.workspace();
+        if ws.rev != last {
+            last = ws.rev;
+            println!();
+            print_tree(&ws);
+        }
+    }
+}
+
+fn service() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = exe.display();
+    if cfg!(target_os = "macos") {
+        println!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!-- Save as ~/Library/LaunchAgents/dev.hoomate.host.plist, then:
+     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.hoomate.host.plist
+     Keep the Mac awake on power: System Settings > Battery > Options. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.hoomate.host</string>
+  <key>ProgramArguments</key><array><string>{exe}</string><string>host</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardErrorPath</key><string>/tmp/hoomate-host.log</string>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
+</dict>
+</plist>"#
+        );
+    } else {
+        println!(
+            r#"# Save as ~/.config/systemd/user/hoomate.service, then:
+#   systemctl --user enable --now hoomate
+#   loginctl enable-linger $USER   # keep it running when you are logged out
+[Unit]
+Description=hoomate host
+After=network-online.target
+
+[Service]
+ExecStart={exe} host
+Restart=on-failure
+
+[Install]
+WantedBy=default.target"#
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn options_and_words() {
+        let a = parse(
+            &s(&["Family/Trip", "--folder", "~/x", "--", "--not-an-option"]),
+            &["--folder"],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(a.words, s(&["Family/Trip", "--not-an-option"]));
+        assert_eq!(a.get("--folder"), Some("~/x"));
+        assert!(parse(&s(&["--folder"]), &["--folder"], &[]).is_err());
+        assert!(parse(&s(&["--nope"]), &[], &[]).is_err());
+        assert!(
+            parse(&s(&["--demo"]), &[], &["--demo"])
+                .unwrap()
+                .has("--demo")
+        );
+    }
+
+    #[test]
+    fn unknown_commands_fail() {
+        assert!(dispatch(&s(&["frobnicate"])).is_err());
+        assert!(dispatch(&s(&["channel", "remove"])).is_err());
+    }
+}

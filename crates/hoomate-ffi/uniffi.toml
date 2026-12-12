@@ -1,0 +1,5 @@
+# Swift bindings of the iPhone app: the Swift module is `HoomateCore` (generated HoomateCore.swift),
+# its C layer is the Clang module `HoomateCoreFFI` (see scripts/build-ios-core.sh).
+[bindings.swift]
+module_name = "HoomateCore"
+ffi_module_name = "HoomateCoreFFI"

@@ -1,0 +1,15 @@
+[package]
+name = "hoomate-client"
+description = "A client connection to hoomate host: pairing, reconnecting, and the workspace kept current (blocking, std threads)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+hoomate-core.workspace = true
+hoomate-protocol.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,22 @@
+[package]
+name = "hoomate-cli"
+description = "The hoomate command: run the host, pair devices, add channels, ask from the terminal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "hoomate"
+path = "src/main.rs"
+
+[dependencies]
+hoomate-client.workspace = true
+hoomate-core.workspace = true
+hoomate-engine.workspace = true
+hoomate-host.workspace = true
+hoomate-protocol.workspace = true
+
+[lints]
+workspace = true

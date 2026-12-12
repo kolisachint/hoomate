@@ -1,0 +1,180 @@
+//! A fake worker for demos and tests: reads, asks to write two files, and finishes. Replies are
+//! answered with one line. Steps are spaced by `pace` so a demo can be watched.
+
+use std::collections::HashMap;
+use std::sync::mpsc::Sender;
+use std::thread;
+use std::time::Duration;
+
+use hoomate_protocol::{Ask, AskKind, SessionRef};
+
+use crate::{
+    APPROVE, APPROVE_TASK, DECLINE, Engine, EngineError, EngineEvent, TaskBrief, approval_options,
+};
+
+pub struct ScriptedEngine {
+    events: Sender<EngineEvent>,
+    pace: Duration,
+    /// task id -> (open ask id, title).
+    open: HashMap<String, (Option<String>, String)>,
+    next: u64,
+}
+
+impl ScriptedEngine {
+    pub fn new(events: Sender<EngineEvent>, pace: Duration) -> Self {
+        ScriptedEngine {
+            events,
+            pace,
+            open: HashMap::new(),
+            next: 0,
+        }
+    }
+
+    fn later(&self, steps: Vec<EngineEvent>) {
+        let (tx, pace) = (self.events.clone(), self.pace);
+        let run = move || {
+            for e in steps {
+                thread::sleep(pace);
+                if tx.send(e).is_err() {
+                    return;
+                }
+            }
+        };
+        if pace.is_zero() {
+            run();
+        } else {
+            let _ = thread::Builder::new()
+                .name("hoomate-scripted".into())
+                .spawn(run);
+        }
+    }
+}
+
+impl Engine for ScriptedEngine {
+    fn start(&mut self, brief: TaskBrief) -> Result<(), EngineError> {
+        self.next += 1;
+        let ask_id = format!("ask{}", self.next);
+        let t = brief.task_id.clone();
+        self.open
+            .insert(t.clone(), (Some(ask_id.clone()), brief.title.clone()));
+        self.later(vec![
+            EngineEvent::Started {
+                task_id: t.clone(),
+                session: SessionRef {
+                    id: format!("demo-{t}"),
+                    cwd: brief.folder.clone(),
+                },
+            },
+            EngineEvent::Did {
+                task_id: t.clone(),
+                text: "Read the channel's notes".into(),
+            },
+            EngineEvent::Said {
+                task_id: t.clone(),
+                text: format!("I have a first draft for \"{}\".", brief.title),
+            },
+            EngineEvent::Asks {
+                task_id: t,
+                ask: Ask {
+                    id: ask_id,
+                    kind: AskKind::Approval,
+                    question: "Change these files?".into(),
+                    detail: format!("Write notes.md and plan.md in {}", brief.folder),
+                    options: approval_options(),
+                },
+            },
+        ]);
+        Ok(())
+    }
+
+    fn reply(&mut self, task_id: &str, text: &str) -> Result<(), EngineError> {
+        if !self.open.contains_key(task_id) {
+            return Err(EngineError("this task has no worker".into()));
+        }
+        self.later(vec![
+            EngineEvent::Said {
+                task_id: task_id.into(),
+                text: format!("Noted: {text}"),
+            },
+            EngineEvent::Finished {
+                task_id: task_id.into(),
+                result: Ok(()),
+            },
+        ]);
+        Ok(())
+    }
+
+    fn answer(&mut self, task_id: &str, ask_id: &str, option_id: &str) -> Result<(), EngineError> {
+        let Some((open, _)) = self.open.get_mut(task_id) else {
+            return Err(EngineError("this task has no worker".into()));
+        };
+        if open.as_deref() != Some(ask_id) {
+            return Err(EngineError("that question was already settled".into()));
+        }
+        *open = None;
+        let t = task_id.to_string();
+        let steps = match option_id {
+            APPROVE | APPROVE_TASK => vec![
+                EngineEvent::Did {
+                    task_id: t.clone(),
+                    text: "Changed 2 files: notes.md, plan.md".into(),
+                },
+                EngineEvent::Said {
+                    task_id: t.clone(),
+                    text: "Done. The plan is in plan.md.".into(),
+                },
+                EngineEvent::Finished {
+                    task_id: t,
+                    result: Ok(()),
+                },
+            ],
+            DECLINE => vec![EngineEvent::Finished {
+                task_id: t,
+                result: Err("you declined the change".into()),
+            }],
+            other => return Err(EngineError(format!("unknown answer {other}"))),
+        };
+        self.later(steps);
+        Ok(())
+    }
+
+    fn stop(&mut self, task_id: &str) -> Result<(), EngineError> {
+        if self.open.remove(task_id).is_some() {
+            let _ = self.events.send(EngineEvent::Finished {
+                task_id: task_id.into(),
+                result: Err("stopped".into()),
+            });
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn walks_the_script() {
+        let (tx, rx) = mpsc::channel();
+        let mut e = ScriptedEngine::new(tx, Duration::ZERO);
+        e.start(TaskBrief {
+            task_id: "t".into(),
+            title: "Plan".into(),
+            folder: "/w".into(),
+            prompt: "plan it".into(),
+        })
+        .unwrap();
+        let got: Vec<_> = rx.try_iter().collect();
+        assert_eq!(got.len(), 4);
+        let EngineEvent::Asks { ask, .. } = &got[3] else {
+            panic!()
+        };
+        e.answer("t", &ask.id, APPROVE).unwrap();
+        assert!(matches!(
+            rx.try_iter().last(),
+            Some(EngineEvent::Finished { result: Ok(()), .. })
+        ));
+        assert!(e.answer("t", &ask.id, APPROVE).is_err());
+    }
+}

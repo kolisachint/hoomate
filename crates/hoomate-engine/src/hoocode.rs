@@ -1,0 +1,629 @@
+//! The real engine: hoocode's app-server.
+//!
+//! One `hoocode app-server` process per channel folder, started on first use with the folder
+//! as its working directory (so the folder's AGENTS.md and `.hoocode/` settings apply). Each
+//! task is one app-server thread in it; the thread's `sessionId` is what `hoocode --session`
+//! opens. Approval requests become the task's ask with three buttons; the answer goes back as
+//! the request's result (`accept`, `acceptForSession` or `decline`).
+
+use std::collections::HashMap;
+use std::io;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use hoomate_protocol::{Ask, AskKind, SessionRef};
+use serde_json::{Value, json};
+
+use crate::appserver::{Connection, Incoming};
+use crate::{
+    APPROVE, APPROVE_TASK, DECLINE, Engine, EngineError, EngineEvent, TaskBrief, approval_options,
+};
+
+/// Where a task's work stands, as the reader thread and the engine both see it.
+#[derive(Default)]
+struct Book {
+    /// app-server thread id -> task id.
+    tasks_by_thread: HashMap<String, String>,
+    /// task id -> (thread id, folder).
+    threads: HashMap<String, (String, String)>,
+    /// task id -> the running turn's id.
+    turns: HashMap<String, String>,
+    /// ask id -> (task id, the server request's id).
+    asks: HashMap<String, (String, Value)>,
+    next_ask: u64,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+struct Server {
+    conn: Arc<Connection>,
+    child: Option<Child>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(c) = self.child.as_mut() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+/// Starts a connection to an app-server for a folder (a real process, or a fake in tests).
+pub type Spawner = Box<
+    dyn FnMut(&str, Box<dyn Fn(Incoming) + Send>) -> io::Result<(Arc<Connection>, Option<Child>)>
+        + Send,
+>;
+
+pub struct HoocodeEngine {
+    events: Sender<EngineEvent>,
+    book: Arc<Mutex<Book>>,
+    /// folder -> its server.
+    servers: HashMap<String, Server>,
+    spawner: Spawner,
+}
+
+impl HoocodeEngine {
+    /// Runs `bin app-server` (normally `hoocode`) in each channel folder.
+    pub fn new(bin: impl Into<PathBuf>, events: Sender<EngineEvent>) -> Self {
+        let bin = bin.into();
+        let spawner: Spawner = Box::new(move |folder, handler| {
+            let mut child = Command::new(&bin)
+                .arg("app-server")
+                .current_dir(folder)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| {
+                    io::Error::new(
+                        e.kind(),
+                        format!("could not start {} app-server: {e}", bin.display()),
+                    )
+                })?;
+            let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+                return Err(io::Error::other("hoocode's pipes are missing"));
+            };
+            let conn = Connection::new(stdout, stdin, handler)?;
+            Ok((conn, Some(child)))
+        });
+        Self::with_spawner(spawner, events)
+    }
+
+    pub fn with_spawner(spawner: Spawner, events: Sender<EngineEvent>) -> Self {
+        HoocodeEngine {
+            events,
+            book: Arc::default(),
+            servers: HashMap::new(),
+            spawner,
+        }
+    }
+
+    fn server(&mut self, folder: &str) -> Result<Arc<Connection>, EngineError> {
+        if let Some(s) = self.servers.get(folder) {
+            return Ok(s.conn.clone());
+        }
+        let book = self.book.clone();
+        let events = self.events.clone();
+        let folder_key = folder.to_string();
+        let handler: Box<dyn Fn(Incoming) + Send> = Box::new(move |i| {
+            on_incoming(&book, &events, &folder_key, i);
+        });
+        let (conn, child) =
+            (self.spawner)(folder, handler).map_err(|e| EngineError(e.to_string()))?;
+        conn.request(
+            "initialize",
+            json!({"clientInfo": {"name": "hoomate", "title": "hoomate", "version": env!("CARGO_PKG_VERSION")}}),
+        )
+        .map_err(|e| EngineError(format!("hoocode would not start: {e}")))?;
+        conn.notify("initialized", json!({}))
+            .map_err(|e| EngineError(e.to_string()))?;
+        self.servers.insert(
+            folder.to_string(),
+            Server {
+                conn: conn.clone(),
+                child,
+            },
+        );
+        Ok(conn)
+    }
+
+    fn thread_of(&self, task_id: &str) -> Result<(String, String), EngineError> {
+        lock(&self.book)
+            .threads
+            .get(task_id)
+            .cloned()
+            .ok_or_else(|| EngineError("this task has no worker (the host restarted?)".into()))
+    }
+
+    fn start_turn(&mut self, task_id: &str, text: &str) -> Result<(), EngineError> {
+        let (thread, folder) = self.thread_of(task_id)?;
+        let conn = self.server(&folder)?;
+        let running = lock(&self.book).turns.get(task_id).cloned();
+        let input = json!([{"type": "text", "text": text}]);
+        if let Some(turn) = running {
+            let steered = conn.request(
+                "turn/steer",
+                json!({"threadId": thread, "input": input, "expectedTurnId": turn}),
+            );
+            if steered.is_ok() {
+                return Ok(());
+            }
+            // The turn ended meanwhile: start the next one.
+        }
+        let r = conn
+            .request("turn/start", json!({"threadId": thread, "input": input}))
+            .map_err(EngineError)?;
+        if let Some(id) = r.pointer("/turn/id").and_then(Value::as_str) {
+            lock(&self.book)
+                .turns
+                .insert(task_id.to_string(), id.to_string());
+        }
+        Ok(())
+    }
+}
+
+impl Engine for HoocodeEngine {
+    fn start(&mut self, brief: TaskBrief) -> Result<(), EngineError> {
+        let conn = self.server(&brief.folder)?;
+        let r = conn
+            .request(
+                "thread/start",
+                json!({
+                    "cwd": brief.folder,
+                    "developerInstructions": format!(
+                        "You are the worker for one hoomate task, \"{}\". Work in this folder. \
+                         When you need the person, ask one short question and stop.",
+                        brief.title
+                    ),
+                }),
+            )
+            .map_err(EngineError)?;
+        let thread = r
+            .pointer("/thread/id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| EngineError("hoocode started no thread".into()))?
+            .to_string();
+        let session = r
+            .pointer("/thread/sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or(&thread)
+            .to_string();
+        {
+            let mut b = lock(&self.book);
+            b.tasks_by_thread
+                .insert(thread.clone(), brief.task_id.clone());
+            b.threads
+                .insert(brief.task_id.clone(), (thread, brief.folder.clone()));
+        }
+        let _ = self.events.send(EngineEvent::Started {
+            task_id: brief.task_id.clone(),
+            session: SessionRef {
+                id: session,
+                cwd: brief.folder.clone(),
+            },
+        });
+        self.start_turn(&brief.task_id, &brief.prompt)
+    }
+
+    fn reply(&mut self, task_id: &str, text: &str) -> Result<(), EngineError> {
+        self.start_turn(task_id, text)
+    }
+
+    fn answer(&mut self, task_id: &str, ask_id: &str, option_id: &str) -> Result<(), EngineError> {
+        let decision = match option_id {
+            APPROVE => "accept",
+            APPROVE_TASK => "acceptForSession",
+            DECLINE => "decline",
+            other => return Err(EngineError(format!("unknown answer {other}"))),
+        };
+        let (owner, request) = lock(&self.book)
+            .asks
+            .remove(ask_id)
+            .ok_or_else(|| EngineError("that question was already settled".into()))?;
+        if owner != task_id {
+            return Err(EngineError("that question belongs to another task".into()));
+        }
+        let (_, folder) = self.thread_of(task_id)?;
+        let conn = self.server(&folder)?;
+        conn.respond(&request, json!({"decision": decision}))
+            .map_err(|e| EngineError(e.to_string()))
+    }
+
+    fn stop(&mut self, task_id: &str) -> Result<(), EngineError> {
+        let Ok((thread, folder)) = self.thread_of(task_id) else {
+            return Ok(());
+        };
+        let Some(turn) = lock(&self.book).turns.get(task_id).cloned() else {
+            return Ok(());
+        };
+        let conn = self.server(&folder)?;
+        conn.request(
+            "turn/interrupt",
+            json!({"threadId": thread, "turnId": turn}),
+        )
+        .map(|_| ())
+        .map_err(EngineError)
+    }
+}
+
+fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i: Incoming) {
+    let task_of = |params: &Value| -> Option<String> {
+        let thread = params.get("threadId").and_then(Value::as_str)?;
+        lock(book).tasks_by_thread.get(thread).cloned()
+    };
+    let send = |e: EngineEvent| {
+        let _ = events.send(e);
+    };
+    match i {
+        Incoming::Notification { method, params } => {
+            let Some(task_id) = task_of(&params) else {
+                return;
+            };
+            match method.as_str() {
+                "turn/started" => {
+                    if let Some(id) = params.pointer("/turn/id").and_then(Value::as_str) {
+                        lock(book).turns.insert(task_id, id.to_string());
+                    }
+                }
+                "item/completed" => {
+                    if let Some(e) =
+                        describe_item(&task_id, params.get("item").unwrap_or(&Value::Null))
+                    {
+                        send(e);
+                    }
+                }
+                "turn/completed" => {
+                    lock(book).turns.remove(&task_id);
+                    let status = params
+                        .pointer("/turn/status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("completed");
+                    let result = match status {
+                        "completed" => Ok(()),
+                        "interrupted" => Err("stopped".to_string()),
+                        _ => Err(params
+                            .pointer("/turn/error/message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("the turn failed")
+                            .to_string()),
+                    };
+                    send(EngineEvent::Finished { task_id, result });
+                }
+                "error" => {
+                    let retry = params
+                        .get("willRetry")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if !retry {
+                        let msg = params
+                            .pointer("/error/message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("hoocode reported an error");
+                        send(EngineEvent::Did {
+                            task_id,
+                            text: format!("Error: {msg}"),
+                        });
+                    }
+                }
+                "serverRequest/resolved" => {
+                    let id = params.get("requestId").cloned().unwrap_or(Value::Null);
+                    let mut b = lock(book);
+                    let settled: Vec<String> = b
+                        .asks
+                        .iter()
+                        .filter(|(_, (t, r))| *t == task_id && *r == id)
+                        .map(|(a, _)| a.clone())
+                        .collect();
+                    for a in settled {
+                        b.asks.remove(&a);
+                        send(EngineEvent::AskSettled {
+                            task_id: task_id.clone(),
+                            ask_id: a,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        Incoming::Request { id, method, params } => {
+            let Some(task_id) = task_of(&params) else {
+                return;
+            };
+            let (question, detail) = match method.as_str() {
+                "item/commandExecution/requestApproval" => {
+                    let cmd = params
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .unwrap_or("a command");
+                    let mut detail = format!("$ {cmd}");
+                    if let Some(cwd) = params.get("cwd").and_then(Value::as_str) {
+                        detail.push_str(&format!("\nin {cwd}"));
+                    }
+                    if let Some(r) = params.get("reason").and_then(Value::as_str) {
+                        detail.push_str(&format!("\n{r}"));
+                    }
+                    ("Run this command?".to_string(), detail)
+                }
+                "item/fileChange/requestApproval" => {
+                    let mut detail = String::new();
+                    if let Some(r) = params.get("reason").and_then(Value::as_str) {
+                        detail.push_str(r);
+                    }
+                    if let Some(root) = params.get("grantRoot").and_then(Value::as_str) {
+                        if !detail.is_empty() {
+                            detail.push('\n');
+                        }
+                        detail.push_str(&format!("Files under {root}"));
+                    }
+                    if detail.is_empty() {
+                        detail = format!("Files in {folder}");
+                    }
+                    ("Change these files?".to_string(), detail)
+                }
+                _ => return, // Unknown server requests are left unanswered by design: hoocode times them out.
+            };
+            let ask_id = {
+                let mut b = lock(book);
+                b.next_ask += 1;
+                let ask_id = format!("ask{}", b.next_ask);
+                b.asks.insert(ask_id.clone(), (task_id.clone(), id));
+                ask_id
+            };
+            send(EngineEvent::Asks {
+                task_id,
+                ask: Ask {
+                    id: ask_id,
+                    kind: AskKind::Approval,
+                    question,
+                    detail,
+                    options: approval_options(),
+                },
+            });
+        }
+        Incoming::Closed => {
+            // Every task in this folder lost its worker.
+            let tasks: Vec<String> = lock(book)
+                .threads
+                .iter()
+                .filter(|(_, (_, f))| f == folder)
+                .map(|(t, _)| t.clone())
+                .collect();
+            for task_id in tasks {
+                if lock(book).turns.remove(&task_id).is_some() {
+                    send(EngineEvent::Finished {
+                        task_id,
+                        result: Err("hoocode stopped".into()),
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// A finished item as one line for the task's thread.
+fn describe_item(task_id: &str, item: &Value) -> Option<EngineEvent> {
+    let task_id = task_id.to_string();
+    match item.get("type").and_then(Value::as_str)? {
+        "agentMessage" => {
+            let text = item.get("text").and_then(Value::as_str)?.trim();
+            (!text.is_empty()).then(|| EngineEvent::Said {
+                task_id,
+                text: text.to_string(),
+            })
+        }
+        "commandExecution" => {
+            let cmd = item
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or("a command");
+            let status = item.get("status").and_then(Value::as_str).unwrap_or("");
+            let text = match (status, item.get("exitCode").and_then(Value::as_i64)) {
+                ("declined", _) => format!("Declined: {cmd}"),
+                (_, Some(0)) | ("completed", None) => format!("Ran {cmd}"),
+                (_, Some(code)) => format!("Ran {cmd} (exit {code})"),
+                _ => format!("Ran {cmd}"),
+            };
+            Some(EngineEvent::Did { task_id, text })
+        }
+        "fileChange" => {
+            let paths: Vec<&str> = item
+                .get("changes")
+                .and_then(Value::as_array)
+                .map(|c| {
+                    c.iter()
+                        .filter_map(|c| c.get("path").and_then(Value::as_str))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let names: Vec<&str> = paths
+                .iter()
+                .map(|p| p.rsplit('/').next().unwrap_or(p))
+                .collect();
+            let text = match names.len() {
+                0 => "Changed files".to_string(),
+                1 => format!("Changed {}", names[0]),
+                n => format!("Changed {n} files: {}", names.join(", ")),
+            };
+            Some(EngineEvent::Did { task_id, text })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appserver::tests::{Fake, fake};
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    fn engine() -> (
+        HoocodeEngine,
+        mpsc::Receiver<EngineEvent>,
+        mpsc::Receiver<Fake>,
+    ) {
+        let (etx, erx) = mpsc::channel();
+        let (ftx, frx) = mpsc::channel();
+        let spawner: Spawner = Box::new(move |_folder, handler| {
+            let ((r, w), server) = fake();
+            ftx.send(server).unwrap();
+            Ok((Connection::new(r, w, handler)?, None))
+        });
+        (HoocodeEngine::with_spawner(spawner, etx), erx, frx)
+    }
+
+    /// Answers each request in order with the given results, on its own thread.
+    fn serve(mut s: Fake, script: Vec<(&'static str, Value)>) -> thread::JoinHandle<Fake> {
+        thread::spawn(move || {
+            for (method, result) in script {
+                let req = s.next();
+                assert_eq!(req["method"], method, "{req}");
+                if req.get("id").is_some() {
+                    s.send(json!({"jsonrpc":"2.0","id":req["id"],"result":result}));
+                }
+            }
+            s
+        })
+    }
+
+    #[test]
+    fn a_task_runs_asks_and_finishes() {
+        let (mut eng, events, servers) = engine();
+        let brief = TaskBrief {
+            task_id: "t1".into(),
+            title: "Find homestays".into(),
+            folder: "/w/konkan".into(),
+            prompt: "Find 3 homestays in Dapoli".into(),
+        };
+        let starter = thread::spawn(move || {
+            let r = eng.start(brief);
+            (eng, r)
+        });
+        let server = servers.recv_timeout(Duration::from_secs(5)).unwrap();
+        let handle = serve(
+            server,
+            vec![
+                ("initialize", json!({"userAgent":"hoocode"})),
+                ("initialized", json!(null)),
+                (
+                    "thread/start",
+                    json!({"thread":{"id":"th1","sessionId":"s-123"}}),
+                ),
+                (
+                    "turn/start",
+                    json!({"turn":{"id":"u1","items":[],"status":"inProgress"}}),
+                ),
+            ],
+        );
+        let (mut eng, r) = starter.join().unwrap();
+        r.unwrap();
+        let mut server = handle.join().unwrap();
+        assert_eq!(
+            events.recv().unwrap(),
+            EngineEvent::Started {
+                task_id: "t1".into(),
+                session: SessionRef {
+                    id: "s-123".into(),
+                    cwd: "/w/konkan".into()
+                }
+            }
+        );
+
+        server.send(json!({"jsonrpc":"2.0","method":"item/completed","params":{"threadId":"th1","turnId":"u1","completedAtMs":1,
+            "item":{"type":"commandExecution","id":"i1","command":"ls","cwd":"/w","source":"agent","status":"completed","exitCode":0}}}));
+        assert_eq!(
+            events.recv().unwrap(),
+            EngineEvent::Did {
+                task_id: "t1".into(),
+                text: "Ran ls".into()
+            }
+        );
+
+        server.send(json!({"jsonrpc":"2.0","id":7,"method":"item/fileChange/requestApproval",
+            "params":{"threadId":"th1","turnId":"u1","itemId":"i2","startedAtMs":1,"reason":"Write homestays.md"}}));
+        let EngineEvent::Asks { task_id, ask } = events.recv().unwrap() else {
+            panic!("expected an ask")
+        };
+        assert_eq!(task_id, "t1");
+        assert_eq!(ask.question, "Change these files?");
+        assert_eq!(ask.detail, "Write homestays.md");
+        eng.answer("t1", &ask.id, APPROVE_TASK).unwrap();
+        let resp = server.next();
+        assert_eq!(resp["id"], 7);
+        assert_eq!(resp["result"]["decision"], "acceptForSession");
+        assert!(eng.answer("t1", &ask.id, APPROVE).is_err());
+
+        server.send(json!({"jsonrpc":"2.0","method":"item/completed","params":{"threadId":"th1","turnId":"u1","completedAtMs":2,
+            "item":{"type":"agentMessage","id":"i3","text":"Found 3 homestays."}}}));
+        server.send(
+            json!({"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"th1",
+            "turn":{"id":"u1","items":[],"status":"completed"}}}),
+        );
+        assert_eq!(
+            events.recv().unwrap(),
+            EngineEvent::Said {
+                task_id: "t1".into(),
+                text: "Found 3 homestays.".into()
+            }
+        );
+        assert_eq!(
+            events.recv().unwrap(),
+            EngineEvent::Finished {
+                task_id: "t1".into(),
+                result: Ok(())
+            }
+        );
+
+        // A reply after the turn ended starts a new one in the same thread.
+        let replier = thread::spawn(move || {
+            let r = eng.reply("t1", "Only sea-facing ones");
+            (eng, r)
+        });
+        let req = server.next();
+        assert_eq!(req["method"], "turn/start");
+        assert_eq!(req["params"]["threadId"], "th1");
+        assert_eq!(req["params"]["input"][0]["text"], "Only sea-facing ones");
+        server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{"turn":{"id":"u2"}}}));
+        let (_eng, r) = replier.join().unwrap();
+        r.unwrap();
+
+        // The server going away ends the running turn.
+        drop(server);
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            EngineEvent::Finished {
+                task_id: "t1".into(),
+                result: Err("hoocode stopped".into())
+            }
+        );
+    }
+
+    #[test]
+    fn describes_items() {
+        let d = |v: Value| describe_item("t", &v);
+        assert_eq!(
+            d(json!({"type":"fileChange","changes":[{"path":"/w/a.md"},{"path":"/w/b.md"}]})),
+            Some(EngineEvent::Did {
+                task_id: "t".into(),
+                text: "Changed 2 files: a.md, b.md".into()
+            })
+        );
+        assert_eq!(
+            d(
+                json!({"type":"commandExecution","command":"cargo test","status":"failed","exitCode":101})
+            ),
+            Some(EngineEvent::Did {
+                task_id: "t".into(),
+                text: "Ran cargo test (exit 101)".into()
+            })
+        );
+        assert_eq!(d(json!({"type":"reasoning"})), None);
+        assert_eq!(d(json!({"type":"agentMessage","text":"  "})), None);
+    }
+}
