@@ -12,7 +12,10 @@ cd "$(dirname "$0")/.."
 target=$1
 version=${2#v}
 out=$3
-arch=${target%%-*}
+case "${target%%-*}" in
+aarch64) arch=arm64 ;;
+*) arch=${target%%-*} ;;
+esac
 release="target/$target/release"
 work=$(mktemp -d)
 app="$work/Hoomate.app"
