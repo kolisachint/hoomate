@@ -2,7 +2,9 @@
 //!
 //! Every channel has its own conversation, the coordinator: one hoocode session, kept for the
 //! channel's life, that answers in the channel and hands real work to tasks by writing
-//! `<task title="…">brief</task>`. Every task has its own worker session, kept for the task's life.
+//! `<task title="…">brief</task>`, or passes a follow-up to a task already running by writing
+//! `<reply task="ID">words</reply>`. Every task has its own worker session, kept for the task's
+//! life.
 //! A message never starts a session of its own: it goes into the conversation's session, which
 //! the engine opens the first time and reopens after a restart (see `docs/sessions.md`).
 //!
@@ -209,7 +211,7 @@ impl Host {
                 task_id: Some(task_id),
                 ..
             }
-            | ClientMessage::Reply { task_id, text } => self.reply(&task_id, &text),
+            | ClientMessage::Reply { task_id, text } => self.reply(&task_id, &text, Author::You),
             ClientMessage::Answer {
                 task_id,
                 ask_id,
@@ -300,12 +302,14 @@ impl Host {
         } else {
             out.push_str("Open tasks in this channel, newest first:\n");
             for t in tasks.iter().take(15) {
-                out.push_str(&format!("- {} ({})", t.title, t.state.label()));
+                out.push_str(&format!("- [{}] {} ({})", t.id, t.title, t.state.label()));
                 if !t.summary.is_empty() {
                     out.push_str(&format!(": {}", t.summary));
                 }
                 out.push('\n');
             }
+            out.push_str(REPLY_HINT);
+            out.push('\n');
         }
         out.push_str("</context>");
         out
@@ -357,7 +361,8 @@ impl Host {
         }));
     }
 
-    fn reply(&mut self, task_id: &str, text: &str) {
+    /// Words for a task's session: the person's reply, or a follow-up the coordinator passes on.
+    fn reply(&mut self, task_id: &str, text: &str, author: Author) {
         let text = text.trim();
         let Some(mut t) = self.task(task_id) else {
             return;
@@ -365,7 +370,7 @@ impl Host {
         if text.is_empty() {
             return;
         }
-        self.say(Place::Task(t.id.clone()), Author::You, text, None);
+        self.say(Place::Task(t.id.clone()), author, text, None);
         // A reply answers a question or a review; an approval still needs its buttons.
         if matches!(&t.ask, Some(a) if a.kind != AskKind::Approval) {
             t.ask = None;
@@ -393,6 +398,24 @@ impl Host {
         };
         self.put(t);
         self.engine(EngineCmd::Turn(brief));
+    }
+
+    /// The coordinator passes `text` to a task in its channel. A task it cannot name (another
+    /// channel's, or made up) gets a new task, so the words are never dropped.
+    fn follow_up(&mut self, channel: &Channel, task_id: &str, text: &str, note: Option<&str>) {
+        let Some(t) = self.task(task_id).filter(|t| t.channel_id == channel.id) else {
+            self.start_task(channel, &title_of(text), text, Author::Coordinator, note);
+            return;
+        };
+        self.reply(&t.id, text, Author::Coordinator);
+        self.say(
+            Place::Channel(channel.id.clone()),
+            Author::Coordinator,
+            &note
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("I passed that to the task: {}.", t.title)),
+            Some(&t.id),
+        );
     }
 
     fn answer(&mut self, task_id: &str, ask_id: &str, option_id: &str) {
@@ -605,21 +628,28 @@ impl Host {
                 });
             }
             EngineEvent::Said { text, .. } => {
-                let (words, tasks) = split_tasks(&text);
+                let (words, blocks) = split_blocks(&text);
                 // One hand-over: the coordinator's words carry the task's card, so the channel
                 // gets one line, not two that say the same.
-                let one = tasks.len() == 1 && !words.is_empty();
+                let one = blocks.len() == 1 && !words.is_empty();
                 if !words.is_empty() && !one {
-                    self.say(place, Author::Coordinator, &words, None);
+                    self.say(place.clone(), Author::Coordinator, &words, None);
                 }
-                for (title, brief) in tasks {
-                    let title = if title.is_empty() {
-                        title_of(&brief)
-                    } else {
-                        cut(&title, 60)
-                    };
-                    let note = one.then_some(words.as_str());
-                    self.start_task(&channel, &title, &brief, Author::Coordinator, note);
+                let note = one.then_some(words.as_str());
+                for block in blocks {
+                    match block {
+                        Block::Task { title, brief } => {
+                            let title = if title.is_empty() {
+                                title_of(&brief)
+                            } else {
+                                cut(&title, 60)
+                            };
+                            self.start_task(&channel, &title, &brief, Author::Coordinator, note);
+                        }
+                        Block::Reply { task, text } => {
+                            self.follow_up(&channel, &task, &text, note);
+                        }
+                    }
                 }
             }
             EngineEvent::Did { text, .. } => {
@@ -711,51 +741,69 @@ pub fn title_of(text: &str) -> String {
     cut(line, 60)
 }
 
-/// Splits a coordinator's message into its words for the person and the tasks it hands over:
-/// each `<task title="…">brief</task>` (an unclosed one runs to the end).
-pub fn split_tasks(text: &str) -> (String, Vec<(String, String)>) {
+/// Told to the coordinator, with the open tasks, before each ask.
+const REPLY_HINT: &str = "To add to one of these tasks while it runs, write \
+<reply task=\"ID\">what the worker needs to know</reply> instead of starting a new task.";
+
+/// What the coordinator hands on, out of its message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Block {
+    /// `<task title="…">brief</task>`: start a task.
+    Task { title: String, brief: String },
+    /// `<reply task="ID">words</reply>`: pass a follow-up to a task already running.
+    Reply { task: String, text: String },
+}
+
+/// Splits a coordinator's message into its words for the person and the blocks it hands on:
+/// each `<task title="…">brief</task>` and `<reply task="ID">words</reply>`, in order (an
+/// unclosed one runs to the end).
+pub fn split_blocks(text: &str) -> (String, Vec<Block>) {
     let mut words = String::new();
-    let mut tasks = Vec::new();
+    let mut blocks = Vec::new();
     let mut rest = text;
-    while let Some(at) = rest.find("<task") {
-        let after = &rest[at + 5..];
-        // `<tasks>` or `<taskbar` are not task tags.
-        if !after.starts_with([' ', '>', '\n', '\t']) {
-            words.push_str(&rest[..at + 5]);
-            rest = after;
+    while let Some(at) = rest.find('<') {
+        let tag = ["task", "reply"].into_iter().find(|name| {
+            rest[at + 1..]
+                .strip_prefix(name)
+                // `<tasks>` or `<taskbar` are not our tags.
+                .is_some_and(|after| after.starts_with([' ', '>', '\n', '\t']))
+        });
+        let Some(name) = tag else {
+            words.push_str(&rest[..at + 1]);
+            rest = &rest[at + 1..];
             continue;
-        }
+        };
         words.push_str(&rest[..at]);
+        let after = &rest[at + 1 + name.len()..];
         let Some(close) = after.find('>') else {
             rest = "";
             break;
         };
         let attrs = &after[..close];
-        let title = attrs
-            .split_once("title=")
-            .map(|(_, v)| {
-                let v = v.trim_start();
-                match v.chars().next() {
-                    Some(q @ ('"' | '\'')) => v[1..].split(q).next().unwrap_or(""),
-                    _ => v.split_whitespace().next().unwrap_or(""),
-                }
-            })
-            .unwrap_or("")
-            .trim()
-            .to_string();
         let body = &after[close + 1..];
-        let (brief, next) = match body.find("</task>") {
-            Some(end) => (&body[..end], &body[end + 7..]),
+        let end = format!("</{name}>");
+        let (inner, next) = match body.find(&end) {
+            Some(e) => (&body[..e], &body[e + end.len()..]),
             None => (body, ""),
         };
-        let brief = brief.trim();
-        if !brief.is_empty() || !title.is_empty() {
-            let brief = if brief.is_empty() {
-                title.as_str()
-            } else {
-                brief
-            };
-            tasks.push((title.clone(), brief.to_string()));
+        let inner = inner.trim();
+        if name == "task" {
+            let title = attr(attrs, "title");
+            if !inner.is_empty() || !title.is_empty() {
+                let brief = if inner.is_empty() { &title } else { inner };
+                blocks.push(Block::Task {
+                    brief: brief.to_string(),
+                    title,
+                });
+            }
+        } else {
+            let task = attr(attrs, "task");
+            if !inner.is_empty() {
+                blocks.push(Block::Reply {
+                    task,
+                    text: inner.to_string(),
+                });
+            }
         }
         rest = next;
     }
@@ -765,7 +813,27 @@ pub fn split_tasks(text: &str) -> (String, Vec<(String, String)>) {
         .map(str::trim_end)
         .collect::<Vec<_>>()
         .join("\n");
-    (words.trim().to_string(), tasks)
+    (words.trim().to_string(), blocks)
+}
+
+/// The value of `name=` in a tag's attributes, quoted or bare.
+fn attr(attrs: &str, name: &str) -> String {
+    let key = format!("{name}=");
+    let mut from = 0;
+    // `title=` must not match inside `subtitle=`.
+    while let Some(i) = attrs[from..].find(&key) {
+        let at = from + i;
+        if at == 0 || attrs[..at].ends_with(char::is_whitespace) {
+            let v = attrs[at + key.len()..].trim_start();
+            let v = match v.chars().next() {
+                Some(q @ ('"' | '\'')) => v[1..].split(q).next().unwrap_or(""),
+                _ => v.split_whitespace().next().unwrap_or(""),
+            };
+            return v.trim().to_string();
+        }
+        from = at + key.len();
+    }
+    String::new()
 }
 
 fn summary_of(text: &str) -> String {
@@ -922,11 +990,57 @@ mod tests {
 
         // The next turn tells the coordinator where its tasks stand.
         ask(&mut h, &c, "How is it going?");
-        assert!(
-            turn(&eng)
-                .prompt
-                .contains("- Find homestays in Dapoli (Working): Starting a worker.")
-        );
+        assert!(turn(&eng).prompt.contains(&format!(
+            "- [{}] Find homestays in Dapoli (Working): Starting a worker.",
+            t.id
+        )));
+    }
+
+    #[test]
+    fn the_coordinator_passes_follow_ups_to_a_running_task() {
+        let (mut h, eng) = host();
+        let c = home(&h);
+        ask(&mut h, &c, "/task Find homestays in Dapoli");
+        let t = h.store.ws.tasks()[0].clone();
+        let _ = turn(&eng);
+        h.engine_event(EngineEvent::Started {
+            task_id: t.id.clone(),
+            session: session("s1", "th1"),
+        });
+
+        ask(&mut h, &c, "Also ask about parking");
+        let b = turn(&eng);
+        assert!(b.prompt.contains(&format!("- [{}] Find homestays", t.id)));
+        assert!(b.prompt.contains("<reply task="));
+        h.engine_event(EngineEvent::Said {
+            task_id: channel_key(&c),
+            text: format!(
+                "I'll add that.\n<reply task=\"{}\">Also ask each place about parking.</reply>",
+                t.id
+            ),
+        });
+        // The words go into the task's own session, not a new task.
+        let w = turn(&eng);
+        assert_eq!(w.task_id, t.id);
+        assert_eq!(w.role, Role::Worker);
+        assert_eq!(w.resume.as_deref(), Some("th1"));
+        assert_eq!(w.prompt, "Also ask each place about parking.");
+        assert_eq!(h.store.ws.tasks().len(), 1);
+        let thread = h.store.ws.messages(&Place::Task(t.id.clone()));
+        assert_eq!(thread.last().unwrap().author, Author::Coordinator);
+        let feed = h.store.ws.messages(&Place::Channel(c.clone()));
+        assert_eq!(feed.last().unwrap().text, "I'll add that.");
+        assert_eq!(feed.last().unwrap().task_id.as_deref(), Some(t.id.as_str()));
+
+        // A task it cannot name becomes a new task: the words are never lost.
+        h.engine_event(EngineEvent::Said {
+            task_id: channel_key(&c),
+            text: "<reply task=\"t999\">Book the train.</reply>".into(),
+        });
+        assert_eq!(h.store.ws.tasks().len(), 2);
+        let w = turn(&eng);
+        assert_ne!(w.task_id, t.id);
+        assert_eq!((w.prompt.as_str(), w.resume), ("Book the train.", None));
     }
 
     #[test]
@@ -991,20 +1105,39 @@ mod tests {
     }
 
     #[test]
-    fn splits_tasks_from_words() {
-        let (w, t) = split_tasks(
+    fn splits_blocks_from_words() {
+        let task = |t: &str, b: &str| Block::Task {
+            title: t.into(),
+            brief: b.into(),
+        };
+        let (w, b) = split_blocks(
             "Sure.\n<task title=\"A\">do a</task>\nAnd <task title='B'>do b</task> too.",
         );
         assert_eq!(w, "Sure.\n\nAnd  too.");
+        assert_eq!(b, vec![task("A", "do a"), task("B", "do b")]);
+        let (w, b) = split_blocks("No tags, <tasks> or <replying> are words.");
         assert_eq!(
-            t,
-            vec![("A".into(), "do a".into()), ("B".into(), "do b".into())]
+            (w.as_str(), b.len()),
+            ("No tags, <tasks> or <replying> are words.", 0)
         );
-        let (w, t) = split_tasks("No tags, <tasks> are words.");
-        assert_eq!((w.as_str(), t.len()), ("No tags, <tasks> are words.", 0));
-        let (w, t) = split_tasks("<task>unclosed brief");
+        let (w, b) = split_blocks("<task>unclosed brief");
         assert_eq!(w, "");
-        assert_eq!(t, vec![(String::new(), "unclosed brief".into())]);
+        assert_eq!(b, vec![task("", "unclosed brief")]);
+        let (w, b) = split_blocks(
+            "Passing it on.\n<reply task=\"t3\">Also check parking.</reply>\n<task title=\"C\">do c</task>",
+        );
+        assert_eq!(w, "Passing it on.");
+        assert_eq!(
+            b,
+            vec![
+                Block::Reply {
+                    task: "t3".into(),
+                    text: "Also check parking.".into()
+                },
+                task("C", "do c")
+            ]
+        );
+        assert_eq!(attr("subtitle=\"x\" title=y", "title"), "y");
     }
 
     #[test]

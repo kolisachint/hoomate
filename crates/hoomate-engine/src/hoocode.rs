@@ -246,7 +246,10 @@ fn instructions(brief: &TaskBrief) -> String {
              anything that runs for a while), hand it to a task: write the task on its own lines as \
              <task title=\"a short title\">everything the worker needs to know to do it</task> \
              and add one sentence for the person. Each message may carry a list of the channel's \
-             tasks and where they stand: use it to answer questions about them.",
+             tasks and where they stand: use it to answer questions about them. When the person \
+             adds to a task that is already open, pass it on with \
+             <reply task=\"the task's id\">what the worker needs to know</reply> \
+             instead of starting a new task.",
             brief.title
         ),
     }

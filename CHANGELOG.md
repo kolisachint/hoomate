@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: channel follow-ups go to the running task (2026-12-12)
+- When you add to open work in a channel ("also check parking"), the coordinator now passes your
+  words into that task's own session instead of starting a second task. The channel shows a line
+  with the task's card. See [docs/sessions.md](docs/sessions.md).
 ### Added: the channel's session line (2026-12-12)
 - **Desktop:** under the ask box, the line that opens the channel coordinator's hoocode session
   in the TUI, with a Copy button.
