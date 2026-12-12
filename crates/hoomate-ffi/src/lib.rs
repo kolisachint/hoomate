@@ -516,6 +516,7 @@ mod tests {
             name: id.into(),
             folder: format!("/w/{id}"),
             home,
+            session: None,
         };
         let task = |id: &str, channel: &str, state: TaskState| model::Task {
             id: id.into(),

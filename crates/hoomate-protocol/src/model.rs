@@ -30,6 +30,10 @@ pub struct Channel {
     /// belongs. There is at most one.
     #[serde(default)]
     pub home: bool,
+    /// The channel's own conversation: the coordinator session that answers in the channel and
+    /// hands work to tasks. `None` until the first ask, and after `/new`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionRef>,
 }
 
 /// Where a task stands, the four states of the Tasks list.
@@ -105,13 +109,17 @@ pub struct Step {
     pub done: bool,
 }
 
-/// The hidden hoocode session behind a task.
+/// The hidden hoocode session behind a task or a channel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionRef {
     /// hoocode's session id (the app-server thread's `sessionId`).
     pub id: String,
     /// The folder the session runs in.
     pub cwd: String,
+    /// The app-server thread id: what the host reopens (`thread/resume`) after a restart.
+    /// Empty in state written before v0.2.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thread: String,
 }
 
 impl SessionRef {
@@ -210,6 +218,7 @@ mod tests {
         let s = SessionRef {
             id: "abc".into(),
             cwd: "/Users/s/Cloud Notes/hoomate/konkan".into(),
+            thread: String::new(),
         };
         assert_eq!(
             s.open_command(),
@@ -218,11 +227,22 @@ mod tests {
         let plain = SessionRef {
             id: "abc".into(),
             cwd: "/w/konkan-trip".into(),
+            thread: "th1".into(),
         };
         assert_eq!(
             plain.open_command(),
             "cd /w/konkan-trip && hoocode --session abc"
         );
+    }
+
+    #[test]
+    fn state_from_before_threads_still_reads() {
+        let old: SessionRef = serde_json::from_str(r#"{"id":"abc","cwd":"/w"}"#).unwrap();
+        assert_eq!(old.thread, "");
+        let ch: Channel =
+            serde_json::from_str(r#"{"id":"c1","group_id":"","name":"Home","folder":"/w"}"#)
+                .unwrap();
+        assert_eq!(ch.session, None);
     }
 
     #[test]

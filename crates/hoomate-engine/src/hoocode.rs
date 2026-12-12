@@ -2,8 +2,10 @@
 //!
 //! One `hoocode app-server` process per channel folder, started on first use with the folder
 //! as its working directory (so the folder's AGENTS.md and `.hoocode/` settings apply). Each
-//! task is one app-server thread in it; the thread's `sessionId` is what `hoocode --session`
-//! opens. Approval requests become the task's ask with three buttons; the answer goes back as
+//! conversation (a task's worker, a channel's coordinator) is one app-server thread in it, kept
+//! for the conversation's life: a new message steers the running turn or starts the next turn in
+//! the same thread, and after a restart the thread is reopened with `thread/resume`. The thread's
+//! `sessionId` is what `hoocode --session` opens. Approval requests become the task's ask with three buttons; the answer goes back as
 //! the request's result (`accept`, `acceptForSession` or `decline`).
 
 use std::collections::HashMap;
@@ -18,7 +20,8 @@ use serde_json::{Value, json};
 
 use crate::appserver::{Connection, Incoming};
 use crate::{
-    APPROVE, APPROVE_TASK, DECLINE, Engine, EngineError, EngineEvent, TaskBrief, approval_options,
+    APPROVE, APPROVE_TASK, DECLINE, Engine, EngineError, EngineEvent, REOPEN_FAILED, Role,
+    TaskBrief, approval_options,
 };
 
 /// Where a task's work stands, as the reader thread and the engine both see it.
@@ -167,22 +170,35 @@ impl HoocodeEngine {
     }
 }
 
-impl Engine for HoocodeEngine {
-    fn start(&mut self, brief: TaskBrief) -> Result<(), EngineError> {
+impl HoocodeEngine {
+    /// Opens the conversation's session: reopens `brief.resume` when given (falling back to a
+    /// new session if hoocode no longer has it), else starts a new one. Reports `Started`.
+    fn open(&mut self, brief: &TaskBrief) -> Result<(), EngineError> {
         let conn = self.server(&brief.folder)?;
-        let r = conn
-            .request(
-                "thread/start",
-                json!({
-                    "cwd": brief.folder,
-                    "developerInstructions": format!(
-                        "You are the worker for one hoomate task, \"{}\". Work in this folder. \
-                         When you need the person, ask one short question and stop.",
-                        brief.title
-                    ),
-                }),
-            )
-            .map_err(EngineError)?;
+        let mut reopened = None;
+        if let Some(thread) = brief.resume.as_deref().filter(|t| !t.is_empty()) {
+            match conn.request("thread/resume", json!({ "threadId": thread })) {
+                Ok(r) => reopened = Some(r),
+                Err(_) => {
+                    let _ = self.events.send(EngineEvent::Did {
+                        task_id: brief.task_id.clone(),
+                        text: REOPEN_FAILED.into(),
+                    });
+                }
+            }
+        }
+        let r = match reopened {
+            Some(r) => r,
+            None => conn
+                .request(
+                    "thread/start",
+                    json!({
+                        "cwd": brief.folder,
+                        "developerInstructions": instructions(brief),
+                    }),
+                )
+                .map_err(EngineError)?,
+        };
         let thread = r
             .pointer("/thread/id")
             .and_then(Value::as_str)
@@ -197,21 +213,60 @@ impl Engine for HoocodeEngine {
             let mut b = lock(&self.book);
             b.tasks_by_thread
                 .insert(thread.clone(), brief.task_id.clone());
-            b.threads
-                .insert(brief.task_id.clone(), (thread, brief.folder.clone()));
+            b.threads.insert(
+                brief.task_id.clone(),
+                (thread.clone(), brief.folder.clone()),
+            );
         }
         let _ = self.events.send(EngineEvent::Started {
             task_id: brief.task_id.clone(),
             session: SessionRef {
                 id: session,
                 cwd: brief.folder.clone(),
+                thread,
             },
         });
+        Ok(())
+    }
+}
+
+/// The standing instructions of a new session.
+fn instructions(brief: &TaskBrief) -> String {
+    match brief.role {
+        Role::Worker => format!(
+            "You are the worker for one hoomate task, \"{}\". Work in this folder. \
+             When you need the person, ask one short question and stop.",
+            brief.title
+        ),
+        Role::Coordinator => format!(
+            "You are hoomate's coordinator for the channel \"{}\". The person talks to you here. \
+             Answer questions and small asks yourself, in a few plain sentences. You may read files \
+             in this folder, but never change anything and never run commands that change things. \
+             When the person wants real work done (changing files, research that takes many steps, \
+             anything that runs for a while), hand it to a task: write the task on its own lines as \
+             <task title=\"a short title\">everything the worker needs to know to do it</task> \
+             and add one sentence for the person. Each message may carry a list of the channel's \
+             tasks and where they stand: use it to answer questions about them.",
+            brief.title
+        ),
+    }
+}
+
+impl Engine for HoocodeEngine {
+    fn send(&mut self, brief: TaskBrief) -> Result<(), EngineError> {
+        let known = lock(&self.book).threads.contains_key(&brief.task_id);
+        if !known {
+            self.open(&brief)?;
+        }
         self.start_turn(&brief.task_id, &brief.prompt)
     }
 
-    fn reply(&mut self, task_id: &str, text: &str) -> Result<(), EngineError> {
-        self.start_turn(task_id, text)
+    fn forget(&mut self, task_id: &str) {
+        let mut b = lock(&self.book);
+        if let Some((thread, _)) = b.threads.remove(task_id) {
+            b.tasks_by_thread.remove(&thread);
+        }
+        b.turns.remove(task_id);
     }
 
     fn answer(&mut self, task_id: &str, ask_id: &str, option_id: &str) -> Result<(), EngineError> {
@@ -500,9 +555,10 @@ mod tests {
             title: "Find homestays".into(),
             folder: "/w/konkan".into(),
             prompt: "Find 3 homestays in Dapoli".into(),
+            ..Default::default()
         };
         let starter = thread::spawn(move || {
-            let r = eng.start(brief);
+            let r = eng.send(brief);
             (eng, r)
         });
         let server = servers.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -530,7 +586,8 @@ mod tests {
                 task_id: "t1".into(),
                 session: SessionRef {
                     id: "s-123".into(),
-                    cwd: "/w/konkan".into()
+                    cwd: "/w/konkan".into(),
+                    thread: "th1".into(),
                 }
             }
         );
@@ -582,7 +639,12 @@ mod tests {
 
         // A reply after the turn ended starts a new one in the same thread.
         let replier = thread::spawn(move || {
-            let r = eng.reply("t1", "Only sea-facing ones");
+            let r = eng.send(TaskBrief {
+                task_id: "t1".into(),
+                folder: "/w/konkan".into(),
+                prompt: "Only sea-facing ones".into(),
+                ..Default::default()
+            });
             (eng, r)
         });
         let req = server.next();
@@ -602,6 +664,85 @@ mod tests {
                 result: Err("hoocode stopped".into())
             }
         );
+    }
+
+    #[test]
+    fn a_restarted_host_reopens_the_same_session() {
+        let (mut eng, events, servers) = engine();
+        let brief = TaskBrief {
+            task_id: "t1".into(),
+            folder: "/w".into(),
+            prompt: "go on".into(),
+            resume: Some("th1".into()),
+            ..Default::default()
+        };
+        let sender = thread::spawn(move || eng.send(brief));
+        let server = servers.recv_timeout(Duration::from_secs(5)).unwrap();
+        let handle = serve(
+            server,
+            vec![
+                ("initialize", json!({"userAgent":"hoocode"})),
+                ("initialized", json!(null)),
+                (
+                    "thread/resume",
+                    json!({"thread":{"id":"th1","sessionId":"s-1"}}),
+                ),
+                ("turn/start", json!({"turn":{"id":"u9"}})),
+            ],
+        );
+        sender.join().unwrap().unwrap();
+        handle.join().unwrap();
+        let EngineEvent::Started { session, .. } = events.recv().unwrap() else {
+            panic!("expected Started")
+        };
+        assert_eq!(
+            (session.id.as_str(), session.thread.as_str()),
+            ("s-1", "th1")
+        );
+    }
+
+    #[test]
+    fn a_lost_session_is_replaced_with_a_note() {
+        let (mut eng, events, servers) = engine();
+        let brief = TaskBrief {
+            task_id: "channel:c1".into(),
+            title: "Home".into(),
+            folder: "/w".into(),
+            prompt: "hi".into(),
+            role: Role::Coordinator,
+            resume: Some("gone".into()),
+        };
+        let sender = thread::spawn(move || eng.send(brief));
+        let mut s = servers.recv_timeout(Duration::from_secs(5)).unwrap();
+        let init = s.next();
+        s.send(json!({"jsonrpc":"2.0","id":init["id"],"result":{}}));
+        assert_eq!(s.next()["method"], "initialized");
+        let resume = s.next();
+        assert_eq!(resume["method"], "thread/resume");
+        s.send(json!({"jsonrpc":"2.0","id":resume["id"],"error":{"code":-32600,"message":"no such thread"}}));
+        let start = s.next();
+        assert_eq!(start["method"], "thread/start");
+        let said = start["params"]["developerInstructions"].as_str().unwrap();
+        assert!(
+            said.contains("coordinator") && said.contains("<task title="),
+            "{said}"
+        );
+        s.send(json!({"jsonrpc":"2.0","id":start["id"],"result":{"thread":{"id":"th2"}}}));
+        let turn = s.next();
+        assert_eq!(turn["method"], "turn/start");
+        s.send(json!({"jsonrpc":"2.0","id":turn["id"],"result":{"turn":{"id":"u1"}}}));
+        sender.join().unwrap().unwrap();
+        assert_eq!(
+            events.recv().unwrap(),
+            EngineEvent::Did {
+                task_id: "channel:c1".into(),
+                text: REOPEN_FAILED.into()
+            }
+        );
+        let EngineEvent::Started { session, .. } = events.recv().unwrap() else {
+            panic!("expected Started")
+        };
+        assert_eq!(session.thread, "th2");
     }
 
     #[test]

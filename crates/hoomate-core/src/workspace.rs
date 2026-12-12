@@ -213,6 +213,7 @@ pub(crate) mod tests {
             name: id.into(),
             folder: format!("/w/{id}"),
             home,
+            session: None,
         };
         Workspace::from_snapshot(
             0,

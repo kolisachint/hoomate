@@ -1,5 +1,6 @@
-//! A fake worker for demos and tests: reads, asks to write two files, and finishes. Replies are
-//! answered with one line. Steps are spaced by `pace` so a demo can be watched.
+//! A fake engine for demos and tests. A worker reads, asks to write two files, and finishes;
+//! replies are answered with one line. A channel's coordinator hands every ask to a task, the
+//! way the real one hands over real work. Steps are spaced by `pace` so a demo can be watched.
 
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
@@ -9,7 +10,8 @@ use std::time::Duration;
 use hoomate_protocol::{Ask, AskKind, SessionRef};
 
 use crate::{
-    APPROVE, APPROVE_TASK, DECLINE, Engine, EngineError, EngineEvent, TaskBrief, approval_options,
+    APPROVE, APPROVE_TASK, DECLINE, Engine, EngineError, EngineEvent, Role, TaskBrief,
+    approval_options,
 };
 
 pub struct ScriptedEngine {
@@ -50,7 +52,7 @@ impl ScriptedEngine {
     }
 }
 
-impl Engine for ScriptedEngine {
+impl ScriptedEngine {
     fn start(&mut self, brief: TaskBrief) -> Result<(), EngineError> {
         self.next += 1;
         let ask_id = format!("ask{}", self.next);
@@ -63,6 +65,7 @@ impl Engine for ScriptedEngine {
                 session: SessionRef {
                     id: format!("demo-{t}"),
                     cwd: brief.folder.clone(),
+                    thread: format!("demo-{t}"),
                 },
             },
             EngineEvent::Did {
@@ -88,9 +91,6 @@ impl Engine for ScriptedEngine {
     }
 
     fn reply(&mut self, task_id: &str, text: &str) -> Result<(), EngineError> {
-        if !self.open.contains_key(task_id) {
-            return Err(EngineError("this task has no worker".into()));
-        }
         self.later(vec![
             EngineEvent::Said {
                 task_id: task_id.into(),
@@ -102,6 +102,61 @@ impl Engine for ScriptedEngine {
             },
         ]);
         Ok(())
+    }
+
+    /// The demo coordinator: one line, and the ask handed to a task.
+    fn coordinate(&mut self, brief: TaskBrief) -> Result<(), EngineError> {
+        let key = brief.task_id.clone();
+        let mut steps = Vec::new();
+        if !self.open.contains_key(&key) {
+            self.open.insert(key.clone(), (None, brief.title.clone()));
+            steps.push(EngineEvent::Started {
+                task_id: key.clone(),
+                session: SessionRef {
+                    id: format!("demo-{key}"),
+                    cwd: brief.folder.clone(),
+                    thread: format!("demo-{key}"),
+                },
+            });
+        }
+        // The host puts its context block first; the person's words follow it.
+        let asked = match brief.prompt.split_once("</context>") {
+            Some((_, words)) => words.trim(),
+            None => brief.prompt.trim(),
+        };
+        let title = asked.lines().next().unwrap_or("").trim();
+        steps.push(EngineEvent::Said {
+            task_id: key.clone(),
+            text: format!(
+                "I'll hand this to a task.\n<task title=\"{}\">{asked}</task>",
+                title.replace('"', "'")
+            ),
+        });
+        steps.push(EngineEvent::Finished {
+            task_id: key,
+            result: Ok(()),
+        });
+        // The coordinator answers at once: the demo's pace is for the workers.
+        for e in steps {
+            let _ = self.events.send(e);
+        }
+        Ok(())
+    }
+}
+
+impl Engine for ScriptedEngine {
+    fn send(&mut self, brief: TaskBrief) -> Result<(), EngineError> {
+        match brief.role {
+            Role::Coordinator => self.coordinate(brief),
+            Role::Worker if self.open.contains_key(&brief.task_id) => {
+                self.reply(&brief.task_id, &brief.prompt)
+            }
+            Role::Worker => self.start(brief),
+        }
+    }
+
+    fn forget(&mut self, task_id: &str) {
+        self.open.remove(task_id);
     }
 
     fn answer(&mut self, task_id: &str, ask_id: &str, option_id: &str) -> Result<(), EngineError> {
@@ -158,11 +213,12 @@ mod tests {
     fn walks_the_script() {
         let (tx, rx) = mpsc::channel();
         let mut e = ScriptedEngine::new(tx, Duration::ZERO);
-        e.start(TaskBrief {
+        e.send(TaskBrief {
             task_id: "t".into(),
             title: "Plan".into(),
             folder: "/w".into(),
             prompt: "plan it".into(),
+            ..Default::default()
         })
         .unwrap();
         let got: Vec<_> = rx.try_iter().collect();
@@ -176,5 +232,29 @@ mod tests {
             Some(EngineEvent::Finished { result: Ok(()), .. })
         ));
         assert!(e.answer("t", &ask.id, APPROVE).is_err());
+    }
+
+    #[test]
+    fn the_coordinator_hands_the_ask_to_a_task() {
+        let (tx, rx) = mpsc::channel();
+        let mut e = ScriptedEngine::new(tx, Duration::from_secs(60));
+        e.send(TaskBrief {
+            task_id: "channel:c1".into(),
+            title: "Home".into(),
+            folder: "/w".into(),
+            prompt: "<context>\nNo tasks yet.\n</context>\n\nPlan the trip".into(),
+            role: Role::Coordinator,
+            resume: None,
+        })
+        .unwrap();
+        let got: Vec<_> = rx.try_iter().collect();
+        assert_eq!(got.len(), 3, "{got:?}");
+        let EngineEvent::Said { text, .. } = &got[1] else {
+            panic!()
+        };
+        assert!(
+            text.ends_with("<task title=\"Plan the trip\">Plan the trip</task>"),
+            "{text}"
+        );
     }
 }
