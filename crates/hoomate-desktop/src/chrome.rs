@@ -383,6 +383,41 @@ impl Render for Tip {
 mod tests {
     use super::*;
 
+    /// The window's buttons and the pane toggles, as the app draws them.
+    struct Chrome(Theme);
+
+    impl Render for Chrome {
+        fn render(&mut self, window: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let t = self.0;
+            div()
+                .size_full()
+                .relative()
+                .child(icon_button("left", "sidebar-left.svg", true, "Sidebar", t))
+                .child(icon_button(
+                    "right",
+                    "sidebar-right.svg",
+                    false,
+                    "Task pane",
+                    t,
+                ))
+                .child(window_controls(window, t))
+        }
+    }
+
+    /// The window buttons build and draw in both themes. Building them once panicked in gpui (a
+    /// second hover style on Close), so the app crashed on start wherever it draws its own
+    /// buttons, as on Hyprland. A test window offers every button.
+    #[gpui::test]
+    fn the_window_buttons_draw(cx: &mut gpui::TestAppContext) {
+        for t in [Theme::light(), Theme::dark()] {
+            let (_, cx) = cx.add_window_view(|_, _| Chrome(t));
+            cx.run_until_parked();
+            for id in ["minimize", "maximize", "close", "left", "right"] {
+                assert!(cx.debug_bounds(id).is_some(), "no {id} button");
+            }
+        }
+    }
+
     #[test]
     fn a_dragged_thumb_follows_the_pointer() {
         let at = |pointer: f32, grab: f32| drag_distance(pointer, grab, 0., 100., 40., 300.);

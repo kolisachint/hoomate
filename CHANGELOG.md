@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed: desktop crash on Linux (2026-12-12)
+- The desktop app no longer crashes on start where it draws its own window buttons (Linux with
+  client decorations, such as Hyprland). Fixed in v0.1.2; a test now draws the buttons in both
+  themes so it can't come back.
+
 ### Changed: sessions are kept and reopened (2026-12-12)
 - Each channel now has its own hoocode session for its coordinator. It answers small things,
   hands bigger work to a task, and only reads files. `/task` starts a task at once; `/new`
