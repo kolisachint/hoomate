@@ -107,6 +107,19 @@ pub fn icon_button(
     tip: &'static str,
     t: Theme,
 ) -> Stateful<Div> {
+    styled_button(id, icon, on, tip, t, t.hover)
+}
+
+/// An icon button whose hover fill is `hover` (red for Close). gpui allows one hover style per
+/// element, so the fill is chosen here, not added after.
+fn styled_button(
+    id: &'static str,
+    icon: &'static str,
+    on: bool,
+    tip: &'static str,
+    t: Theme,
+    hover: gpui::Hsla,
+) -> Stateful<Div> {
     div()
         .id(id)
         .debug_selector(move || id.to_string())
@@ -118,7 +131,7 @@ pub fn icon_button(
         .rounded(px(6.))
         .cursor_pointer()
         .when(on, |d| d.bg(t.hover))
-        .hover(|s| s.bg(t.hover))
+        .hover(move |s| s.bg(hover))
         // A press on a button is not a press on the handle under it.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
@@ -172,8 +185,7 @@ pub fn window_controls(window: &Window, t: Theme) -> Div {
             )
         })
         .child(
-            icon_button("close", "close.svg", false, "Close", t)
-                .hover(|s| s.bg(t.red.opacity(0.18)))
+            styled_button("close", "close.svg", false, "Close", t, t.red.opacity(0.18))
                 .on_click(|_, window, _| window.remove_window()),
         )
 }

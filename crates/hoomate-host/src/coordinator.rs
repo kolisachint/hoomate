@@ -269,7 +269,7 @@ impl Host {
         if let Some(rest) = text.strip_prefix("/task") {
             let rest = rest.trim();
             if !rest.is_empty() {
-                self.start_task(&channel, &title_of(rest), rest, Author::You);
+                self.start_task(&channel, &title_of(rest), rest, Author::You, None);
             }
             return;
         }
@@ -313,7 +313,16 @@ impl Host {
 
     /// A task with its own worker session, in `channel`, started with `prompt` (the person's
     /// words, or the coordinator's brief).
-    fn start_task(&mut self, channel: &Channel, title: &str, prompt: &str, author: Author) {
+    /// Starts a task and tells the channel, with the task's card. `note` is the line that carries
+    /// the card: the coordinator's own words when it handed over one task, else a plain one.
+    fn start_task(
+        &mut self,
+        channel: &Channel,
+        title: &str,
+        prompt: &str,
+        author: Author,
+        note: Option<&str>,
+    ) {
         let task_id = self.store.id("t");
         let now = self.now();
         let task = Task {
@@ -333,7 +342,9 @@ impl Host {
         self.say(
             Place::Channel(channel.id.clone()),
             Author::Coordinator,
-            &format!("I started a task for this: {title}."),
+            &note
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("I started a task for this: {title}.")),
             Some(&task_id),
         );
         self.engine(EngineCmd::Turn(TaskBrief {
@@ -595,7 +606,10 @@ impl Host {
             }
             EngineEvent::Said { text, .. } => {
                 let (words, tasks) = split_tasks(&text);
-                if !words.is_empty() {
+                // One hand-over: the coordinator's words carry the task's card, so the channel
+                // gets one line, not two that say the same.
+                let one = tasks.len() == 1 && !words.is_empty();
+                if !words.is_empty() && !one {
                     self.say(place, Author::Coordinator, &words, None);
                 }
                 for (title, brief) in tasks {
@@ -604,7 +618,8 @@ impl Host {
                     } else {
                         cut(&title, 60)
                     };
-                    self.start_task(&channel, &title, &brief, Author::Coordinator);
+                    let note = one.then_some(words.as_str());
+                    self.start_task(&channel, &title, &brief, Author::Coordinator, note);
                 }
             }
             EngineEvent::Did { text, .. } => {
@@ -898,8 +913,10 @@ mod tests {
         );
         let feed = h.store.ws.messages(&Place::Channel(c.clone()));
         let n = feed.len();
-        assert_eq!(feed[n - 2].text, "I'll start on that.");
+        // One line carries the words and the task's card.
+        assert_eq!(feed[n - 1].text, "I'll start on that.");
         assert_eq!(feed[n - 1].task_id.as_deref(), Some(t.id.as_str()));
+        assert_eq!(feed[n - 2].author, Author::You);
         let first = &h.store.ws.messages(&Place::Task(t.id.clone()))[0];
         assert_eq!(first.author, Author::Coordinator);
 

@@ -633,19 +633,11 @@ impl Hoomate {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .pl(self.band_left(Pane::Sidebar, 12.))
+                    .pl(self.band_left(Pane::Sidebar, 16.))
                     .pr(self.band_right(Pane::Sidebar, 8.))
-                    .map(chrome::drag_window)
-                    .child(div().flex_1().h_full())
-                    .child(self.sidebar_toggle(cx)),
-            )
-            .child(
-                div()
-                    .px(px(16.))
-                    .pb(px(8.))
-                    .flex()
-                    .items_center()
                     .gap(px(8.))
+                    .map(chrome::drag_window)
+                    // The host's name and how the connection stands share the band.
                     .child(
                         div()
                             .flex_1()
@@ -663,7 +655,8 @@ impl Hoomate {
                                 cx.new(|_| Tip(s)).into()
                             })
                             .child(dot(status_color, true)),
-                    ),
+                    )
+                    .child(self.sidebar_toggle(cx)),
             )
             .child(
                 div()
@@ -962,7 +955,7 @@ impl Hoomate {
             .cloned();
         let (name, folder) = channel
             .as_ref()
-            .map(|c| (c.name.clone(), c.folder.clone()))
+            .map(|c| (c.name.clone(), tilde(&c.folder)))
             .unwrap_or_else(|| ("".into(), "".into()));
         let group = channel
             .as_ref()
@@ -1044,7 +1037,9 @@ impl Hoomate {
                             .truncate()
                             .child(folder),
                     )
-                    .child(self.task_toggle(cx)),
+                    .when(self.right_pane == Pane::Channel, |d| {
+                        d.child(self.task_toggle(cx))
+                    }),
             )
             .child(
                 div()
@@ -1192,10 +1187,17 @@ impl Hoomate {
                             ))
                             .child(
                                 div()
+                                    .id("task-title")
                                     .flex_1()
                                     .min_w_0()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.text)
+                                    // One line in the band; the whole title shows on hover.
+                                    .truncate()
+                                    .tooltip({
+                                        let title = task.title.clone();
+                                        move |_, cx| cx.new(|_| Tip(title.clone())).into()
+                                    })
                                     .child(task.title.clone()),
                             )
                             .child(self.task_toggle(cx)),
@@ -1521,6 +1523,16 @@ impl Render for Hoomate {
             .when(show_channel, |d| d.child(self.render_channel(cx)))
             .when_some(task, |d, task| d.child(self.render_task(&task, cx)))
             .when(own_buttons, |d| d.child(chrome::window_controls(window, t)))
+    }
+}
+
+/// A folder as people write it: the home folder as `~`.
+fn tilde(folder: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() && folder.starts_with(&home) => {
+            format!("~{}", &folder[home.len()..])
+        }
+        _ => folder.to_string(),
     }
 }
 

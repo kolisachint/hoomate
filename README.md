@@ -6,7 +6,7 @@ You ask in a channel. A task starts for it, and a hoocode worker does the work i
 folder. When a task needs you (a command to approve, a question, finished work to look over) it
 turns amber and waits, with answer buttons, on your Mac, your Linux machine and your iPhone.
 
-![The desktop app](docs/screenshots/desktop-1440-light.png)
+![The desktop app](docs/screenshots/desktop-1280-light.png)
 
 ## How it fits together
 
