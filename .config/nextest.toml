@@ -1,0 +1,14 @@
+# Retries for the tests that assert on wall-clock.
+#
+# The host's end-to-end tests talk over a real socket and wait for the
+# scripted worker; on a loaded machine they can be slow, and a red build
+# teaches people to ignore red. `cargo nextest run --retries 0`
+# is the way to insist on a clean first run.
+[profile.default]
+retries = 2
+
+[profile.ci]
+retries = 0
+# A hung test must not hold a CI runner until the job limit: flag it every 60s and
+# kill it after 5 minutes (no test in the workspace legitimately runs that long).
+slow-timeout = { period = "60s", terminate-after = 5 }

@@ -1,0 +1,147 @@
+name: Build binaries
+
+# The release archives, as in hoocode's binaries.yml: one tar.gz per target with
+# the CLI (`hoomate`: the host and its commands) and the desktop app
+# (`hoomate-desktop`), then SHA256SUMS. Called by release.yml after it tags;
+# also by hand for a tag. The macOS build is unsigned (signing is deferred); the
+# iPhone app is built in CI (ci.yml test-macos), not released.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      upload:
+        description: "Attach the archives to the release named by tag"
+        type: boolean
+        default: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Git tag to build (e.g. v0.1.0)"
+        required: true
+        type: string
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # glibc, not musl: the desktop app links the system's Wayland, X11 and fonts.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+          - target: aarch64-apple-darwin
+            os: macos-latest
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Toolchain (rust-toolchain.toml)
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup target add "$TARGET"
+
+      - name: Linux libraries for GPUI
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential pkg-config libfontconfig-dev libfreetype-dev \
+            libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-targets: false
+
+      - name: Build
+        run: cargo build --locked --release --target "$TARGET" --bin hoomate --bin hoomate-desktop
+
+      - name: Smoke test
+        run: target/$TARGET/release/hoomate version
+
+      - name: Package
+        id: pkg
+        shell: bash
+        run: |
+          name="hoomate-$TARGET"
+          mkdir -p "dist/$name"
+          cp README.md LICENSE "dist/$name/"
+          for bin in hoomate hoomate-desktop; do
+            cp "target/$TARGET/release/$bin" "dist/$name/$bin"
+            chmod +x "dist/$name/$bin"
+          done
+          tar czf "dist/$name.tar.gz" -C dist "$name"
+          echo "file=dist/$name.tar.gz" >> "$GITHUB_OUTPUT"
+
+      - name: Upload to release
+        if: inputs.upload || github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          for attempt in 1 2 3 4 5; do
+            echo "gh release upload attempt $attempt/5"
+            if gh release upload "$TAG" "${{ steps.pkg.outputs.file }}" --clobber; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 5 ]; then
+              sleep $((5 * 2 ** (attempt - 1)))
+            fi
+          done
+          echo "::error::gh release upload failed after 5 attempts"
+          exit 1
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats
+
+  checksums:
+    needs: build
+    if: ${{ !cancelled() && (inputs.upload || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: SHA256SUMS
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir sums && cd sums
+          gh release download "$TAG" --pattern 'hoomate-*'
+          sha256sum hoomate-* | tee SHA256SUMS
+          for attempt in 1 2 3 4 5; do
+            echo "gh release upload SHA256SUMS attempt $attempt/5"
+            if gh release upload "$TAG" SHA256SUMS --clobber; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 5 ]; then
+              sleep $((5 * 2 ** (attempt - 1)))
+            fi
+          done
+          echo "::error::gh release upload SHA256SUMS failed after 5 attempts"
+          exit 1

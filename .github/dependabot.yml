@@ -1,0 +1,23 @@
+# Only ecosystems with real checked-in manifests are listed.
+# Labels follow the group:value scheme (2026-12-04): deps:cargo, deps:actions.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    labels: ["deps:cargo"]
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      cargo-minor-patch:
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    labels: ["deps:actions"]
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      actions-minor-patch:
+        update-types: ["minor", "patch"]

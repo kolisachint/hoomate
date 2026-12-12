@@ -11,11 +11,11 @@ license = "MIT"
 repository = "https://github.com/kolisachint/hoomate"
 
 [workspace.dependencies]
-hoomate-protocol = { version = "0.1.0", path = "crates/hoomate-protocol" }
-hoomate-core = { version = "0.1.0", path = "crates/hoomate-core" }
-hoomate-client = { version = "0.1.0", path = "crates/hoomate-client" }
-hoomate-engine = { version = "0.1.0", path = "crates/hoomate-engine" }
-hoomate-host = { version = "0.1.0", path = "crates/hoomate-host" }
+hoomate-protocol = { path = "crates/hoomate-protocol" }
+hoomate-core = { path = "crates/hoomate-core" }
+hoomate-client = { path = "crates/hoomate-client" }
+hoomate-engine = { path = "crates/hoomate-engine" }
+hoomate-host = { path = "crates/hoomate-host" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
