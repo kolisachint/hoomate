@@ -22,12 +22,16 @@ hoomate talks to hoocode through `hoocode app-server`. This page says which hooc
 ## The channel's coordinator
 
 - It gets a short `<context>` block before each ask: the channel's open tasks (up to 15, newest
-  first), with state and summary. So it knows what is already running, without a copy of the
+  first), with id, state and summary. So it knows what is already running, without a copy of the
   chat.
 - It may read files in the channel's folder, but never change them. Its approval requests are
   declined. Work that changes files goes to a task.
 - To hand work over it writes `<task title="…">brief</task>`. The host turns each block into a
   task and shows the coordinator's other words in the channel.
+- When you add to work that is already open ("also check parking"), it writes
+  `<reply task="ID">words</reply>`. The host sends the words into that task's own session, as a
+  reply would, and shows a line with the task's card in the channel. An id it cannot name in
+  this channel starts a new task with the words, so nothing is dropped.
 - `/task <what>` skips the coordinator and starts a task at once.
 - `/new` forgets the channel's session; the next ask starts a fresh one.
 

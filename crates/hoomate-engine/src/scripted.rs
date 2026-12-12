@@ -125,12 +125,24 @@ impl ScriptedEngine {
             None => brief.prompt.trim(),
         };
         let title = asked.lines().next().unwrap_or("").trim();
-        steps.push(EngineEvent::Said {
-            task_id: key.clone(),
-            text: format!(
+        // "Also …" adds to the newest open task, when there is one.
+        let newest = brief
+            .prompt
+            .lines()
+            .find_map(|l| l.strip_prefix("- [")?.split_once(']'))
+            .map(|(id, _)| id.to_string());
+        let text = match newest {
+            Some(id) if asked.to_lowercase().starts_with("also") => {
+                format!("I'll add that to the task.\n<reply task=\"{id}\">{asked}</reply>")
+            }
+            _ => format!(
                 "I'll hand this to a task.\n<task title=\"{}\">{asked}</task>",
                 title.replace('"', "'")
             ),
+        };
+        steps.push(EngineEvent::Said {
+            task_id: key.clone(),
+            text,
         });
         steps.push(EngineEvent::Finished {
             task_id: key,
@@ -255,6 +267,26 @@ mod tests {
         assert!(
             text.ends_with("<task title=\"Plan the trip\">Plan the trip</task>"),
             "{text}"
+        );
+
+        // "Also …" with an open task in the context adds to that task.
+        e.send(TaskBrief {
+            prompt: "<context>\nOpen tasks in this channel, newest first:\n- [t7] Plan the trip (Working)\n</context>\n\nAlso book a car".into(),
+            task_id: "channel:c1".into(),
+            title: "Home".into(),
+            folder: "/w".into(),
+            role: Role::Coordinator,
+            resume: None,
+        })
+        .unwrap();
+        let said = rx.try_iter().find_map(|e| match e {
+            EngineEvent::Said { text, .. } => Some(text),
+            _ => None,
+        });
+        assert!(
+            said.as_deref()
+                .is_some_and(|t| t.ends_with("<reply task=\"t7\">Also book a car</reply>")),
+            "{said:?}"
         );
     }
 }
