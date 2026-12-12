@@ -1,0 +1,31 @@
+[package]
+name = "hoomate-ffi"
+description = "UniFFI bridge for the iPhone app: the client and the shared tree, exported to Swift"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "hoomate_ffi"
+crate-type = ["lib", "staticlib"]
+
+# The bindings generator (`--features bindgen`). Not uniffi's `cli` feature, which brings clap
+# with its derive (the same choice as Inkuno's inkuno-ffi).
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/bindgen"]
+
+[dependencies]
+hoomate-client.workspace = true
+hoomate-core.workspace = true
+hoomate-protocol.workspace = true
+# Proc-macro mode: no build script, no UDL file. `default-features = false` drops `cargo-metadata`.
+uniffi = { version = "=0.31.2", default-features = false }
+
+# No `[lints] workspace = true`: the UniFFI scaffolding is unsafe code by design.

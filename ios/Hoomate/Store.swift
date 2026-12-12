@@ -1,0 +1,216 @@
+import Foundation
+import HoomateCore
+import Observation
+import SwiftUI
+import UIKit
+
+/// The app's one connection to the host, and the reads the screens draw from.
+///
+/// Everything here goes through the shared Rust core (`HoomateCore`): the connection, the
+/// workspace and the tree rows are the same code the desktop app runs. Swift only draws.
+@MainActor
+@Observable
+final class Store {
+    private(set) var conn: ConnState = .connecting
+    private(set) var paired = false
+    /// Bumped on every change from the host. Every read below touches it, so a view that read
+    /// anything redraws when the host changes something.
+    private(set) var revision = 0
+    /// A line to show once, such as a refused request.
+    var notice: String?
+
+    private var client: HoomateClient?
+
+    /// `HOOMATE_THEME=light|dark` forces the appearance (the UI walk shoots both).
+    static var forcedScheme: ColorScheme? {
+        switch ProcessInfo.processInfo.environment["HOOMATE_THEME"] {
+        case "dark": .dark
+        case "light": .light
+        default: nil
+        }
+    }
+
+    init() {
+        // `HOOMATE_PAIRING` comes from the UI walk; a person pairs on the pairing screen.
+        if let line = ProcessInfo.processInfo.environment["HOOMATE_PAIRING"] ?? Keychain.read() {
+            connect(line)
+        }
+    }
+
+    // MARK: Pairing
+
+    /// Pairs with the host the line names. Returns the problem in words, or nil.
+    func pair(_ line: String) -> String? {
+        do {
+            let clean = try checkPairing(line: line.trimmingCharacters(in: .whitespacesAndNewlines))
+            Keychain.save(clean)
+            connect(clean)
+            return nil
+        } catch {
+            return Store.describe(error)
+        }
+    }
+
+    func unpair() {
+        client?.disconnect()
+        client = nil
+        Keychain.delete()
+        paired = false
+        conn = .connecting
+        revision &+= 1
+    }
+
+    private func connect(_ line: String) {
+        client?.disconnect()
+        let device = UIDevice.current
+        let name = "hoomate-ios \(Store.version) (\(device.systemName) \(device.systemVersion))"
+        do {
+            let client = try HoomateClient(
+                pairingLine: line, clientName: name, listener: Bridge(store: self))
+            self.client = client
+            paired = true
+            conn = client.state()
+        } catch {
+            notice = Store.describe(error)
+            paired = false
+        }
+    }
+
+    fileprivate func heard(_ event: Heard) {
+        switch event {
+        case .state(let state): conn = state
+        case .changed: break
+        case .refused(let reason): notice = reason
+        }
+        revision &+= 1
+    }
+
+    // MARK: Reads
+
+    var hostName: String {
+        _ = revision
+        return client?.hostName() ?? ""
+    }
+
+    var needsYou: Int {
+        _ = revision
+        return Int(client?.needsYou() ?? 0)
+    }
+
+    var channels: [ChannelInfo] {
+        _ = revision
+        return client?.channels() ?? []
+    }
+
+    func tree(needsYou: Bool, folded: [String]) -> [TreeRow] {
+        _ = revision
+        return client?.tree(needsYouOnly: needsYou, folded: folded) ?? []
+    }
+
+    func channel(_ id: String) -> ChannelInfo? {
+        _ = revision
+        return client?.channel(channelId: id)
+    }
+
+    func tasks(in channelId: String) -> [TaskInfo] {
+        _ = revision
+        return client?.tasks(channelId: channelId) ?? []
+    }
+
+    func task(_ id: String) -> TaskInfo? {
+        _ = revision
+        return client?.task(taskId: id)
+    }
+
+    func feed(_ channelId: String) -> [MessageInfo] {
+        _ = revision
+        return client?.feed(channelId: channelId) ?? []
+    }
+
+    func thread(_ taskId: String) -> [MessageInfo] {
+        _ = revision
+        return client?.thread(taskId: taskId) ?? []
+    }
+
+    // MARK: Actions (false: not sent, and `notice` says why)
+
+    @discardableResult
+    func ask(channel: String, text: String) -> Bool {
+        run { try $0.ask(channelId: channel, text: text) }
+    }
+
+    @discardableResult
+    func reply(task: String, text: String) -> Bool {
+        run { try $0.reply(taskId: task, text: text) }
+    }
+
+    @discardableResult
+    func answer(task: String, ask: String, option: String) -> Bool {
+        run { try $0.answer(taskId: task, askId: ask, optionId: option) }
+    }
+
+    @discardableResult
+    func markDone(_ task: String) -> Bool {
+        run { try $0.markDone(taskId: task) }
+    }
+
+    @discardableResult
+    func stop(_ task: String) -> Bool {
+        run { try $0.stopTask(taskId: task) }
+    }
+
+    private func run(_ action: (HoomateClient) throws -> Void) -> Bool {
+        guard let client else {
+            notice = "Not paired with a host."
+            return false
+        }
+        do {
+            try action(client)
+            return true
+        } catch {
+            notice = Store.describe(error)
+            return false
+        }
+    }
+
+    // MARK: Helpers
+
+    static func describe(_ error: Error) -> String {
+        if let error = error as? HoomateError {
+            switch error {
+            case .Pairing(let reason), .Send(let reason): return reason
+            }
+        }
+        return error.localizedDescription
+    }
+
+    static var version: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+    }
+}
+
+/// What the client heard, carried to the main actor.
+enum Heard: Sendable {
+    case state(ConnState)
+    case changed
+    case refused(String)
+}
+
+/// The core's listener. It is called on the client's own thread, so it hops to the main actor.
+final class Bridge: ClientListener, @unchecked Sendable {
+    private weak var store: Store?
+
+    init(store: Store) {
+        self.store = store
+    }
+
+    func onState(state: ConnState) { send(.state(state)) }
+    func onChanged() { send(.changed) }
+    func onRefused(reason: String) { send(.refused(reason)) }
+
+    private func send(_ event: Heard) {
+        Task { @MainActor [weak self] in
+            self?.store?.heard(event)
+        }
+    }
+}

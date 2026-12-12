@@ -1,0 +1,622 @@
+//! The hoomate client and the shared tree, exported to Swift through UniFFI (proc-macro mode).
+//!
+//! The iPhone app (`ios/`) links `HoomateCore.xcframework` built from this crate and imports the
+//! Swift module `HoomateCore` generated into `ios/Generated/` (`scripts/build-ios-core.sh`). The
+//! connection, the workspace and the tree rows are the same code the desktop app runs
+//! (`hoomate-client`, `hoomate-core`); Swift only draws.
+//!
+//! Every call is cheap and returns plain records: the app reads again when its listener hears
+//! `on_changed`. The listener is called on the client's own thread, so Swift hops to the main
+//! actor itself.
+
+use std::sync::Arc;
+
+use hoomate_client::{Client, Event, Pairing, Status};
+use hoomate_core::Workspace;
+use hoomate_core::tree::{self, Filter, NodeId, RowKind, TreeState};
+use hoomate_protocol::{self as model, Author, ClientMessage, OptionStyle, Place, TaskState};
+
+uniffi::setup_scaffolding!();
+
+/// Why a call failed, in words the app can show as is.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+pub enum HoomateError {
+    /// The pairing line could not be read.
+    Pairing { reason: String },
+    /// Not connected, or the request could not be sent; nothing happened on the host.
+    Send { reason: String },
+}
+
+impl std::fmt::Display for HoomateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HoomateError::Pairing { reason } | HoomateError::Send { reason } => f.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for HoomateError {}
+
+/// The connection's state.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ConnState {
+    Connecting,
+    Connected {
+        host: String,
+    },
+    /// Lost or never made; the client keeps trying.
+    Offline {
+        reason: String,
+    },
+    /// The host said no (a wrong token); the client stopped. Pair again.
+    Refused {
+        reason: String,
+    },
+}
+
+impl From<Status> for ConnState {
+    fn from(s: Status) -> Self {
+        match s {
+            Status::Connecting => ConnState::Connecting,
+            Status::Connected { host } => ConnState::Connected { host },
+            Status::Offline { reason } => ConnState::Offline { reason },
+            Status::Refused { reason } => ConnState::Refused { reason },
+        }
+    }
+}
+
+/// What the app hears from the client. Called on a background thread.
+#[uniffi::export(callback_interface)]
+pub trait ClientListener: Send + Sync {
+    fn on_state(&self, state: ConnState);
+    /// The workspace changed: read again and redraw.
+    fn on_changed(&self);
+    /// The host refused one request; the text says why.
+    fn on_refused(&self, reason: String);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum TaskStatus {
+    Working,
+    NeedsYou,
+    Stopped,
+    Done,
+}
+
+impl From<TaskState> for TaskStatus {
+    fn from(s: TaskState) -> Self {
+        match s {
+            TaskState::Working => TaskStatus::Working,
+            TaskState::NeedsYou => TaskStatus::NeedsYou,
+            TaskState::Stopped => TaskStatus::Stopped,
+            TaskState::Done => TaskStatus::Done,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RowType {
+    Home,
+    Group,
+    Channel,
+    Task,
+    Done,
+}
+
+/// One row of the tree, as `hoomate_core::tree::rows` gives it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TreeRow {
+    /// Stable across updates: "home", "group:<id>", "channel:<id>", "task:<id>", "done:<id>".
+    pub key: String,
+    pub row_type: RowType,
+    /// The group, channel or task id (empty for Home).
+    pub id: String,
+    pub label: String,
+    pub depth: u8,
+    /// The task's state, for a task row.
+    pub state: Option<TaskStatus>,
+    pub badge: u32,
+    /// The channel the row opens (None for a group).
+    pub channel_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AnswerStyle {
+    Primary,
+    Default,
+    Danger,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AnswerButton {
+    pub id: String,
+    pub label: String,
+    pub style: AnswerStyle,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AskInfo {
+    pub id: String,
+    pub question: String,
+    pub detail: String,
+    pub options: Vec<AnswerButton>,
+    /// A look-over ask (finished work), not a question.
+    pub review: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct StepInfo {
+    pub text: String,
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TaskInfo {
+    pub id: String,
+    pub channel_id: String,
+    pub channel_name: String,
+    pub title: String,
+    pub state: TaskStatus,
+    pub state_label: String,
+    pub summary: String,
+    pub ask: Option<AskInfo>,
+    pub steps: Vec<StepInfo>,
+    /// The command that opens the hidden hoocode session in its TUI (session integration is
+    /// deferred), or None before the session exists.
+    pub session_command: Option<String>,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Writer {
+    You,
+    Coordinator,
+    Worker,
+    Activity,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MessageInfo {
+    pub id: String,
+    pub writer: Writer,
+    pub text: String,
+    pub at_ms: i64,
+    /// In a channel feed: the task this message is about.
+    pub task_id: Option<String>,
+    /// True on the newest feed message about its task, where the task card is drawn.
+    pub card: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChannelInfo {
+    pub id: String,
+    pub name: String,
+    pub group_name: String,
+    pub home: bool,
+    pub needs_you: u32,
+}
+
+/// Reads a pairing line (`hoomate://host:port?token=…`) and gives it back in its one spelling,
+/// or says what is wrong with it.
+#[uniffi::export]
+pub fn check_pairing(line: String) -> Result<String, HoomateError> {
+    Pairing::parse(&line)
+        .map(|p| p.to_line())
+        .map_err(|e| HoomateError::Pairing {
+            reason: e.to_string(),
+        })
+}
+
+/// "now", "5m", "3h", "2d" or "1w".
+#[uniffi::export]
+pub fn ago(then_ms: i64, now_ms: i64) -> String {
+    hoomate_core::time::ago(then_ms, now_ms)
+}
+
+/// A running connection to one host.
+#[derive(uniffi::Object)]
+pub struct HoomateClient {
+    client: Client,
+}
+
+#[uniffi::export]
+impl HoomateClient {
+    /// Starts connecting in the background. `client_name` is for the host's log.
+    #[uniffi::constructor]
+    pub fn new(
+        pairing_line: String,
+        client_name: String,
+        listener: Box<dyn ClientListener>,
+    ) -> Result<Arc<Self>, HoomateError> {
+        let pairing = Pairing::parse(&pairing_line).map_err(|e| HoomateError::Pairing {
+            reason: e.to_string(),
+        })?;
+        let listener: Arc<dyn ClientListener> = Arc::from(listener);
+        let client = Client::start(
+            pairing,
+            client_name,
+            Box::new(move |event| match event {
+                Event::Status(s) => listener.on_state(s.into()),
+                Event::Changed => listener.on_changed(),
+                Event::Refused(r) => listener.on_refused(r),
+            }),
+        );
+        Ok(Arc::new(HoomateClient { client }))
+    }
+
+    pub fn state(&self) -> ConnState {
+        self.client.status().into()
+    }
+
+    pub fn host_name(&self) -> String {
+        self.client.with_workspace(|ws| {
+            ws.workstation
+                .as_ref()
+                .map(|w| w.name.clone())
+                .unwrap_or_default()
+        })
+    }
+
+    /// The tree, top down. `folded` holds row keys ("group:<id>", "channel:<id>", "home").
+    pub fn tree(&self, needs_you_only: bool, folded: Vec<String>) -> Vec<TreeRow> {
+        self.client
+            .with_workspace(|ws| tree_rows(ws, needs_you_only, &folded))
+    }
+
+    /// How many tasks wait on the person.
+    pub fn needs_you(&self) -> u32 {
+        self.client.with_workspace(|ws| count(ws.needs_you()))
+    }
+
+    pub fn channels(&self) -> Vec<ChannelInfo> {
+        self.client
+            .with_workspace(|ws| ws.channels.iter().map(|c| channel_info(ws, c)).collect())
+    }
+
+    pub fn channel(&self, channel_id: String) -> Option<ChannelInfo> {
+        self.client
+            .with_workspace(|ws| ws.channel(&channel_id).map(|c| channel_info(ws, c)))
+    }
+
+    /// The channel's tasks, newest first; finished ones last.
+    pub fn tasks(&self, channel_id: String) -> Vec<TaskInfo> {
+        self.client.with_workspace(|ws| {
+            let mut tasks: Vec<_> = ws.tasks_in(&channel_id).map(|t| task_info(ws, t)).collect();
+            tasks.sort_by_key(|t| (t.state == TaskStatus::Done, -t.updated_at_ms));
+            tasks
+        })
+    }
+
+    pub fn task(&self, task_id: String) -> Option<TaskInfo> {
+        self.client
+            .with_workspace(|ws| ws.task(&task_id).map(|t| task_info(ws, t)))
+    }
+
+    /// The channel's feed, oldest first.
+    pub fn feed(&self, channel_id: String) -> Vec<MessageInfo> {
+        self.client
+            .with_workspace(|ws| messages(ws.messages(&Place::Channel(channel_id))))
+    }
+
+    /// The task's thread, oldest first.
+    pub fn thread(&self, task_id: String) -> Vec<MessageInfo> {
+        self.client
+            .with_workspace(|ws| messages(ws.messages(&Place::Task(task_id))))
+    }
+
+    /// Ask in a channel: the coordinator starts a task for it.
+    pub fn ask(&self, channel_id: String, text: String) -> Result<(), HoomateError> {
+        self.send(ClientMessage::Ask {
+            channel_id,
+            text,
+            task_id: None,
+        })
+    }
+
+    /// Reply in a task's thread.
+    pub fn reply(&self, task_id: String, text: String) -> Result<(), HoomateError> {
+        self.send(ClientMessage::Reply { task_id, text })
+    }
+
+    /// Press an answer button.
+    pub fn answer(
+        &self,
+        task_id: String,
+        ask_id: String,
+        option_id: String,
+    ) -> Result<(), HoomateError> {
+        self.send(ClientMessage::Answer {
+            task_id,
+            ask_id,
+            option_id,
+        })
+    }
+
+    pub fn mark_done(&self, task_id: String) -> Result<(), HoomateError> {
+        self.send(ClientMessage::MarkDone { task_id })
+    }
+
+    pub fn stop_task(&self, task_id: String) -> Result<(), HoomateError> {
+        self.send(ClientMessage::Stop { task_id })
+    }
+
+    /// Ends the connection for good (before pairing with another host).
+    pub fn disconnect(&self) {
+        self.client.stop();
+    }
+}
+
+impl HoomateClient {
+    fn send(&self, message: ClientMessage) -> Result<(), HoomateError> {
+        self.client.send(&message).map_err(|e| HoomateError::Send {
+            reason: e.to_string(),
+        })
+    }
+}
+
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+fn key(id: &NodeId) -> String {
+    match id {
+        NodeId::Home => "home".to_string(),
+        NodeId::Group(g) => format!("group:{g}"),
+        NodeId::Channel(c) => format!("channel:{c}"),
+        NodeId::Task(t) => format!("task:{t}"),
+        NodeId::Done(c) => format!("done:{c}"),
+    }
+}
+
+fn node(key: &str) -> Option<NodeId> {
+    if key == "home" {
+        return Some(NodeId::Home);
+    }
+    let (kind, id) = key.split_once(':')?;
+    let id = id.to_string();
+    match kind {
+        "group" => Some(NodeId::Group(id)),
+        "channel" => Some(NodeId::Channel(id)),
+        "task" => Some(NodeId::Task(id)),
+        "done" => Some(NodeId::Done(id)),
+        _ => None,
+    }
+}
+
+fn tree_rows(ws: &Workspace, needs_you_only: bool, folded: &[String]) -> Vec<TreeRow> {
+    let st = TreeState {
+        filter: if needs_you_only {
+            Filter::NeedsYou
+        } else {
+            Filter::All
+        },
+        folded: folded.iter().filter_map(|k| node(k)).collect(),
+        ..TreeState::default()
+    };
+    tree::rows(ws, &st)
+        .into_iter()
+        .map(|r| {
+            let channel_id = r.channel_id(ws);
+            let (row_type, id, state) = match (&r.kind, &r.id) {
+                (RowKind::Task(s), NodeId::Task(t)) => {
+                    (RowType::Task, t.clone(), Some((*s).into()))
+                }
+                (RowKind::Group, NodeId::Group(g)) => (RowType::Group, g.clone(), None),
+                (RowKind::Channel, NodeId::Channel(c)) => (RowType::Channel, c.clone(), None),
+                (RowKind::Done { .. }, NodeId::Done(c)) => (RowType::Done, c.clone(), None),
+                _ => (RowType::Home, String::new(), None),
+            };
+            TreeRow {
+                key: key(&r.id),
+                row_type,
+                id,
+                label: r.label,
+                depth: r.depth,
+                state,
+                badge: count(r.badge),
+                channel_id,
+            }
+        })
+        .collect()
+}
+
+fn channel_info(ws: &Workspace, c: &model::Channel) -> ChannelInfo {
+    ChannelInfo {
+        id: c.id.clone(),
+        name: if c.home {
+            "Home".to_string()
+        } else {
+            c.name.clone()
+        },
+        group_name: ws
+            .group(&c.group_id)
+            .map(|g| g.name.clone())
+            .unwrap_or_default(),
+        home: c.home,
+        needs_you: count(ws.needs_you_in_channel(&c.id)),
+    }
+}
+
+fn task_info(ws: &Workspace, t: &model::Task) -> TaskInfo {
+    TaskInfo {
+        id: t.id.clone(),
+        channel_id: t.channel_id.clone(),
+        channel_name: ws
+            .channel(&t.channel_id)
+            .map(|c| channel_info(ws, c).name)
+            .unwrap_or_default(),
+        title: t.title.clone(),
+        state: t.state.into(),
+        state_label: t.state.label().to_string(),
+        summary: t.summary.clone(),
+        ask: t.ask.as_ref().map(|a| AskInfo {
+            id: a.id.clone(),
+            question: a.question.clone(),
+            detail: a.detail.clone(),
+            options: a
+                .options
+                .iter()
+                .map(|o| AnswerButton {
+                    id: o.id.clone(),
+                    label: o.label.clone(),
+                    style: match o.style {
+                        OptionStyle::Primary => AnswerStyle::Primary,
+                        OptionStyle::Default => AnswerStyle::Default,
+                        OptionStyle::Danger => AnswerStyle::Danger,
+                    },
+                })
+                .collect(),
+            review: a.kind == model::AskKind::Review,
+        }),
+        steps: t
+            .steps
+            .iter()
+            .map(|s| StepInfo {
+                text: s.text.clone(),
+                done: s.done,
+            })
+            .collect(),
+        session_command: t.session.as_ref().map(|s| s.open_command()),
+        updated_at_ms: t.updated_at,
+    }
+}
+
+fn messages(list: &[model::Message]) -> Vec<MessageInfo> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<MessageInfo> = list
+        .iter()
+        .rev()
+        .map(|m| MessageInfo {
+            id: m.id.clone(),
+            writer: match m.author {
+                Author::You => Writer::You,
+                Author::Coordinator => Writer::Coordinator,
+                Author::Worker => Writer::Worker,
+                Author::Activity => Writer::Activity,
+            },
+            text: m.text.clone(),
+            at_ms: m.at,
+            card: m.task_id.as_ref().is_some_and(|t| seen.insert(t.clone())),
+            task_id: m.task_id.clone(),
+        })
+        .collect();
+    out.reverse();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Home, plus Family (konkan) and Code (hoomate).
+    fn sample() -> Workspace {
+        let ch = |id: &str, g: &str, home: bool| model::Channel {
+            id: id.into(),
+            group_id: g.into(),
+            name: id.into(),
+            folder: format!("/w/{id}"),
+            home,
+        };
+        let task = |id: &str, channel: &str, state: TaskState| model::Task {
+            id: id.into(),
+            channel_id: channel.into(),
+            title: format!("Task {id}"),
+            state,
+            summary: String::new(),
+            ask: None,
+            steps: vec![],
+            session: None,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let group = |id: &str| model::Group {
+            id: id.into(),
+            name: id.into(),
+        };
+        Workspace::from_snapshot(
+            0,
+            model::Snapshot {
+                workstation: None,
+                groups: vec![group("family"), group("code")],
+                channels: vec![
+                    ch("home", "family", true),
+                    ch("konkan", "family", false),
+                    ch("hoomate", "code", false),
+                ],
+                tasks: vec![
+                    task("t1", "konkan", TaskState::Working),
+                    task("t2", "konkan", TaskState::NeedsYou),
+                    task("t4", "hoomate", TaskState::NeedsYou),
+                ],
+                messages: vec![],
+            },
+        )
+    }
+
+    #[test]
+    fn keys_round_trip() {
+        for id in [
+            NodeId::Home,
+            NodeId::Group("g1".into()),
+            NodeId::Channel("c1".into()),
+            NodeId::Task("t1".into()),
+            NodeId::Done("c1".into()),
+        ] {
+            assert_eq!(node(&key(&id)), Some(id));
+        }
+        assert_eq!(node("nope"), None);
+    }
+
+    #[test]
+    fn folded_channels_hide_their_tasks() {
+        let ws = sample();
+        let all = tree_rows(&ws, false, &[]);
+        let channels: Vec<String> = all
+            .iter()
+            .filter(|r| r.row_type == RowType::Channel)
+            .map(|r| r.key.clone())
+            .collect();
+        let folded = tree_rows(&ws, false, &channels);
+        assert!(folded.len() < all.len());
+        assert!(
+            folded
+                .iter()
+                .all(|r| r.row_type != RowType::Task || r.depth == 1)
+        );
+    }
+
+    #[test]
+    fn needs_you_lists_only_waiting_tasks() {
+        let ws = sample();
+        let rows = tree_rows(&ws, true, &[]);
+        assert!(
+            rows.iter()
+                .filter(|r| r.row_type == RowType::Task)
+                .all(|r| r.state == Some(TaskStatus::NeedsYou))
+        );
+    }
+
+    #[test]
+    fn the_card_is_on_the_newest_message_about_a_task() {
+        let m = |id: &str, task: Option<&str>| model::Message {
+            id: id.into(),
+            author: Author::Coordinator,
+            text: id.into(),
+            at: 0,
+            task_id: task.map(Into::into),
+        };
+        let out = messages(&[m("a", Some("t")), m("b", None), m("c", Some("t"))]);
+        assert_eq!(
+            out.iter().map(|m| m.card).collect::<Vec<_>>(),
+            vec![false, false, true]
+        );
+    }
+
+    #[test]
+    fn a_bad_pairing_line_says_why() {
+        assert!(matches!(
+            check_pairing("http://nope".into()),
+            Err(HoomateError::Pairing { .. })
+        ));
+    }
+}
