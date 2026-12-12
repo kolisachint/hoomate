@@ -3,7 +3,7 @@
 
 use std::io::{self, BufReader};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
 
@@ -98,6 +98,9 @@ pub fn log(line: &str) {
     eprintln!("hoomate host: {line}");
 }
 
+/// How often the engine thread looks for idle sessions to close when no command comes.
+const IDLE_CHECK: Duration = Duration::from_secs(60);
+
 /// The engine thread: engine calls can block on hoocode, so they never run on the core thread.
 fn spawn_engine(
     mut engine: Box<dyn Engine>,
@@ -107,7 +110,15 @@ fn spawn_engine(
     thread::Builder::new()
         .name("hoomate-engine".into())
         .spawn(move || {
-            for cmd in cmds {
+            loop {
+                let cmd = match cmds.recv_timeout(IDLE_CHECK) {
+                    Ok(cmd) => cmd,
+                    Err(RecvTimeoutError::Timeout) => {
+                        engine.close_idle();
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => return,
+                };
                 let (task_id, result) = match cmd {
                     EngineCmd::Turn(brief) => {
                         let id = brief.task_id.clone();
@@ -140,6 +151,7 @@ fn spawn_engine(
                 {
                     return;
                 }
+                engine.close_idle();
             }
         })
         .map(|_| ())

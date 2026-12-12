@@ -15,6 +15,10 @@ hoomate talks to hoocode through `hoocode app-server`. This page says which hooc
 - **Sessions survive a host restart.** The host stores each session's thread id (the task's
   `session.thread`, the channel's `session.thread`) and reopens it with `thread/resume`. A reply
   to a task that stopped when the host restarted goes on in the same session, with its history.
+- **Idle sessions close.** A session with no running turn and no open question, unused for 30
+  minutes, is closed (`thread/unsubscribe`), and a folder's `hoocode app-server` stops once none
+  of its sessions is open. The next message reopens the session with `thread/resume`, as after
+  a restart, so its history stays. This keeps a laptop with many old tasks light.
 - **If hoocode cannot reopen a session,** the host starts a new one and says so in the task or
   the channel: "Could not reopen the earlier session, so this is a new one." Nothing is lost
   silently.

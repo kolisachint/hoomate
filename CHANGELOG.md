@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed: idle hoocode sessions close (2026-12-12)
+- A task or channel session that has been idle for 30 minutes (no running turn, no open
+  question) is closed, and a folder's `hoocode app-server` stops when none of its sessions is
+  open. The next message reopens the same session, with its history.
 ### Added: channel follow-ups go to the running task (2026-12-12)
 - When you add to open work in a channel ("also check parking"), the coordinator now passes your
   words into that task's own session instead of starting a second task. The channel shows a line
