@@ -91,17 +91,24 @@ pub fn rows(ws: &Workspace, st: &TreeState) -> Vec<Row> {
 
     if let Some(home) = ws.home() {
         let id = NodeId::Home;
+        // Home folds like a channel; its tasks sit right under it.
+        let has_tasks = ws.tasks_in(&home.id).next().is_some();
+        let folded = !needs && st.folded.contains(&id);
         out.push(Row {
             selected: sel(&id),
             id,
             kind: RowKind::Home,
             label: "Home".to_string(),
             depth: 0,
-            fold: None,
-            badge: ws.needs_you_in_channel(&home.id),
+            fold: (!needs && has_tasks).then_some(folded),
+            badge: if folded {
+                ws.needs_you_in_channel(&home.id)
+            } else {
+                0
+            },
         });
-        if needs {
-            push_tasks(ws, st, &home.id, true, 1, &mut out);
+        if !folded {
+            push_tasks(ws, st, &home.id, needs, 1, &mut out);
         }
     }
 
@@ -284,5 +291,25 @@ mod tests {
         let l = labels(&r);
         assert!(l.contains(&"    Task t3".to_string()));
         assert!(l.contains(&"    Hide done".to_string()));
+    }
+
+    #[test]
+    fn home_lists_its_tasks_and_folds() {
+        use hoomate_protocol::{Change, TaskState};
+        let mut ws = crate::workspace::tests::sample();
+        let home = ws.home().unwrap().id.clone();
+        ws.apply_unchecked(Change::Task {
+            task: crate::workspace::tests::task("h1", &home, TaskState::NeedsYou, 99),
+        });
+        let mut st = TreeState::default();
+        let r = rows(&ws, &st);
+        assert_eq!(r[0].kind, RowKind::Home);
+        assert_eq!(r[0].fold, Some(false));
+        assert_eq!(r[1].id, NodeId::Task("h1".into()));
+        assert_eq!(r[1].depth, 1);
+        st.folded.insert(NodeId::Home);
+        let r = rows(&ws, &st);
+        assert_ne!(r[1].id, NodeId::Task("h1".into()));
+        assert!(r[0].badge >= 1);
     }
 }
