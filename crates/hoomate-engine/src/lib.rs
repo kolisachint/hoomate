@@ -107,6 +107,9 @@ pub trait Engine: Send {
     fn stop(&mut self, task_id: &str) -> Result<(), EngineError>;
     /// Lets go of a conversation's session: the next `send` without `resume` starts a new one.
     fn forget(&mut self, task_id: &str);
+    /// Closes sessions that have sat idle for a while, to free memory and processes. The next
+    /// `send` with `resume` reopens one. Called now and then, and after each command.
+    fn close_idle(&mut self) {}
 }
 
 /// The answer buttons of an approval: the same three everywhere.
