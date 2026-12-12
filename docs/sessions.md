@@ -30,6 +30,8 @@ hoomate talks to hoocode through `hoocode app-server`. This page says which hooc
   task and shows the coordinator's other words in the channel.
 - `/task <what>` skips the coordinator and starts a task at once.
 - `/new` forgets the channel's session; the next ask starts a fresh one.
+- The apps show the line that opens the channel's session in the hoocode TUI, with a Copy
+  button: on desktop under the ask box, on iPhone under the tasks in the tasks panel.
 
 ## What we took from hoobot, and what we did not
 

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: the channel's session line (2026-12-12)
+- **Desktop:** under the ask box, the line that opens the channel coordinator's hoocode session
+  in the TUI, with a Copy button.
+- **iPhone:** the same line, with Copy, under the tasks in the channel's tasks panel.
 ### Fixed: desktop crash on Linux (2026-12-12)
 - The desktop app no longer crashes on start where it draws its own window buttons (Linux with
   client decorations, such as Hyprland). Fixed in v0.1.2; a test now draws the buttons in both

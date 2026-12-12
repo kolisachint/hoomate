@@ -8,7 +8,6 @@ struct TaskScreen: View {
     @Environment(Store.self) private var store
     let taskId: String
     @Binding var path: [Route]
-    @State private var copied = false
 
     var body: some View {
         if let task = store.task(taskId) {
@@ -59,7 +58,8 @@ struct TaskScreen: View {
                     }
                     if let command = task.sessionCommand {
                         Divider()
-                        session(command)
+                        SessionLine(title: "Session", command: command)
+                            .accessibilityIdentifier("task.session")
                     }
                 }
                 .padding(16)
@@ -97,11 +97,17 @@ struct TaskScreen: View {
             }
         }
     }
+}
 
-    /// Session integration is deferred: the line opens the session in the hoocode TUI.
-    private func session(_ command: String) -> some View {
+/// A hoocode session's open line, with a button that copies it for the TUI.
+struct SessionLine: View {
+    let title: String
+    let command: String
+    @State private var copied = false
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Session")
+            Text(title)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
             HStack {
@@ -118,7 +124,7 @@ struct TaskScreen: View {
                 .controlSize(.small)
             }
         }
-        .accessibilityIdentifier("task.session")
+        .onChange(of: command) { copied = false }
     }
 }
 

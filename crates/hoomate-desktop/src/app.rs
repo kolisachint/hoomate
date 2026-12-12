@@ -107,6 +107,8 @@ pub struct Hoomate {
     thread_scroll: ScrollHandle,
     tree_scroll: ScrollHandle,
     copied: bool,
+    /// The channel's session line was copied (reset when the view moves).
+    channel_copied: bool,
     /// The task shown last, which the task pane's toggle opens again.
     last_task: Option<String>,
     /// The resize edge under the pointer (a floating Linux window).
@@ -193,6 +195,7 @@ impl Hoomate {
             thread_scroll: ScrollHandle::new(),
             tree_scroll: ScrollHandle::new(),
             copied: false,
+            channel_copied: false,
             last_task: None,
             edge: None,
             left_pane: Pane::Sidebar,
@@ -446,6 +449,7 @@ impl Hoomate {
             Open::Fold | Open::ToggleDone | Open::Nothing => {}
         }
         self.copied = false;
+        self.channel_copied = false;
         cx.notify();
     }
 
@@ -989,6 +993,12 @@ impl Hoomate {
             );
         }
         let offline = self.client_offline();
+        // The coordinator's own hoocode session, for a look in the TUI.
+        let session = channel
+            .as_ref()
+            .and_then(|c| c.session.as_ref())
+            .map(|s| s.open_command());
+        let copied = self.channel_copied;
         div()
             .flex_1()
             .min_w(px(320.))
@@ -1084,6 +1094,40 @@ impl Hoomate {
                         )),
                 ),
             )
+            .when_some(session, |d, cmd| {
+                d.child(
+                    div()
+                        .id("channel-session")
+                        .px(px(24.))
+                        .pb(px(12.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .font_family(mono())
+                                .text_color(t.muted)
+                                .child(format!("Channel session: $ {cmd}")),
+                        )
+                        .child(
+                            div()
+                                .id("copy-channel-session")
+                                .text_xs()
+                                .text_color(t.accent)
+                                .cursor_pointer()
+                                .child(if copied { "Copied" } else { "Copy" })
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));
+                                    this.channel_copied = true;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
     }
 
     fn render_ask(&self, task: &Task, ask: &Ask, cx: &mut Context<Self>) -> impl IntoElement {
