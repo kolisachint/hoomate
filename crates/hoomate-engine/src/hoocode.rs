@@ -5,8 +5,14 @@
 //! conversation (a task's worker, a channel's coordinator) is one app-server thread in it, kept
 //! for the conversation's life: a new message steers the running turn or starts the next turn in
 //! the same thread, and after a restart the thread is reopened with `thread/resume`. The thread's
-//! `sessionId` is what `hoocode --session` opens. Approval requests become the task's ask with three buttons; the answer goes back as
-//! the request's result (`accept`, `acceptForSession` or `decline`).
+//! `sessionId` is what `hoocode --session` opens. Approval requests become the task's ask with
+//! three buttons; the answer goes back as the request's result (`accept`, `acceptForSession` or
+//! `decline`).
+//!
+//! A session that has been idle for a while (no running turn, no open question; 30 minutes by
+//! default) is closed with `thread/unsubscribe`, and a folder's app-server stops once none of its
+//! sessions is open. The next message reopens the session with `thread/resume`, as after a
+//! restart, so nothing is lost but the memory and the process.
 
 use std::collections::HashMap;
 use std::io;
@@ -14,6 +20,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use hoomate_protocol::{Ask, AskKind, SessionRef};
 use serde_json::{Value, json};
@@ -36,7 +43,39 @@ struct Book {
     /// ask id -> (task id, the server request's id).
     asks: HashMap<String, (String, Value)>,
     next_ask: u64,
+    /// task id -> when its session last did something.
+    used: HashMap<String, Instant>,
 }
+
+impl Book {
+    fn touch(&mut self, task_id: &str) {
+        self.used.insert(task_id.to_string(), Instant::now());
+    }
+
+    /// Open sessions with nothing running or waiting that were last used before `before`.
+    fn idle(&self, before: Instant) -> Vec<String> {
+        self.threads
+            .keys()
+            .filter(|t| !self.turns.contains_key(*t))
+            .filter(|t| !self.asks.values().any(|(owner, _)| owner == *t))
+            .filter(|t| self.used.get(*t).is_none_or(|at| *at <= before))
+            .cloned()
+            .collect()
+    }
+
+    fn drop_task(&mut self, task_id: &str) -> Option<(String, String)> {
+        let gone = self.threads.remove(task_id);
+        if let Some((thread, _)) = &gone {
+            self.tasks_by_thread.remove(thread);
+        }
+        self.turns.remove(task_id);
+        self.used.remove(task_id);
+        gone
+    }
+}
+
+/// How long a session may sit idle before it is closed.
+pub const IDLE_AFTER: Duration = Duration::from_secs(30 * 60);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -68,6 +107,7 @@ pub struct HoocodeEngine {
     /// folder -> its server.
     servers: HashMap<String, Server>,
     spawner: Spawner,
+    idle_after: Duration,
 }
 
 impl HoocodeEngine {
@@ -103,7 +143,14 @@ impl HoocodeEngine {
             book: Arc::default(),
             servers: HashMap::new(),
             spawner,
+            idle_after: IDLE_AFTER,
         }
+    }
+
+    /// Closes sessions after `idle` instead of [`IDLE_AFTER`].
+    pub fn idle_after(mut self, idle: Duration) -> Self {
+        self.idle_after = idle;
+        self
     }
 
     fn server(&mut self, folder: &str) -> Result<Arc<Connection>, EngineError> {
@@ -154,6 +201,7 @@ impl HoocodeEngine {
                 json!({"threadId": thread, "input": input, "expectedTurnId": turn}),
             );
             if steered.is_ok() {
+                lock(&self.book).touch(task_id);
                 return Ok(());
             }
             // The turn ended meanwhile: start the next one.
@@ -161,11 +209,11 @@ impl HoocodeEngine {
         let r = conn
             .request("turn/start", json!({"threadId": thread, "input": input}))
             .map_err(EngineError)?;
+        let mut b = lock(&self.book);
         if let Some(id) = r.pointer("/turn/id").and_then(Value::as_str) {
-            lock(&self.book)
-                .turns
-                .insert(task_id.to_string(), id.to_string());
+            b.turns.insert(task_id.to_string(), id.to_string());
         }
+        b.touch(task_id);
         Ok(())
     }
 }
@@ -246,7 +294,10 @@ fn instructions(brief: &TaskBrief) -> String {
              anything that runs for a while), hand it to a task: write the task on its own lines as \
              <task title=\"a short title\">everything the worker needs to know to do it</task> \
              and add one sentence for the person. Each message may carry a list of the channel's \
-             tasks and where they stand: use it to answer questions about them.",
+             tasks and where they stand: use it to answer questions about them. When the person \
+             adds to a task that is already open, pass it on with \
+             <reply task=\"the task's id\">what the worker needs to know</reply> \
+             instead of starting a new task.",
             brief.title
         ),
     }
@@ -262,11 +313,7 @@ impl Engine for HoocodeEngine {
     }
 
     fn forget(&mut self, task_id: &str) {
-        let mut b = lock(&self.book);
-        if let Some((thread, _)) = b.threads.remove(task_id) {
-            b.tasks_by_thread.remove(&thread);
-        }
-        b.turns.remove(task_id);
+        lock(&self.book).drop_task(task_id);
     }
 
     fn answer(&mut self, task_id: &str, ask_id: &str, option_id: &str) -> Result<(), EngineError> {
@@ -285,8 +332,34 @@ impl Engine for HoocodeEngine {
         }
         let (_, folder) = self.thread_of(task_id)?;
         let conn = self.server(&folder)?;
+        lock(&self.book).touch(task_id);
         conn.respond(&request, json!({"decision": decision}))
             .map_err(|e| EngineError(e.to_string()))
+    }
+
+    fn close_idle(&mut self) {
+        let Some(before) = Instant::now().checked_sub(self.idle_after) else {
+            return;
+        };
+        let idle = lock(&self.book).idle(before);
+        for task_id in idle {
+            let Some((thread, folder)) = lock(&self.book).drop_task(&task_id) else {
+                continue;
+            };
+            if let Some(s) = self.servers.get(&folder) {
+                // Best effort: if the server is gone, the session is closed anyway.
+                let _ = s
+                    .conn
+                    .request("thread/unsubscribe", json!({ "threadId": thread }));
+            }
+        }
+        // A folder with no open session needs no server.
+        let used: std::collections::HashSet<String> = lock(&self.book)
+            .threads
+            .values()
+            .map(|(_, f)| f.clone())
+            .collect();
+        self.servers.retain(|folder, _| used.contains(folder));
     }
 
     fn stop(&mut self, task_id: &str) -> Result<(), EngineError> {
@@ -333,7 +406,11 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                     }
                 }
                 "turn/completed" => {
-                    lock(book).turns.remove(&task_id);
+                    {
+                        let mut b = lock(book);
+                        b.turns.remove(&task_id);
+                        b.touch(&task_id);
+                    }
                     let status = params
                         .pointer("/turn/status")
                         .and_then(Value::as_str)
@@ -664,6 +741,91 @@ mod tests {
                 result: Err("hoocode stopped".into())
             }
         );
+    }
+
+    #[test]
+    fn an_idle_session_closes_and_reopens_on_the_next_message() {
+        let (eng, events, servers) = engine();
+        let mut eng = eng.idle_after(Duration::ZERO);
+        let brief = TaskBrief {
+            task_id: "t1".into(),
+            folder: "/w".into(),
+            prompt: "go".into(),
+            ..Default::default()
+        };
+        let starter = thread::spawn(move || {
+            let r = eng.send(brief);
+            (eng, r)
+        });
+        let server = servers.recv_timeout(Duration::from_secs(5)).unwrap();
+        let handle = serve(
+            server,
+            vec![
+                ("initialize", json!({})),
+                ("initialized", json!(null)),
+                ("thread/start", json!({"thread":{"id":"th1"}})),
+                ("turn/start", json!({"turn":{"id":"u1"}})),
+            ],
+        );
+        let (mut eng, r) = starter.join().unwrap();
+        r.unwrap();
+        let mut server = handle.join().unwrap();
+        let _started = events.recv().unwrap();
+
+        // A running turn keeps the session open.
+        eng.close_idle();
+        assert!(eng.thread_of("t1").is_ok());
+
+        server.send(
+            json!({"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"th1",
+            "turn":{"id":"u1","items":[],"status":"completed"}}}),
+        );
+        assert!(matches!(
+            events.recv().unwrap(),
+            EngineEvent::Finished { result: Ok(()), .. }
+        ));
+
+        // Idle now: the session is closed and the folder's server stops.
+        let closer = thread::spawn(move || {
+            eng.close_idle();
+            eng
+        });
+        let req = server.next();
+        assert_eq!(req["method"], "thread/unsubscribe");
+        assert_eq!(req["params"]["threadId"], "th1");
+        server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{"status":"unsubscribed"}}));
+        let mut eng = closer.join().unwrap();
+        assert!(eng.thread_of("t1").is_err());
+        assert!(eng.servers.is_empty());
+
+        // The next message starts a server again and reopens the same session.
+        let replier = thread::spawn(move || {
+            let r = eng.send(TaskBrief {
+                task_id: "t1".into(),
+                folder: "/w".into(),
+                prompt: "and more".into(),
+                resume: Some("th1".into()),
+                ..Default::default()
+            });
+            (eng, r)
+        });
+        let server = servers.recv_timeout(Duration::from_secs(5)).unwrap();
+        let handle = serve(
+            server,
+            vec![
+                ("initialize", json!({})),
+                ("initialized", json!(null)),
+                ("thread/resume", json!({"thread":{"id":"th1"}})),
+                ("turn/start", json!({"turn":{"id":"u2"}})),
+            ],
+        );
+        let (_eng, r) = replier.join().unwrap();
+        r.unwrap();
+        handle.join().unwrap();
+        let EngineEvent::Started { session, .. } = events.recv().unwrap() else {
+            panic!("expected Started")
+        };
+        assert_eq!(session.thread, "th1");
     }
 
     #[test]

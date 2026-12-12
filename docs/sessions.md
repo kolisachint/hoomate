@@ -15,6 +15,10 @@ hoomate talks to hoocode through `hoocode app-server`. This page says which hooc
 - **Sessions survive a host restart.** The host stores each session's thread id (the task's
   `session.thread`, the channel's `session.thread`) and reopens it with `thread/resume`. A reply
   to a task that stopped when the host restarted goes on in the same session, with its history.
+- **Idle sessions close.** A session with no running turn and no open question, unused for 30
+  minutes, is closed (`thread/unsubscribe`), and a folder's `hoocode app-server` stops once none
+  of its sessions is open. The next message reopens the session with `thread/resume`, as after
+  a restart, so its history stays. This keeps a laptop with many old tasks light.
 - **If hoocode cannot reopen a session,** the host starts a new one and says so in the task or
   the channel: "Could not reopen the earlier session, so this is a new one." Nothing is lost
   silently.
@@ -22,14 +26,20 @@ hoomate talks to hoocode through `hoocode app-server`. This page says which hooc
 ## The channel's coordinator
 
 - It gets a short `<context>` block before each ask: the channel's open tasks (up to 15, newest
-  first), with state and summary. So it knows what is already running, without a copy of the
+  first), with id, state and summary. So it knows what is already running, without a copy of the
   chat.
 - It may read files in the channel's folder, but never change them. Its approval requests are
   declined. Work that changes files goes to a task.
 - To hand work over it writes `<task title="…">brief</task>`. The host turns each block into a
   task and shows the coordinator's other words in the channel.
+- When you add to work that is already open ("also check parking"), it writes
+  `<reply task="ID">words</reply>`. The host sends the words into that task's own session, as a
+  reply would, and shows a line with the task's card in the channel. An id it cannot name in
+  this channel starts a new task with the words, so nothing is dropped.
 - `/task <what>` skips the coordinator and starts a task at once.
 - `/new` forgets the channel's session; the next ask starts a fresh one.
+- The apps show the line that opens the channel's session in the hoocode TUI, with a Copy
+  button: on desktop under the ask box, on iPhone under the tasks in the tasks panel.
 
 ## What we took from hoobot, and what we did not
 

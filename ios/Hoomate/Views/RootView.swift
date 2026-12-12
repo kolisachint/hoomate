@@ -10,6 +10,9 @@ enum Route: Hashable {
 struct RootView: View {
     @Environment(Store.self) private var store
     @State private var path: [Route] = []
+    /// The palette row picked, acted on once the sheet has gone: a push while it is still closing
+    /// can be dropped.
+    @State private var picked: PaletteItem?
 
     var body: some View {
         @Bindable var store = store
@@ -24,6 +27,12 @@ struct RootView: View {
                             }
                         }
                 }
+                .sheet(isPresented: $store.searching, onDismiss: runPicked) {
+                    PaletteSheet { item in
+                        picked = item
+                        store.searching = false
+                    }
+                }
             } else {
                 PairingView()
             }
@@ -35,6 +44,26 @@ struct RootView: View {
             actions: { Button("OK") { store.notice = nil } },
             message: { Text(store.notice ?? "") }
         )
+    }
+
+    /// Opens what was picked in the palette: a channel, a task (under its channel, so Back
+    /// lands there), or a command.
+    private func runPicked() {
+        guard let item = picked else { return }
+        picked = nil
+        switch item.kind {
+        case .channel:
+            path = [.channel(item.id)]
+        case .task:
+            if let task = store.task(item.id) {
+                path = [.channel(task.channelId), .task(item.id)]
+            } else {
+                path = [.task(item.id)]
+            }
+        case .command:
+            store.needsYouOnly = item.id == "needs-you"
+            path.removeAll()
+        }
     }
 }
 
@@ -83,5 +112,16 @@ struct TreeButton: View {
         Button { path.removeAll() } label: { Image(systemName: "sidebar.leading") }
             .accessibilityLabel("All channels")
             .accessibilityIdentifier("nav.tree")
+    }
+}
+
+/// The search button on every screen: opens the palette, as Cmd+K does on the desktop.
+struct SearchButton: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        Button { store.searching = true } label: { Image(systemName: "magnifyingglass") }
+            .accessibilityLabel("Search")
+            .accessibilityIdentifier("nav.search")
     }
 }

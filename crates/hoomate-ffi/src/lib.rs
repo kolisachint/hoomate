@@ -12,8 +12,8 @@
 use std::sync::Arc;
 
 use hoomate_client::{Client, Event, Pairing, Status};
-use hoomate_core::Workspace;
 use hoomate_core::tree::{self, Filter, NodeId, RowKind, TreeState};
+use hoomate_core::{Workspace, palette};
 use hoomate_protocol::{self as model, Author, ClientMessage, OptionStyle, Place, TaskState};
 
 uniffi::setup_scaffolding!();
@@ -194,10 +194,47 @@ pub struct ChannelInfo {
     pub group_name: String,
     pub home: bool,
     pub needs_you: u32,
+    /// The line that opens the channel coordinator's hoocode session in the TUI, once it has one.
+    pub session_command: Option<String>,
 }
 
 /// Reads a pairing line (`hoomate://host:port?token=…`) and gives it back in its one spelling,
 /// or says what is wrong with it.
+/// What a palette row opens or runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PaletteKind {
+    Channel,
+    Task,
+    Command,
+}
+
+/// One row of the command palette, as `hoomate_core::palette::items` gives it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PaletteItem {
+    pub kind: PaletteKind,
+    /// The channel, task or command id.
+    pub id: String,
+    pub title: String,
+    pub detail: String,
+    /// The heading the row sits under while browsing.
+    pub section: String,
+    /// The task's state, for a task row.
+    pub state: Option<TaskStatus>,
+}
+
+/// A command the app offers in the palette.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PaletteCommand {
+    pub id: String,
+    pub title: String,
+}
+
+/// Whether nothing is typed in the palette (beyond an optional `>`): show the section headings.
+#[uniffi::export]
+pub fn palette_browsing(query: String) -> bool {
+    palette::browsing(&query)
+}
+
 #[uniffi::export]
 pub fn check_pairing(line: String) -> Result<String, HoomateError> {
     Pairing::parse(&line)
@@ -261,6 +298,12 @@ impl HoomateClient {
     pub fn tree(&self, needs_you_only: bool, folded: Vec<String>) -> Vec<TreeRow> {
         self.client
             .with_workspace(|ws| tree_rows(ws, needs_you_only, &folded))
+    }
+
+    /// The command palette's rows for `query`: channels, tasks and `commands`, best first.
+    pub fn palette(&self, query: String, commands: Vec<PaletteCommand>) -> Vec<PaletteItem> {
+        self.client
+            .with_workspace(|ws| palette_items(ws, &query, &commands))
     }
 
     /// How many tasks wait on the person.
@@ -354,6 +397,38 @@ impl HoomateClient {
     }
 }
 
+fn palette_items(ws: &Workspace, query: &str, commands: &[PaletteCommand]) -> Vec<PaletteItem> {
+    let commands: Vec<palette::Command> = commands
+        .iter()
+        .map(|c| palette::Command {
+            id: c.id.clone(),
+            title: c.title.clone(),
+            key: String::new(),
+        })
+        .collect();
+    palette::items(ws, query, &commands)
+        .into_iter()
+        .map(|i| {
+            let (kind, id, state) = match i.pick {
+                palette::Pick::Channel(id) => (PaletteKind::Channel, id, None),
+                palette::Pick::Task(id) => {
+                    let state = ws.task(&id).map(|t| t.state.into());
+                    (PaletteKind::Task, id, state)
+                }
+                palette::Pick::Command(id) => (PaletteKind::Command, id, None),
+            };
+            PaletteItem {
+                kind,
+                id,
+                title: i.title,
+                detail: i.detail,
+                section: i.section.to_string(),
+                state,
+            }
+        })
+        .collect()
+}
+
 fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
@@ -434,6 +509,7 @@ fn channel_info(ws: &Workspace, c: &model::Channel) -> ChannelInfo {
             .unwrap_or_default(),
         home: c.home,
         needs_you: count(ws.needs_you_in_channel(&c.id)),
+        session_command: c.session.as_ref().map(|s| s.open_command()),
     }
 }
 
@@ -611,6 +687,43 @@ mod tests {
             out.iter().map(|m| m.card).collect::<Vec<_>>(),
             vec![false, false, true]
         );
+    }
+
+    #[test]
+    fn a_channel_shows_its_session_once_it_has_one() {
+        let ws = sample();
+        let mut c = ws.channel("konkan").cloned().unwrap();
+        assert_eq!(channel_info(&ws, &c).session_command, None);
+        c.session = Some(model::SessionRef {
+            id: "s1".into(),
+            cwd: "/w/konkan".into(),
+            thread: "th1".into(),
+        });
+        assert_eq!(
+            channel_info(&ws, &c).session_command.as_deref(),
+            Some("cd /w/konkan && hoocode --session s1")
+        );
+    }
+
+    #[test]
+    fn the_palette_finds_channels_tasks_and_commands() {
+        let ws = sample();
+        let cmds = [PaletteCommand {
+            id: "all-channels".into(),
+            title: "All channels".into(),
+        }];
+        let found = palette_items(&ws, "konk", &cmds);
+        assert_eq!(
+            (found[0].kind, found[0].id.as_str()),
+            (PaletteKind::Channel, "konkan")
+        );
+        let tasks = palette_items(&ws, "", &cmds);
+        assert_eq!(tasks[0].kind, PaletteKind::Task);
+        assert_eq!(tasks[0].state, Some(TaskStatus::NeedsYou));
+        let found = palette_items(&ws, ">all", &cmds);
+        assert_eq!((found.len(), found[0].kind), (1, PaletteKind::Command));
+        assert!(palette_browsing(">".into()));
+        assert!(!palette_browsing("k".into()));
     }
 
     #[test]

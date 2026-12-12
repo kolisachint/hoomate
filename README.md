@@ -19,7 +19,8 @@ turns amber and waits, with answer buttons, on your Mac, your Linux machine and 
   the workspace and the tree; the iPhone gets it through `hoomate-ffi` (UniFFI).
 - **The tree**: workstation > group > channel > task. Groups only group. You live in channels.
   A task is its hoocode session stripped to text; the session itself stays hidden, and the task
-  shows the command that opens it in the hoocode TUI.
+  shows the command that opens it in the hoocode TUI. A channel shows the same line for its
+  coordinator's session.
 
 The design, the decisions and what is deferred: [docs/design/README.md](docs/design/README.md).
 Where the code is: [docs/maps/packages.md](docs/maps/packages.md).
@@ -88,6 +89,7 @@ to `config.json` and subscribe to the topic in the ntfy app.
 | Up / Down, j / k, Home / End | move in the tree |
 | Left / Right, h / l, Space | fold and unfold |
 | Enter | open the channel or task |
+| Cmd K | search: find a channel or task, or `>` for commands |
 | Cmd J | All / Needs you |
 | Cmd \\ | hide the sidebar |
 | Cmd ] | hide the channel, so the task takes the width |

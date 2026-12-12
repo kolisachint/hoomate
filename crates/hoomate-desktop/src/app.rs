@@ -31,8 +31,11 @@ use hoomate_core::tree::{self, Filter, NodeId, Row, RowKind, TreeState};
 use hoomate_protocol::{Ask, Author, ClientMessage, Message, OptionStyle, Place, Task, TaskState};
 
 use crate::chrome::{self, BAND, LIGHTS_ROOM, PILL_ROOM, Tip};
+#[path = "palette.rs"]
+mod palette;
 use crate::field::{Field, FieldEvent};
 use crate::theme::Theme;
+use palette::{OpenPalette, PaletteState};
 
 actions!(
     hoomate,
@@ -86,6 +89,9 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(w("cmd-w", "ctrl-w"), CloseTask, app),
         KeyBinding::new(w("cmd-q", "ctrl-q"), Quit, None),
     ]
+    .into_iter()
+    .chain(palette::bindings())
+    .collect()
 }
 
 pub struct Hoomate {
@@ -102,11 +108,16 @@ pub struct Hoomate {
     composer: Entity<Field>,
     reply: Entity<Field>,
     pair_field: Entity<Field>,
+    /// The command palette's search line, and where it stands.
+    palette_field: Entity<Field>,
+    palette: PaletteState,
     pair_error: Option<String>,
     feed_scroll: ScrollHandle,
     thread_scroll: ScrollHandle,
     tree_scroll: ScrollHandle,
     copied: bool,
+    /// The channel's session line was copied (reset when the view moves).
+    channel_copied: bool,
     /// The task shown last, which the task pane's toggle opens again.
     last_task: Option<String>,
     /// The resize edge under the pointer (a floating Linux window).
@@ -159,6 +170,17 @@ impl Hoomate {
             },
         )
         .detach();
+        let palette_field = cx.new(|cx| {
+            Field::new("", theme, cx)
+                .scrolling()
+                .placeholder("Find a channel or task, or type > for commands")
+        });
+        cx.subscribe_in(
+            &palette_field,
+            window,
+            |this, _, e: &FieldEvent, window, cx| this.palette_event(e, window, cx),
+        )
+        .detach();
         cx.subscribe_in(
             &pair_field,
             window,
@@ -188,11 +210,14 @@ impl Hoomate {
             composer,
             reply,
             pair_field,
+            palette_field,
+            palette: PaletteState::default(),
             pair_error: None,
             feed_scroll: ScrollHandle::new(),
             thread_scroll: ScrollHandle::new(),
             tree_scroll: ScrollHandle::new(),
             copied: false,
+            channel_copied: false,
             last_task: None,
             edge: None,
             left_pane: Pane::Sidebar,
@@ -220,7 +245,12 @@ impl Hoomate {
 
     fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
-        for f in [&self.composer, &self.reply, &self.pair_field] {
+        for f in [
+            &self.composer,
+            &self.reply,
+            &self.pair_field,
+            &self.palette_field,
+        ] {
             f.update(cx, |f, cx| f.set_theme(theme, cx));
         }
         cx.notify();
@@ -446,6 +476,7 @@ impl Hoomate {
             Open::Fold | Open::ToggleDone | Open::Nothing => {}
         }
         self.copied = false;
+        self.channel_copied = false;
         cx.notify();
     }
 
@@ -989,6 +1020,12 @@ impl Hoomate {
             );
         }
         let offline = self.client_offline();
+        // The coordinator's own hoocode session, for a look in the TUI.
+        let session = channel
+            .as_ref()
+            .and_then(|c| c.session.as_ref())
+            .map(|s| s.open_command());
+        let copied = self.channel_copied;
         div()
             .flex_1()
             .min_w(px(320.))
@@ -1084,6 +1121,40 @@ impl Hoomate {
                         )),
                 ),
             )
+            .when_some(session, |d, cmd| {
+                d.child(
+                    div()
+                        .id("channel-session")
+                        .px(px(24.))
+                        .pb(px(12.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .font_family(mono())
+                                .text_color(t.muted)
+                                .child(format!("Channel session: $ {cmd}")),
+                        )
+                        .child(
+                            div()
+                                .id("copy-channel-session")
+                                .text_xs()
+                                .text_color(t.accent)
+                                .cursor_pointer()
+                                .child(if copied { "Copied" } else { "Copy" })
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));
+                                    this.channel_copied = true;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
     }
 
     fn render_ask(&self, task: &Task, ask: &Ask, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1452,6 +1523,9 @@ impl Render for Hoomate {
             } else {
                 "Inter"
             })
+            .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
+                this.palette_open(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleFilter, _, cx| {
                 this.tree.filter = match this.tree.filter {
                     Filter::All => Filter::NeedsYou,
@@ -1519,10 +1593,12 @@ impl Render for Hoomate {
                 )
                 .when(own_buttons, |d| d.child(chrome::window_controls(window, t)));
         }
+        let palette_open = self.palette.open;
         root.when(self.show_sidebar, |d| d.child(self.render_sidebar(cx)))
             .when(show_channel, |d| d.child(self.render_channel(cx)))
             .when_some(task, |d, task| d.child(self.render_task(&task, cx)))
             .when(own_buttons, |d| d.child(chrome::window_controls(window, t)))
+            .when(palette_open, |d| d.child(self.render_palette(cx)))
     }
 }
 
