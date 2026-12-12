@@ -42,7 +42,7 @@ struct ChannelScreen: View {
             }
             .sheet(isPresented: $showTasks, onDismiss: pushPicked) {
                 NavigationStack {
-                    TaskList(tasks: tasks) { id in
+                    TaskList(tasks: tasks, session: channel?.sessionCommand) { id in
                         picked = id
                         showTasks = false
                     }
@@ -143,9 +143,11 @@ struct TaskCard: View {
     }
 }
 
-/// The channel's tasks: the open ones first, newest first.
+/// The channel's tasks: the open ones first, newest first. Under them, the channel's own
+/// session, once its coordinator has one.
 struct TaskList: View {
     let tasks: [TaskInfo]
+    var session: String? = nil
     let open: (String) -> Void
 
     var body: some View {
@@ -170,6 +172,11 @@ struct TaskList: View {
                     }
                     .frame(minHeight: 44)
                 }
+            }
+            if let session {
+                SessionLine(title: "Channel session", command: session)
+                    .padding(.vertical, 4)
+                    .accessibilityIdentifier("channel.session")
             }
         }
         .listStyle(.plain)

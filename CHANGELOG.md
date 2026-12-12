@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: the channel's session line (2026-12-12)
+- **Desktop:** under the ask box, the line that opens the channel coordinator's hoocode session
+  in the TUI, with a Copy button.
+- **iPhone:** the same line, with Copy, under the tasks in the channel's tasks panel.
+
 ### Changed: sessions are kept and reopened (2026-12-12)
 - Each channel now has its own hoocode session for its coordinator. It answers small things,
   hands bigger work to a task, and only reads files. `/task` starts a task at once; `/new`

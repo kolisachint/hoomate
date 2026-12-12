@@ -194,6 +194,8 @@ pub struct ChannelInfo {
     pub group_name: String,
     pub home: bool,
     pub needs_you: u32,
+    /// The line that opens the channel coordinator's hoocode session in the TUI, once it has one.
+    pub session_command: Option<String>,
 }
 
 /// Reads a pairing line (`hoomate://host:port?token=…`) and gives it back in its one spelling,
@@ -434,6 +436,7 @@ fn channel_info(ws: &Workspace, c: &model::Channel) -> ChannelInfo {
             .unwrap_or_default(),
         home: c.home,
         needs_you: count(ws.needs_you_in_channel(&c.id)),
+        session_command: c.session.as_ref().map(|s| s.open_command()),
     }
 }
 
@@ -610,6 +613,22 @@ mod tests {
         assert_eq!(
             out.iter().map(|m| m.card).collect::<Vec<_>>(),
             vec![false, false, true]
+        );
+    }
+
+    #[test]
+    fn a_channel_shows_its_session_once_it_has_one() {
+        let ws = sample();
+        let mut c = ws.channel("konkan").cloned().unwrap();
+        assert_eq!(channel_info(&ws, &c).session_command, None);
+        c.session = Some(model::SessionRef {
+            id: "s1".into(),
+            cwd: "/w/konkan".into(),
+            thread: "th1".into(),
+        });
+        assert_eq!(
+            channel_info(&ws, &c).session_command.as_deref(),
+            Some("cd /w/konkan && hoocode --session s1")
         );
     }
 
