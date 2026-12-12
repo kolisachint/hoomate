@@ -3,18 +3,26 @@
 use std::io::{self, Read};
 use std::path::Path;
 
-/// Reads the token, making one first if there is none.
+/// Reads the token, making one first if there is none. Safe when the host and a CLI start
+/// together on a new laptop: the first to write wins and the other reads that token.
 pub fn load_or_create(path: &Path) -> io::Result<String> {
-    match std::fs::read_to_string(path) {
-        Ok(s) if !s.trim().is_empty() => return Ok(s.trim().to_string()),
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
+    for _ in 0..3 {
+        match std::fs::read_to_string(path) {
+            Ok(s) if !s.trim().is_empty() => return Ok(s.trim().to_string()),
+            Ok(_) => return rotate(path),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        let token = fresh()?;
+        if crate::config::write_new(path, token.as_bytes())? {
+            restrict(path)?;
+            return Ok(token);
+        }
     }
-    let token = fresh()?;
-    crate::config::write_atomic(path, token.as_bytes())?;
-    restrict(path)?;
-    Ok(token)
+    Err(io::Error::other(format!(
+        "{} keeps changing; is another hoomate rotating it?",
+        path.display()
+    )))
 }
 
 /// A new token, replacing the old one (pairs every client again).
@@ -68,6 +76,27 @@ mod tests {
         assert!(matches(&t, &t));
         assert!(!matches(&t, &t[1..]));
         assert!(!matches("aa", "ab"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn writers_starting_together_agree() {
+        let dir = std::env::temp_dir().join(format!("hoomate-token-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("token");
+        let tokens: Vec<String> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..8)
+                .map(|_| s.spawn(|| load_or_create(&p).unwrap()))
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert!(tokens.iter().all(|t| *t == tokens[0]));
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "no temporary files left"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -102,8 +102,12 @@ impl Paths {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let c = Config::default();
                 let text = serde_json::to_string_pretty(&c).map_err(io::Error::other)?;
-                write_atomic(&path, text.as_bytes())?;
-                Ok(c)
+                if write_new(&path, text.as_bytes())? {
+                    Ok(c)
+                } else {
+                    // Another process wrote the defaults (or its own settings) just now.
+                    self.load_config()
+                }
             }
             Err(e) => Err(e),
         }
@@ -112,14 +116,44 @@ impl Paths {
 
 /// Writes through a temporary file and a rename, so a crash leaves the old file or the new one.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::io::Write;
-    let tmp = path.with_extension("tmp");
-    {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
+    let tmp = write_tmp(path, bytes)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// Writes the file only if it does not exist yet, whole or not at all: returns false when another
+/// process (the host and a CLI started together) made it first, so the caller reads theirs.
+pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<bool> {
+    let tmp = write_tmp(path, bytes)?;
+    let linked = std::fs::hard_link(&tmp, path);
+    let _ = std::fs::remove_file(&tmp);
+    match linked {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e),
     }
-    std::fs::rename(&tmp, path)
+}
+
+/// A complete copy beside `path`, under a name no other process or thread uses, so two writers
+/// never rename or link each other's half-written file.
+fn write_tmp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_file_name(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut f = std::fs::File::create(&tmp)?;
+    let written = f.write_all(bytes).and_then(|()| f.sync_all());
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(tmp)
 }
 
 /// `~/x` to the full path.
@@ -160,6 +194,27 @@ pub fn host_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn defaults_written_by_two_processes_at_once() {
+        let dir = std::env::temp_dir().join(format!("hoomate-config-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = Paths::at(&dir);
+        std::thread::scope(|s| {
+            let hs: Vec<_> = (0..8)
+                .map(|_| s.spawn(|| p.load_config().unwrap()))
+                .collect();
+            for h in hs {
+                assert_eq!(h.join().unwrap().listen, Config::default().listen);
+            }
+        });
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "no temporary files left"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn config_defaults_are_written_and_read_back() {

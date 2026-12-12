@@ -15,11 +15,13 @@ mkdir -p "$HOOMATE_HOME"
 
 "$bin" host --demo >"$log" 2>&1 &
 pid=$!
-for _ in $(seq 1 50); do
-    if "$bin" tree >/dev/null 2>&1; then break; fi
+# Wait for the host to listen (it writes the config and the pairing token first).
+for _ in $(seq 1 100); do
+    if grep -q "listening on" "$log" 2>/dev/null; then break; fi
+    kill -0 "$pid" 2>/dev/null || break
     sleep 0.2
 done
-"$bin" tree >/dev/null || { cat "$log" >&2; exit 1; }
+"$bin" tree >/dev/null || { cat "$log" >&2; kill "$pid" 2>/dev/null; exit 1; }
 
 "$bin" channel add "Family/Konkan trip" >/dev/null
 "$bin" channel add "Family/School forms" >/dev/null
