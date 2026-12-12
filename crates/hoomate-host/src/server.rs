@@ -109,13 +109,13 @@ fn spawn_engine(
         .spawn(move || {
             for cmd in cmds {
                 let (task_id, result) = match cmd {
-                    EngineCmd::Start(brief) => {
+                    EngineCmd::Turn(brief) => {
                         let id = brief.task_id.clone();
-                        (id, engine.start(brief))
+                        (id, engine.send(brief))
                     }
-                    EngineCmd::Reply { task_id, text } => {
-                        let r = engine.reply(&task_id, &text);
-                        (task_id, r)
+                    EngineCmd::Forget { task_id } => {
+                        engine.forget(&task_id);
+                        (task_id, Ok(()))
                     }
                     EngineCmd::Answer {
                         task_id,

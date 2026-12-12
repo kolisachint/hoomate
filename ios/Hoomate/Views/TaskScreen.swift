@@ -7,6 +7,7 @@ import UIKit
 struct TaskScreen: View {
     @Environment(Store.self) private var store
     let taskId: String
+    @Binding var path: [Route]
     @State private var copied = false
 
     var body: some View {
@@ -19,50 +20,56 @@ struct TaskScreen: View {
 
     private func content(_ task: TaskInfo) -> some View {
         let thread = store.thread(taskId)
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 8) {
-                    StatusDot(status: task.state)
-                    Text(task.stateLabel)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Palette.color(task.state))
-                    Text("in \(task.channelName)")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                .accessibilityIdentifier("task.state")
-                Text(task.title)
-                    .font(.title2.bold())
-                if !task.summary.isEmpty {
-                    Text(task.summary).foregroundStyle(.secondary)
-                }
-                if let ask = task.ask {
-                    AskBox(ask: ask) { option in
-                        store.answer(task: task.id, ask: ask.id, option: option)
+        return ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 8) {
+                        StatusDot(status: task.state)
+                        Text(task.stateLabel)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Palette.color(task.state))
+                        Text("in \(task.channelName)")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
                     }
-                }
-                if !task.steps.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(Array(task.steps.enumerated()), id: \.offset) { _, step in
-                            Label(step.text, systemImage: step.done ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(step.done ? .secondary : .primary)
+                    .accessibilityIdentifier("task.state")
+                    Text(task.title)
+                        .font(.title2.bold())
+                    if !task.summary.isEmpty {
+                        Text(task.summary).foregroundStyle(.secondary)
+                    }
+                    if let ask = task.ask {
+                        AskBox(ask: ask) { option in
+                            store.answer(task: task.id, ask: ask.id, option: option)
                         }
                     }
-                }
-                if !thread.isEmpty {
-                    Divider()
-                    VStack(alignment: .leading, spacing: 12) {
-                        ForEach(thread, id: \.id) { MessageBubble(message: $0) }
+                    if !task.steps.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(Array(task.steps.enumerated()), id: \.offset) { _, step in
+                                Label(step.text, systemImage: step.done ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(step.done ? .secondary : .primary)
+                            }
+                        }
+                    }
+                    if !thread.isEmpty {
+                        Divider()
+                        VStack(alignment: .leading, spacing: 12) {
+                            ForEach(thread, id: \.id) { MessageBubble(message: $0) }
+                        }
+                    }
+                    if let command = task.sessionCommand {
+                        Divider()
+                        session(command)
                     }
                 }
-                if let command = task.sessionCommand {
-                    Divider()
-                    session(command)
-                }
+                .padding(16)
+                Color.clear.frame(height: 1).id("end")
             }
-            .padding(16)
+            .defaultScrollAnchor(.bottom)
+            .onChange(of: thread.last?.id) { _, _ in
+                withAnimation { proxy.scrollTo("end", anchor: .bottom) }
+            }
         }
-        .defaultScrollAnchor(.bottom)
         .navigationTitle(task.title)
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
@@ -74,6 +81,7 @@ struct TaskScreen: View {
             }
         }
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) { TreeButton(path: $path) }
             if task.state != .done && task.ask?.review != true {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {

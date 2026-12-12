@@ -67,8 +67,9 @@ its events come back through a channel. There is no async runtime.
 ### Engine (`hoomate-engine`)
 
 `HoocodeEngine` runs `hoocode app-server` (JSON-RPC over stdio), one process per channel folder,
-and one app-server thread per task: `initialize`, `thread/start` (its `sessionId` is the task's
-session), `turn/start` for the ask and each reply, `turn/interrupt` for Stop. It maps
+one app-server thread per task and one per channel coordinator: `initialize`, `thread/start` (its
+`sessionId` is the session), `thread/resume` to reopen a kept thread after a restart, `turn/start`
+or `turn/steer` for each message, `turn/interrupt` for Stop. See [../sessions.md](../sessions.md). It maps
 `item/commandExecution/requestApproval` and `item/fileChange/requestApproval` to an approval ask
 (Approve, Approve for this task, Decline → `accept`, `acceptForSession`, `decline`), agent messages
 to the task's thread, and commands and file changes to short activity lines. `ScriptedEngine`
@@ -125,7 +126,10 @@ setup.
 | 2026-12-12 | One Rust core for every client; the iPhone reaches it through UniFFI | Sachin: "core is same for mac and ios multi crate"; one place to fix and test |
 | 2026-12-12 | State is JSON in `~/.hoomate` with a Markdown copy per task, not a Cloud Notes vault | One writer, atomic saves, no sync conflicts; `HOOMATE_HOME` can point anywhere |
 | 2026-12-12 | Plain JSON lines over TCP with a token; remote access over Tailscale | Small enough to read in a log; no web server, no TLS to manage |
-| 2026-12-12 | The coordinator routes; it is not a model in v1 | Every task is one hoocode session already; a model coordinator comes later |
+| 2026-12-12 | The coordinator routes; it is not a model in v1 (replaced below) | Every task is one hoocode session already; a model coordinator comes later |
+| 2026-12-12 | One kept session per task and one per channel; messages resume, never start, a session | Sachin: take hoobot's resume, not a session per message. See [../sessions.md](../sessions.md) |
+| 2026-12-12 | The channel coordinator is a read-only hoocode session that hands work to tasks | Replaces the router: small asks get an answer, work still runs in its own task |
+| 2026-12-12 | Window chrome and scroll thumbs from Inkuno; no unsafe code for the traffic lights | Sachin: reuse Inkuno's UI. hoomate denies unsafe code, so macOS keeps its own buttons |
 | 2026-12-12 | Phone alerts through ntfy, opt-in | No Apple push setup or paid account for v1 |
 | 2026-12-12 | Sessions are shown as a TUI command, not opened in the apps | Sachin: defer session integration |
 | 2026-12-12 | macOS and iPhone CI run with the `ci:macos` label, as in hoocode | The repo is private and macOS minutes cost ten times as much |
@@ -133,7 +137,7 @@ setup.
 ## Deferred
 
 - Opening a task's hoocode session inside the apps.
-- A model as the channel coordinator (planning, splitting work, summaries).
+- Coordinator follow-ups into an existing task, and unloading idle sessions.
 - Schedules and routines per channel.
 - Apple push notifications, and a signed iPhone build (TestFlight, App Store).
 - Signed and notarized macOS builds; crates.io, Homebrew and AUR packages.

@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed: sessions are kept and reopened (2026-12-12)
+- Each channel now has its own hoocode session for its coordinator. It answers small things,
+  hands bigger work to a task, and only reads files. `/task` starts a task at once; `/new`
+  starts the channel's session again. See [docs/sessions.md](docs/sessions.md).
+- A reply goes to the task's own session. After a host restart, the host reopens that session
+  instead of failing, so the task keeps its history.
+
+### Changed: window chrome from Inkuno (2026-12-12)
+- **Desktop:** the content runs under a clear title bar on macOS. On Linux, hoomate draws its own
+  bar with working minimize, maximize and close buttons, window moves and edge resizing. Icons
+  at the ends of the top band toggle the sidebar and the task pane (Shift+Cmd/Ctrl+\). The tree,
+  the feed and the thread scroll with a thumb.
+- **iPhone:** a left button goes back to all channels from any screen, and a right button opens
+  the channel's tasks in a panel. The task thread follows the newest message.
+
 ### Added: downloads for Mac and iPhone (2026-12-12)
 - Releases attach `Hoomate-macos-arm64.zip` (`Hoomate.app` with the CLI inside, signed ad hoc)
   and `Hoomate-ios-unsigned.ipa` (sign it with your Apple ID to install). CI builds both on a

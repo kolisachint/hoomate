@@ -1,11 +1,15 @@
-//! The workers behind tasks.
+//! The hoocode sessions behind channels and tasks.
 //!
-//! An [`Engine`] starts a worker for a task, passes it the person's replies and answers, and
-//! reports what the worker does as [`EngineEvent`]s on a channel the host reads. Two engines:
+//! An [`Engine`] holds conversations: one per task (its worker) and one per channel (its
+//! coordinator). Each conversation is one hoocode session that lives as long as its task or
+//! channel. A message never starts a session of its own: [`Engine::send`] opens the session the
+//! first time, reopens it after a restart (`thread/resume`), steers the turn that runs, or starts
+//! the next turn in it. What the sessions do comes back as [`EngineEvent`]s on a channel the host
+//! reads. Two engines:
 //!
 //! - [`hoocode::HoocodeEngine`]: the real one. One `hoocode app-server` process per channel
-//!   folder (spawned on first use), one app-server thread per task. Approvals become the
-//!   task's ask; the thread's session id becomes the task's [`SessionRef`].
+//!   folder (spawned on first use), one app-server thread per conversation. Approvals become
+//!   the task's ask; the thread's ids become the conversation's [`SessionRef`].
 //! - [`scripted::ScriptedEngine`]: a fake worker that walks a short script (read, ask to write,
 //!   finish), for `hoomate host --demo` and the tests.
 //!
@@ -54,23 +58,55 @@ impl std::fmt::Display for EngineError {
 
 impl std::error::Error for EngineError {}
 
-/// What a task's worker needs to start.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Who a conversation is: a task's worker, or a channel's coordinator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Role {
+    /// Does one task's work in the channel folder.
+    #[default]
+    Worker,
+    /// Talks with the person in a channel, answers what it can, and hands real work to tasks.
+    Coordinator,
+}
+
+/// One message for a conversation, with what the engine needs to find or reopen its session.
+///
+/// `task_id` names the conversation: a task id, or [`channel_key`] of a channel.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TaskBrief {
     pub task_id: String,
     pub title: String,
-    /// The channel's folder: the worker's working directory.
+    /// The channel's folder: the session's working directory.
     pub folder: String,
-    /// The person's words that started the task.
+    /// The text of this turn: the person's words, with any context the host adds.
     pub prompt: String,
+    pub role: Role,
+    /// The app-server thread to reopen when the engine does not hold it (after a restart).
+    pub resume: Option<String>,
 }
 
+/// The conversation key of a channel's coordinator.
+pub fn channel_key(channel_id: &str) -> String {
+    format!("{CHANNEL_PREFIX}{channel_id}")
+}
+
+/// The channel of a coordinator's conversation key; `None` for a task.
+pub fn channel_of(key: &str) -> Option<&str> {
+    key.strip_prefix(CHANNEL_PREFIX)
+}
+
+const CHANNEL_PREFIX: &str = "channel:";
+
+/// What the engine says when the session it was asked to reopen is gone and it started a new one.
+pub const REOPEN_FAILED: &str = "Could not reopen the earlier session, so this is a new one.";
+
 pub trait Engine: Send {
-    fn start(&mut self, brief: TaskBrief) -> Result<(), EngineError>;
-    /// The person's reply: steers a running turn, or starts the next one.
-    fn reply(&mut self, task_id: &str, text: &str) -> Result<(), EngineError>;
+    /// Sends one turn to a conversation: steers its running turn, or starts the next one. The
+    /// first time, it opens the conversation's session (reopening `brief.resume` if given).
+    fn send(&mut self, brief: TaskBrief) -> Result<(), EngineError>;
     fn answer(&mut self, task_id: &str, ask_id: &str, option_id: &str) -> Result<(), EngineError>;
     fn stop(&mut self, task_id: &str) -> Result<(), EngineError>;
+    /// Lets go of a conversation's session: the next `send` without `resume` starts a new one.
+    fn forget(&mut self, task_id: &str);
 }
 
 /// The answer buttons of an approval: the same three everywhere.

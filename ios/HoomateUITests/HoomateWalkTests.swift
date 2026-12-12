@@ -73,9 +73,15 @@ final class HoomateWalkTests: XCTestCase {
         expect(app.staticTexts["Book the homestay in Ratnagiri"].firstMatch, "the asked line")
         shot(app, "06-asked-light")
 
-        // 07 The channel's tasks.
-        app.segmentedControls["channel.view"].buttons.element(boundBy: 1).tap()
+        // 07 The channel's tasks, in the right panel.
+        app.buttons["channel.tasks"].tap()
+        expect(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Ratnagiri'")).firstMatch, "the new task")
         shot(app, "07-channel-tasks-light")
+
+        // 08 The left button goes back to the tree.
+        app.buttons["Done"].tap()
+        app.buttons["nav.tree"].tap()
+        expect(app.buttons["row.home"], "Home row")
     }
 
     // MARK: Helpers

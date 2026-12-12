@@ -6,13 +6,14 @@ You ask in a channel. A task starts for it, and a hoocode worker does the work i
 folder. When a task needs you (a command to approve, a question, finished work to look over) it
 turns amber and waits, with answer buttons, on your Mac, your Linux machine and your iPhone.
 
-![The desktop app](docs/screenshots/desktop-1440-light.png)
+![The desktop app](docs/screenshots/desktop-1280-light.png)
 
 ## How it fits together
 
 - **The host** (`hoomate host`) runs on the laptop that stays on. It keeps the workspace in
-  `~/.hoomate`, runs one coordinator per channel and one hoocode session per task
-  (`hoocode app-server`), and serves the apps over one small JSON protocol.
+  `~/.hoomate`, keeps one hoocode session (`hoocode app-server`) per channel for its
+  coordinator and one per task, reopens them after a restart, and serves the apps over one small
+  JSON protocol. How messages map to sessions: [docs/sessions.md](docs/sessions.md).
 - **The apps** connect to it: the desktop app for macOS and Linux (GPUI), and the iPhone app
   (SwiftUI). Both run the same Rust core (`hoomate-client`, `hoomate-core`) for the connection,
   the workspace and the tree; the iPhone gets it through `hoomate-ffi` (UniFFI).
