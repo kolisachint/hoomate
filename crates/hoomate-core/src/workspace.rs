@@ -1,0 +1,337 @@
+use std::collections::HashMap;
+
+use hoomate_protocol::{
+    Change, Channel, Group, Message, Place, Snapshot, Task, TaskState, Workstation,
+};
+
+/// A change came out of order: the client missed one and must ask for a fresh snapshot
+/// (reconnect). The workspace is left as it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplyError {
+    pub expected: u64,
+    pub got: u64,
+}
+
+impl std::fmt::Display for ApplyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "expected change {}, got {}", self.expected, self.got)
+    }
+}
+
+impl std::error::Error for ApplyError {}
+
+/// What a client knows of the host's tree.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Workspace {
+    pub rev: u64,
+    pub workstation: Option<Workstation>,
+    pub groups: Vec<Group>,
+    pub channels: Vec<Channel>,
+    tasks: Vec<Task>,
+    messages: HashMap<Place, Vec<Message>>,
+}
+
+impl Workspace {
+    pub fn from_snapshot(rev: u64, s: Snapshot) -> Self {
+        let mut ws = Workspace {
+            rev,
+            workstation: s.workstation,
+            groups: s.groups,
+            channels: s.channels,
+            tasks: s.tasks,
+            messages: s.messages.into_iter().collect(),
+        };
+        ws.sort_tasks();
+        ws
+    }
+
+    /// The snapshot this workspace would be sent as (the host keeps one of these too).
+    pub fn to_snapshot(&self, last: usize) -> Snapshot {
+        let mut messages: Vec<(Place, Vec<Message>)> = self
+            .messages
+            .iter()
+            .map(|(p, m)| (p.clone(), m[m.len().saturating_sub(last)..].to_vec()))
+            .collect();
+        messages.sort_by(|a, b| place_key(&a.0).cmp(&place_key(&b.0)));
+        Snapshot {
+            workstation: self.workstation.clone(),
+            groups: self.groups.clone(),
+            channels: self.channels.clone(),
+            tasks: self.tasks.clone(),
+            messages,
+        }
+    }
+
+    /// Applies change `rev`. It must be the next one.
+    pub fn apply(&mut self, rev: u64, change: Change) -> Result<(), ApplyError> {
+        if rev != self.rev + 1 {
+            return Err(ApplyError {
+                expected: self.rev + 1,
+                got: rev,
+            });
+        }
+        self.rev = rev;
+        self.apply_unchecked(change);
+        Ok(())
+    }
+
+    /// Applies a change without a revision check (the host's own store).
+    pub fn apply_unchecked(&mut self, change: Change) {
+        match change {
+            Change::Workstation { workstation } => self.workstation = Some(workstation),
+            Change::Group { group } => upsert(&mut self.groups, group, |g| &g.id),
+            Change::Channel { channel } => {
+                if channel.home {
+                    for c in &mut self.channels {
+                        c.home = false;
+                    }
+                }
+                upsert(&mut self.channels, channel, |c| &c.id)
+            }
+            Change::Task { task } => {
+                upsert(&mut self.tasks, task, |t| &t.id);
+                self.sort_tasks();
+            }
+            Change::Message { place, message } => {
+                let list = self.messages.entry(place).or_default();
+                match list.iter_mut().find(|m| m.id == message.id) {
+                    Some(m) => *m = message,
+                    None => list.push(message),
+                }
+            }
+        }
+    }
+
+    // Newest first within a channel: the tree and the lists read top down.
+    fn sort_tasks(&mut self) {
+        self.tasks
+            .sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
+    }
+
+    pub fn group(&self, id: &str) -> Option<&Group> {
+        self.groups.iter().find(|g| g.id == id)
+    }
+
+    pub fn channel(&self, id: &str) -> Option<&Channel> {
+        self.channels.iter().find(|c| c.id == id)
+    }
+
+    pub fn home(&self) -> Option<&Channel> {
+        self.channels.iter().find(|c| c.home)
+    }
+
+    pub fn task(&self, id: &str) -> Option<&Task> {
+        self.tasks.iter().find(|t| t.id == id)
+    }
+
+    /// Every task, newest first.
+    pub fn tasks(&self) -> &[Task] {
+        &self.tasks
+    }
+
+    /// The channels of a group, in the order the host keeps them (the home channel is shown on
+    /// its own, above the groups, and left out here).
+    pub fn channels_in<'a>(&'a self, group_id: &'a str) -> impl Iterator<Item = &'a Channel> + 'a {
+        self.channels
+            .iter()
+            .filter(move |c| c.group_id == group_id && !c.home)
+    }
+
+    /// The tasks of a channel, newest first.
+    pub fn tasks_in<'a>(&'a self, channel_id: &'a str) -> impl Iterator<Item = &'a Task> + 'a {
+        self.tasks
+            .iter()
+            .filter(move |t| t.channel_id == channel_id)
+    }
+
+    pub fn messages(&self, place: &Place) -> &[Message] {
+        self.messages.get(place).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// How many tasks wait on the person in a channel.
+    pub fn needs_you_in_channel(&self, channel_id: &str) -> usize {
+        self.tasks_in(channel_id)
+            .filter(|t| t.state == TaskState::NeedsYou)
+            .count()
+    }
+
+    /// How many tasks wait on the person in a group's channels.
+    pub fn needs_you_in_group(&self, group_id: &str) -> usize {
+        self.channels_in(group_id)
+            .map(|c| self.needs_you_in_channel(&c.id))
+            .sum()
+    }
+
+    /// How many tasks wait on the person anywhere.
+    pub fn needs_you(&self) -> usize {
+        self.tasks
+            .iter()
+            .filter(|t| t.state == TaskState::NeedsYou)
+            .count()
+    }
+}
+
+fn place_key(p: &Place) -> (u8, &str) {
+    match p {
+        Place::Channel(id) => (0, id),
+        Place::Task(id) => (1, id),
+    }
+}
+
+fn upsert<T>(list: &mut Vec<T>, item: T, id: impl Fn(&T) -> &String) {
+    match list.iter().position(|x| id(x) == id(&item)) {
+        Some(i) => list[i] = item,
+        None => list.push(item),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use hoomate_protocol::Author;
+
+    pub fn task(id: &str, channel: &str, state: TaskState, at: i64) -> Task {
+        Task {
+            id: id.into(),
+            channel_id: channel.into(),
+            title: format!("Task {id}"),
+            state,
+            summary: String::new(),
+            ask: None,
+            steps: vec![],
+            session: None,
+            created_at: at,
+            updated_at: at,
+        }
+    }
+
+    /// Home, plus Family (konkan, school) and Code (hoomate).
+    pub fn sample() -> Workspace {
+        let ch = |id: &str, g: &str, home: bool| Channel {
+            id: id.into(),
+            group_id: g.into(),
+            name: id.into(),
+            folder: format!("/w/{id}"),
+            home,
+        };
+        Workspace::from_snapshot(
+            0,
+            Snapshot {
+                workstation: Some(Workstation {
+                    id: "w".into(),
+                    name: "MacBook".into(),
+                }),
+                groups: vec![
+                    Group {
+                        id: "family".into(),
+                        name: "Family".into(),
+                    },
+                    Group {
+                        id: "code".into(),
+                        name: "Code".into(),
+                    },
+                ],
+                channels: vec![
+                    ch("home", "family", true),
+                    ch("konkan", "family", false),
+                    ch("school", "family", false),
+                    ch("hoomate", "code", false),
+                ],
+                tasks: vec![
+                    task("t1", "konkan", TaskState::Working, 10),
+                    task("t2", "konkan", TaskState::NeedsYou, 20),
+                    task("t3", "konkan", TaskState::Done, 5),
+                    task("t4", "hoomate", TaskState::NeedsYou, 30),
+                ],
+                messages: vec![],
+            },
+        )
+    }
+
+    #[test]
+    fn counts_and_order() {
+        let ws = sample();
+        assert_eq!(ws.needs_you(), 2);
+        assert_eq!(ws.needs_you_in_group("family"), 1);
+        assert_eq!(ws.needs_you_in_channel("hoomate"), 1);
+        let ids: Vec<_> = ws.tasks_in("konkan").map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["t2", "t1", "t3"]);
+        let chans: Vec<_> = ws.channels_in("family").map(|c| c.id.as_str()).collect();
+        assert_eq!(chans, ["konkan", "school"]);
+        assert_eq!(ws.home().unwrap().id, "home");
+    }
+
+    #[test]
+    fn apply_in_order_and_refuse_gaps() {
+        let mut ws = sample();
+        let mut t = task("t1", "konkan", TaskState::NeedsYou, 40);
+        t.title = "New".into();
+        ws.apply(1, Change::Task { task: t }).unwrap();
+        assert_eq!(ws.task("t1").unwrap().title, "New");
+        assert_eq!(ws.tasks()[0].id, "t1");
+        let err = ws
+            .apply(
+                3,
+                Change::Group {
+                    group: Group {
+                        id: "x".into(),
+                        name: "X".into(),
+                    },
+                },
+            )
+            .unwrap_err();
+        assert_eq!(
+            err,
+            ApplyError {
+                expected: 2,
+                got: 3
+            }
+        );
+        assert!(ws.group("x").is_none());
+        assert_eq!(ws.rev, 1);
+    }
+
+    #[test]
+    fn messages_append_and_replace() {
+        let mut ws = sample();
+        let place = Place::Task("t1".into());
+        let m = |id: &str, text: &str| Message {
+            id: id.into(),
+            author: Author::Worker,
+            text: text.into(),
+            at: 1,
+            task_id: None,
+        };
+        ws.apply_unchecked(Change::Message {
+            place: place.clone(),
+            message: m("m1", "Look"),
+        });
+        ws.apply_unchecked(Change::Message {
+            place: place.clone(),
+            message: m("m1", "Looking"),
+        });
+        ws.apply_unchecked(Change::Message {
+            place: place.clone(),
+            message: m("m2", "Done"),
+        });
+        let texts: Vec<_> = ws
+            .messages(&place)
+            .iter()
+            .map(|m| m.text.as_str())
+            .collect();
+        assert_eq!(texts, ["Looking", "Done"]);
+        let snap = ws.to_snapshot(1);
+        assert_eq!(snap.messages[0].1.len(), 1);
+        assert_eq!(snap.messages[0].1[0].text, "Done");
+    }
+
+    #[test]
+    fn a_new_home_replaces_the_old() {
+        let mut ws = sample();
+        let mut c = ws.channel("school").unwrap().clone();
+        c.home = true;
+        ws.apply_unchecked(Change::Channel { channel: c });
+        assert_eq!(ws.home().unwrap().id, "school");
+        assert_eq!(ws.channels.iter().filter(|c| c.home).count(), 1);
+    }
+}

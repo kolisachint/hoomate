@@ -1,0 +1,25 @@
+[package]
+name = "hoomate-host"
+description = "The hoomate host: keeps the workspace, runs a coordinator per channel and a hoocode worker per task, and serves clients"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+hoomate-core.workspace = true
+hoomate-engine.workspace = true
+hoomate-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+hoomate-client.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

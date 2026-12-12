@@ -1,0 +1,288 @@
+//! The sidebar as a flat list of rows.
+//!
+//! ```text
+//! Home                      the home channel, when there is one
+//! Family            (1)     a group: folds; a folded branch shows its needs-you count
+//!   Konkan trip     (1)     a channel: opens its feed; folds its tasks
+//!     ● Find homestays      a task: one dot for its state
+//!     ○ Book the ferry
+//!     2 done                shows or hides the channel's finished tasks
+//! ```
+//!
+//! With the "needs you" filter on, only the tasks waiting on the person are listed, under their
+//! channels and groups, and nothing folds them away.
+
+use std::collections::HashSet;
+
+use hoomate_protocol::TaskState;
+
+use crate::Workspace;
+
+/// A row's identity: stays the same across updates, so folding and selection survive them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum NodeId {
+    Home,
+    Group(String),
+    Channel(String),
+    Task(String),
+    /// The "N done" row of a channel.
+    Done(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Filter {
+    #[default]
+    All,
+    NeedsYou,
+}
+
+/// What the sidebar remembers between updates.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TreeState {
+    pub filter: Filter,
+    /// Folded groups and channels.
+    pub folded: HashSet<NodeId>,
+    /// Channels whose finished tasks are shown.
+    pub show_done: HashSet<String>,
+    pub selected: Option<NodeId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowKind {
+    Home,
+    Group,
+    Channel,
+    Task(TaskState),
+    Done { count: usize, shown: bool },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub id: NodeId,
+    pub kind: RowKind,
+    pub label: String,
+    /// 0 for Home and groups, 1 for channels, 2 for tasks and "done" rows.
+    pub depth: u8,
+    /// `Some(folded)` for a row that folds.
+    pub fold: Option<bool>,
+    /// The needs-you count to show beside the row: on a folded group or channel, on Home, and
+    /// on a channel whose tasks are listed only when the count is not shown on them already.
+    pub badge: usize,
+    pub selected: bool,
+}
+
+impl Row {
+    /// The channel this row belongs to or is, for the main pane.
+    pub fn channel_id(&self, ws: &Workspace) -> Option<String> {
+        match &self.id {
+            NodeId::Home => ws.home().map(|c| c.id.clone()),
+            NodeId::Group(_) => None,
+            NodeId::Channel(c) | NodeId::Done(c) => Some(c.clone()),
+            NodeId::Task(t) => ws.task(t).map(|t| t.channel_id.clone()),
+        }
+    }
+}
+
+/// The rows to draw, top down.
+pub fn rows(ws: &Workspace, st: &TreeState) -> Vec<Row> {
+    let mut out = Vec::new();
+    let needs = st.filter == Filter::NeedsYou;
+    let sel = |id: &NodeId| st.selected.as_ref() == Some(id);
+
+    if let Some(home) = ws.home() {
+        let id = NodeId::Home;
+        out.push(Row {
+            selected: sel(&id),
+            id,
+            kind: RowKind::Home,
+            label: "Home".to_string(),
+            depth: 0,
+            fold: None,
+            badge: ws.needs_you_in_channel(&home.id),
+        });
+        if needs {
+            push_tasks(ws, st, &home.id, true, 1, &mut out);
+        }
+    }
+
+    for g in &ws.groups {
+        let gid = NodeId::Group(g.id.clone());
+        let channels: Vec<_> = ws.channels_in(&g.id).collect();
+        let g_needs = ws.needs_you_in_group(&g.id);
+        if needs && g_needs == 0 {
+            continue;
+        }
+        let g_folded = !needs && st.folded.contains(&gid);
+        out.push(Row {
+            selected: sel(&gid),
+            id: gid,
+            kind: RowKind::Group,
+            label: g.name.clone(),
+            depth: 0,
+            fold: (!needs).then_some(g_folded),
+            badge: if g_folded { g_needs } else { 0 },
+        });
+        if g_folded {
+            continue;
+        }
+        for c in channels {
+            let c_needs = ws.needs_you_in_channel(&c.id);
+            if needs && c_needs == 0 {
+                continue;
+            }
+            let cid = NodeId::Channel(c.id.clone());
+            let has_tasks = ws.tasks_in(&c.id).next().is_some();
+            let c_folded = !needs && st.folded.contains(&cid);
+            out.push(Row {
+                selected: sel(&cid),
+                id: cid,
+                kind: RowKind::Channel,
+                label: c.name.clone(),
+                depth: 1,
+                fold: (!needs && has_tasks).then_some(c_folded),
+                badge: if c_folded { c_needs } else { 0 },
+            });
+            if !c_folded {
+                push_tasks(ws, st, &c.id, needs, 2, &mut out);
+            }
+        }
+    }
+    out
+}
+
+fn push_tasks(
+    ws: &Workspace,
+    st: &TreeState,
+    channel: &str,
+    needs_only: bool,
+    depth: u8,
+    out: &mut Vec<Row>,
+) {
+    let mut done = 0;
+    let shown = st.show_done.contains(channel);
+    for t in ws.tasks_in(channel) {
+        if needs_only && t.state != TaskState::NeedsYou {
+            continue;
+        }
+        if t.state == TaskState::Done {
+            done += 1;
+            if !shown {
+                continue;
+            }
+        }
+        let id = NodeId::Task(t.id.clone());
+        out.push(Row {
+            selected: st.selected.as_ref() == Some(&id),
+            id,
+            kind: RowKind::Task(t.state),
+            label: t.title.clone(),
+            depth,
+            fold: None,
+            badge: 0,
+        });
+    }
+    if done > 0 && !needs_only {
+        let id = NodeId::Done(channel.to_string());
+        out.push(Row {
+            selected: st.selected.as_ref() == Some(&id),
+            id,
+            kind: RowKind::Done { count: done, shown },
+            label: if shown {
+                "Hide done".to_string()
+            } else {
+                format!("{done} done")
+            },
+            depth,
+            fold: None,
+            badge: 0,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::tests::sample;
+
+    fn labels(rows: &[Row]) -> Vec<String> {
+        rows.iter()
+            .map(|r| format!("{}{}", "  ".repeat(r.depth as usize), r.label))
+            .collect()
+    }
+
+    #[test]
+    fn full_tree() {
+        let ws = sample();
+        let r = rows(&ws, &TreeState::default());
+        assert_eq!(
+            labels(&r),
+            [
+                "Home",
+                "Family",
+                "  konkan",
+                "    Task t2",
+                "    Task t1",
+                "    1 done",
+                "  school",
+                "Code",
+                "  hoomate",
+                "    Task t4"
+            ]
+        );
+        // school has no tasks: nothing to fold.
+        assert_eq!(r[6].fold, None);
+        assert_eq!(r[2].fold, Some(false));
+    }
+
+    #[test]
+    fn folded_branches_show_counts() {
+        let ws = sample();
+        let mut st = TreeState::default();
+        st.folded.insert(NodeId::Group("code".into()));
+        st.folded.insert(NodeId::Channel("konkan".into()));
+        let r = rows(&ws, &st);
+        assert_eq!(
+            labels(&r),
+            ["Home", "Family", "  konkan", "  school", "Code"]
+        );
+        assert_eq!(r[2].badge, 1);
+        assert_eq!(r[4].badge, 1);
+        assert_eq!(r[1].badge, 0);
+    }
+
+    #[test]
+    fn needs_you_filter_lists_only_waiting_tasks() {
+        let ws = sample();
+        let mut st = TreeState {
+            filter: Filter::NeedsYou,
+            ..TreeState::default()
+        };
+        // Folding is ignored under the filter.
+        st.folded.insert(NodeId::Group("family".into()));
+        let r = rows(&ws, &st);
+        assert_eq!(
+            labels(&r),
+            [
+                "Home",
+                "Family",
+                "  konkan",
+                "    Task t2",
+                "Code",
+                "  hoomate",
+                "    Task t4"
+            ]
+        );
+        assert!(r.iter().all(|r| r.fold.is_none()));
+    }
+
+    #[test]
+    fn done_rows_toggle() {
+        let ws = sample();
+        let mut st = TreeState::default();
+        st.show_done.insert("konkan".into());
+        let r = rows(&ws, &st);
+        let l = labels(&r);
+        assert!(l.contains(&"    Task t3".to_string()));
+        assert!(l.contains(&"    Hide done".to_string()));
+    }
+}

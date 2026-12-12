@@ -1,0 +1,6 @@
+# Pinned so fmt and clippy results match CI. 1.98 is also the floor of gpui-pre (the desktop app),
+# the same pin as Inkuno.
+[toolchain]
+channel = "1.98"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

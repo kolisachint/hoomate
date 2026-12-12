@@ -1,0 +1,294 @@
+//! The host's threads: the listener, one reader and one writer per client, the core thread
+//! that owns the [`Host`], and the engine thread.
+
+use std::io::{self, BufReader};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::Duration;
+
+use hoomate_engine::{Engine, EngineEvent};
+use hoomate_protocol::{ClientMessage, HostMessage, PROTOCOL_VERSION, frame};
+
+use crate::coordinator::{EngineCmd, Host};
+
+/// What the core thread handles, one at a time.
+pub enum Input {
+    /// A paired client: the core sends it the welcome and every change after.
+    Join {
+        client: String,
+        out: Sender<HostMessage>,
+    },
+    Client(ClientMessage),
+    Engine(EngineEvent),
+    EngineFailed {
+        task_id: String,
+        error: String,
+    },
+    /// Ends the core thread (tests, and Ctrl-C in the CLI).
+    Quit,
+}
+
+/// How the host is reached.
+pub struct Listen {
+    /// `ip:port`; port 0 picks one.
+    pub addr: String,
+    /// The pairing secret clients must send.
+    pub token: String,
+    /// The workstation's name, sent in the welcome.
+    pub name: String,
+}
+
+/// The worker side: the engine, the commands the [`Host`] sends it, and the events it reports.
+pub struct Workers {
+    pub engine: Box<dyn Engine>,
+    pub cmds: Receiver<EngineCmd>,
+    pub events: Receiver<EngineEvent>,
+}
+
+/// Runs the host until the listener fails. `ready` gets the bound address.
+pub fn run(
+    host: Host,
+    listen: Listen,
+    workers: Workers,
+    ready: impl FnOnce(SocketAddr),
+) -> io::Result<()> {
+    let Listen {
+        addr: listen,
+        token,
+        name,
+    } = listen;
+    let Workers {
+        engine,
+        cmds: engine_rx,
+        events,
+    } = workers;
+    let listener = TcpListener::bind(&listen)
+        .map_err(|e| io::Error::new(e.kind(), format!("could not listen on {listen}: {e}")))?;
+    ready(listener.local_addr()?);
+    let (tx, rx) = mpsc::channel::<Input>();
+    spawn_engine(engine, engine_rx, tx.clone())?;
+    pump_events(events, tx.clone())?;
+    let core = thread::Builder::new()
+        .name("hoomate-core".into())
+        .spawn(move || core(host, rx, name))?;
+    for stream in listener.incoming() {
+        if core.is_finished() {
+            break;
+        }
+        match stream {
+            Ok(s) => {
+                let (tx, token) = (tx.clone(), token.clone());
+                let _ = thread::Builder::new()
+                    .name("hoomate-conn".into())
+                    .spawn(move || {
+                        let peer = s.peer_addr().map(|a| a.to_string()).unwrap_or_default();
+                        if let Err(e) = serve(s, &token, &tx) {
+                            log(&format!("{peer}: {e}"));
+                        }
+                    });
+            }
+            Err(e) => log(&format!("accept: {e}")),
+        }
+    }
+    Ok(())
+}
+
+pub fn log(line: &str) {
+    eprintln!("hoomate host: {line}");
+}
+
+/// The engine thread: engine calls can block on hoocode, so they never run on the core thread.
+fn spawn_engine(
+    mut engine: Box<dyn Engine>,
+    cmds: Receiver<EngineCmd>,
+    out: Sender<Input>,
+) -> io::Result<()> {
+    thread::Builder::new()
+        .name("hoomate-engine".into())
+        .spawn(move || {
+            for cmd in cmds {
+                let (task_id, result) = match cmd {
+                    EngineCmd::Start(brief) => {
+                        let id = brief.task_id.clone();
+                        (id, engine.start(brief))
+                    }
+                    EngineCmd::Reply { task_id, text } => {
+                        let r = engine.reply(&task_id, &text);
+                        (task_id, r)
+                    }
+                    EngineCmd::Answer {
+                        task_id,
+                        ask_id,
+                        option_id,
+                    } => {
+                        let r = engine.answer(&task_id, &ask_id, &option_id);
+                        (task_id, r)
+                    }
+                    EngineCmd::Stop { task_id } => {
+                        let r = engine.stop(&task_id);
+                        (task_id, r)
+                    }
+                };
+                if let Err(e) = result
+                    && out
+                        .send(Input::EngineFailed {
+                            task_id,
+                            error: e.0,
+                        })
+                        .is_err()
+                {
+                    return;
+                }
+            }
+        })
+        .map(|_| ())
+}
+
+/// Forwards engine events into the core's queue.
+fn pump_events(events: Receiver<EngineEvent>, out: Sender<Input>) -> io::Result<()> {
+    thread::Builder::new()
+        .name("hoomate-events".into())
+        .spawn(move || {
+            for e in events {
+                if out.send(Input::Engine(e)).is_err() {
+                    return;
+                }
+            }
+        })
+        .map(|_| ())
+}
+
+fn core(mut host: Host, rx: Receiver<Input>, name: String) {
+    let mut clients: Vec<Sender<HostMessage>> = Vec::new();
+    if let Err(e) = host.store.save() {
+        log(&format!("could not save: {e}"));
+    }
+    for input in rx {
+        match input {
+            Input::Join { client, out } => {
+                let welcome = HostMessage::Welcome {
+                    protocol: PROTOCOL_VERSION,
+                    host: name.clone(),
+                    rev: host.store.ws.rev,
+                    snapshot: host.store.snapshot(),
+                };
+                if out.send(welcome).is_ok() {
+                    log(&format!("{client} joined"));
+                    clients.push(out);
+                }
+            }
+            Input::Client(m) => host.client(m),
+            Input::Engine(e) => host.engine_event(e),
+            Input::EngineFailed { task_id, error } => host.engine_failed(&task_id, &error),
+            Input::Quit => break,
+        }
+        let changes = host.store.drain();
+        if changes.is_empty() {
+            continue;
+        }
+        if let Err(e) = host.store.save() {
+            log(&format!("could not save: {e}"));
+        }
+        for (rev, change) in changes {
+            let m = HostMessage::Changed { rev, change };
+            clients.retain(|c| c.send(m.clone()).is_ok());
+        }
+    }
+    let _ = host.store.save();
+}
+
+/// One client connection: hello, then requests in and changes out.
+fn serve(stream: TcpStream, token: &str, core: &Sender<Input>) -> io::Result<()> {
+    stream.set_nodelay(true)?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let mut writer = stream.try_clone()?;
+    let mut reader = frame::Reader::new(BufReader::new(stream.try_clone()?));
+
+    let hello: Option<ClientMessage> = reader.read()?;
+    let client = match hello {
+        Some(ClientMessage::Hello {
+            protocol,
+            token: given,
+            client,
+        }) => {
+            if !crate::token::matches(&given, token) {
+                frame::write(
+                    &mut writer,
+                    &HostMessage::Refused {
+                        reason: "the pairing code is wrong; pair this device again".into(),
+                    },
+                )?;
+                return Err(io::Error::other(format!("{client}: wrong token")));
+            }
+            if protocol != PROTOCOL_VERSION {
+                frame::write(
+                    &mut writer,
+                    &HostMessage::Refused {
+                        reason: format!(
+                            "this app speaks protocol {protocol} and the host speaks {PROTOCOL_VERSION}; update the older one"
+                        ),
+                    },
+                )?;
+                return Err(io::Error::other(format!("{client}: protocol {protocol}")));
+            }
+            client
+        }
+        _ => return Err(io::Error::other("did not say hello")),
+    };
+
+    // The writer thread: the welcome, then changes, as the core sends them.
+    let (out_tx, out_rx) = mpsc::channel::<HostMessage>();
+    let (pong_tx, w_stream) = (out_tx.clone(), stream.try_clone()?);
+    thread::Builder::new()
+        .name("hoomate-conn-write".into())
+        .spawn(move || {
+            for m in out_rx {
+                if frame::write(&mut writer, &m).is_err() {
+                    break;
+                }
+            }
+            let _ = w_stream.shutdown(std::net::Shutdown::Both);
+        })?;
+    core.send(Input::Join {
+        client: client.clone(),
+        out: out_tx,
+    })
+    .map_err(|_| io::Error::other("the host is stopping"))?;
+
+    // Clients ping every 15 s; 45 s of silence is a dead connection.
+    stream.set_read_timeout(Some(Duration::from_secs(45)))?;
+    loop {
+        match reader.read::<ClientMessage>() {
+            Ok(Some(ClientMessage::Ping)) => {
+                let _ = pong_tx.send(HostMessage::Pong);
+            }
+            Ok(Some(ClientMessage::Hello { .. })) => {}
+            Ok(Some(m)) => {
+                if core.send(Input::Client(m)).is_err() {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::BrokenPipe
+                ) =>
+            {
+                break;
+            }
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                log(&format!("{client}: skipped a bad message: {e}"));
+            }
+            Err(e) => {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+                return Err(e);
+            }
+        }
+    }
+    let _ = stream.shutdown(std::net::Shutdown::Both);
+    Ok(())
+}

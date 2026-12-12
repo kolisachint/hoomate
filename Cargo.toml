@@ -1,0 +1,41 @@
+# Virtual workspace: every crate lives under crates/ (docs/maps/packages.md says what each does).
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+repository = "https://github.com/kolisachint/hoomate"
+
+[workspace.dependencies]
+hoomate-protocol = { version = "0.1.0", path = "crates/hoomate-protocol" }
+hoomate-core = { version = "0.1.0", path = "crates/hoomate-core" }
+hoomate-client = { version = "0.1.0", path = "crates/hoomate-client" }
+hoomate-engine = { version = "0.1.0", path = "crates/hoomate-engine" }
+hoomate-host = { version = "0.1.0", path = "crates/hoomate-host" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+
+# Profiles are read from the workspace root only.
+[profile.release]
+lto = "thin"
+codegen-units = 16
+strip = true
+
+# Line tables only, and the dependencies (GPUI) built optimized once, so the desktop app runs
+# at a usable speed in a dev build.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 1
