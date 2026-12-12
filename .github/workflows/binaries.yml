@@ -3,8 +3,10 @@ name: Build binaries
 # The release archives, as in hoocode's binaries.yml: one tar.gz per target with
 # the CLI (`hoomate`: the host and its commands) and the desktop app
 # (`hoomate-desktop`), then SHA256SUMS. Called by release.yml after it tags;
-# also by hand for a tag. The macOS build is unsigned (signing is deferred); the
-# iPhone app is built in CI (ci.yml test-macos), not released.
+# also by hand for a tag. apple-packages.yml adds Hoomate.app for the Mac (signed
+# ad hoc, not notarized) and the unsigned iPhone .ipa; both are attached here.
+# Notarized Mac builds, TestFlight and the App Store need a paid Apple developer
+# account and are deferred.
 
 on:
   workflow_call:
@@ -119,8 +121,41 @@ jobs:
         if: always()
         run: sccache --show-stats
 
+  apple:
+    uses: ./.github/workflows/apple-packages.yml
+    with:
+      ref: ${{ inputs.tag }}
+      version: ${{ inputs.tag }}
+
+  apple-upload:
+    needs: apple
+    if: inputs.upload || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name apple-packages --dir apple
+          ls -l apple
+          for attempt in 1 2 3 4 5; do
+            echo "gh release upload attempt $attempt/5"
+            if gh release upload "$TAG" apple/* --clobber; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 5 ]; then
+              sleep $((5 * 2 ** (attempt - 1)))
+            fi
+          done
+          echo "::error::gh release upload failed after 5 attempts"
+          exit 1
+
   checksums:
-    needs: build
+    needs: [build, apple-upload]
     if: ${{ !cancelled() && (inputs.upload || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     permissions:
@@ -132,8 +167,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           mkdir sums && cd sums
-          gh release download "$TAG" --pattern 'hoomate-*'
-          sha256sum hoomate-* | tee SHA256SUMS
+          gh release download "$TAG" --pattern 'hoomate-*' --pattern 'Hoomate-*'
+          sha256sum hoomate-* Hoomate-* | tee SHA256SUMS
           for attempt in 1 2 3 4 5; do
             echo "gh release upload SHA256SUMS attempt $attempt/5"
             if gh release upload "$TAG" SHA256SUMS --clobber; then
