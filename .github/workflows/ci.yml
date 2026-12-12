@@ -346,11 +346,24 @@ jobs:
       - run: python3 scripts/ci/packages_map.py --check
       - run: bash -n scripts/*.sh ios/HoomateUITests/*.sh
 
+  package-apple:
+    # The Mac app and the iPhone .ipa as a release would build them (release
+    # mode, packaged), kept as the "apple-packages" artifact. Same label as
+    # test-macos.
+    needs: changes
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.macos == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/apple-packages.yml
+    with:
+      ref: ${{ github.sha }}
+      version: v0.0.0-ci
+
   ci-ok:
     # The one required check. Skipped jobs (a docs-only PR skips the compile
     # jobs; a PR without ci:macos skips test-macos) pass; any other result than
     # success or skipped fails this, including cancelled.
-    needs: [changes, fmt, clippy, test, test-macos, doc, test-layout, guards]
+    needs: [changes, fmt, clippy, test, test-macos, package-apple, doc, test-layout, guards]
     if: always()
     runs-on: ubuntu-latest
     env:

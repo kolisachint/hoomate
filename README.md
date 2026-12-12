@@ -23,6 +23,31 @@ turns amber and waits, with answer buttons, on your Mac, your Linux machine and 
 The design, the decisions and what is deferred: [docs/design/README.md](docs/design/README.md).
 Where the code is: [docs/maps/packages.md](docs/maps/packages.md).
 
+## Download
+
+Each release on the [Releases page](https://github.com/kolisachint/hoomate/releases) has:
+
+| File | For |
+|---|---|
+| `Hoomate-macos-arm64.zip` | Mac (Apple silicon): `Hoomate.app`, with the `hoomate` CLI inside |
+| `Hoomate-ios-unsigned.ipa` | iPhone, signed by you on the way in (see below) |
+| `hoomate-<target>.tar.gz` | the CLI and the desktop app for Linux (x86_64, arm64) and macOS |
+| `SHA256SUMS` | checksums for all of them |
+
+**Mac.** Unzip, move `Hoomate.app` to Applications. The app is signed ad hoc, not notarized, so
+macOS blocks the first open: right-click it and choose Open, or run
+`xattr -dr com.apple.quarantine /Applications/Hoomate.app`. The CLI is at
+`/Applications/Hoomate.app/Contents/MacOS/hoomate`; link it into your PATH to run `hoomate host`.
+
+**iPhone.** Apple only installs apps signed for your device. Two ways, both with your own Apple ID:
+
+1. Sign the `.ipa` with a sideloading tool such as Sideloadly or AltStore on your Mac. A free
+   Apple ID gives a signature that lasts 7 days; sign again to renew it.
+2. Build from Xcode on your Mac (see "The iPhone app" below) with your team selected. A free
+   Apple ID also lasts 7 days here.
+
+TestFlight and the App Store need a paid Apple developer account and are not set up yet.
+
 ## Set up
 
 Build (Rust 1.98, from `rust-toolchain.toml`; on Linux the desktop app needs the Wayland, X11,

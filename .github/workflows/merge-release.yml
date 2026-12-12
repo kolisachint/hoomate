@@ -68,6 +68,7 @@ jobs:
     # The called jobs need these; a caller granting less fails at startup.
     permissions:
       contents: write
+      actions: read
       id-token: write
       issues: read
       pull-requests: read

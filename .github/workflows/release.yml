@@ -5,8 +5,9 @@ name: Release
 # the desktop app for Linux x86_64 and arm64 and for macOS on Apple silicon,
 # then SHA256SUMS. Started by merge-release.yml for a PR labelled release:patch /
 # minor / major, or by hand here. Gates are off by default: main is the tree the
-# merged PR's CI passed. crates.io, npm, signed macOS builds and the App Store
-# are deferred.
+# merged PR's CI passed. binaries.yml also attaches Hoomate.app (Mac, signed ad
+# hoc) and the unsigned iPhone .ipa. crates.io, notarized Mac builds, TestFlight
+# and the App Store need accounts and are deferred.
 
 on:
   workflow_dispatch:
@@ -126,5 +127,6 @@ jobs:
       tag: ${{ needs.tag.outputs.tag }}
     permissions:
       contents: write
+      actions: read
       id-token: write
     secrets: inherit

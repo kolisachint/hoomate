@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: downloads for Mac and iPhone (2026-12-12)
+- Releases attach `Hoomate-macos-arm64.zip` (`Hoomate.app` with the CLI inside, signed ad hoc)
+  and `Hoomate-ios-unsigned.ipa` (sign it with your Apple ID to install). CI builds both on a
+  PR labelled `ci:macos`.
+
+### Fixed
+- The host and the first CLI command no longer race when both write the default config and the
+  pairing token on a new laptop.
+
 ### Added: hoomate v1 (2026-12-12)
 - **The host** (`hoomate host`): keeps the workstation, groups, channels and tasks in
   `~/.hoomate`, starts a hoocode session per task through `hoocode app-server`, turns its
