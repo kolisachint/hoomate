@@ -12,7 +12,11 @@
 //! └───────────────┴────────────────────────────┴───────────────────────┘
 //! ```
 //!
-//! Cmd-\ hides the sidebar, Cmd-] hides the channel (the task moves left), Esc closes the task.
+//! There is no system title bar: each pane's top row is the window's handle, with the window
+//! buttons where they belong (`chrome`). The sidebar's band and the channel's header carry the
+//! two toggles: the left one shows or hides the sidebar (Cmd-\), the right one the task pane
+//! (Cmd-Shift-\, which reopens the task shown last). Cmd-] hides the channel (the task moves
+//! left), Esc closes the task. Every pane scrolls on its own, with a thumb while it overflows.
 
 use std::time::Duration;
 
@@ -26,6 +30,7 @@ use hoomate_core::nav::{self, Move, Open};
 use hoomate_core::tree::{self, Filter, NodeId, Row, RowKind, TreeState};
 use hoomate_protocol::{Ask, Author, ClientMessage, Message, OptionStyle, Place, Task, TaskState};
 
+use crate::chrome::{self, BAND, LIGHTS_ROOM, PILL_ROOM, Tip};
 use crate::field::{Field, FieldEvent};
 use crate::theme::Theme;
 
@@ -41,6 +46,7 @@ actions!(
         Last,
         ToggleFilter,
         ToggleSidebar,
+        ToggleTaskPane,
         ToggleChannel,
         CloseTask,
         FocusTree,
@@ -72,6 +78,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", CloseTask, tree),
         KeyBinding::new(w("cmd-j", "ctrl-j"), ToggleFilter, app),
         KeyBinding::new(w("cmd-\\", "ctrl-\\"), ToggleSidebar, app),
+        KeyBinding::new(w("cmd-shift-\\", "ctrl-shift-\\"), ToggleTaskPane, app),
         KeyBinding::new(w("cmd-]", "ctrl-]"), ToggleChannel, app),
         KeyBinding::new(w("cmd-1", "ctrl-1"), FocusTree, app),
         KeyBinding::new(w("cmd-n", "ctrl-n"), FocusComposer, app),
@@ -98,13 +105,34 @@ pub struct Hoomate {
     pair_error: Option<String>,
     feed_scroll: ScrollHandle,
     thread_scroll: ScrollHandle,
+    tree_scroll: ScrollHandle,
     copied: bool,
+    /// The task shown last, which the task pane's toggle opens again.
+    last_task: Option<String>,
+    /// The resize edge under the pointer (a floating Linux window).
+    edge: Option<gpui::ResizeEdge>,
+    /// Set at each frame: the pane at the window's top left (it leaves the traffic lights room on
+    /// macOS), the one at the top right (it leaves the window buttons room where the app draws
+    /// them), and whether the app draws them.
+    left_pane: Pane,
+    right_pane: Pane,
+    own_buttons: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Pane {
+    Sidebar,
+    Channel,
+    Task,
 }
 
 impl Hoomate {
     pub fn new(pairing: Option<Pairing>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let theme = Theme::for_appearance(window.appearance());
-        let composer = cx.new(|cx| Field::new("", theme, cx).placeholder("Ask for something…"));
+        let composer = cx.new(|cx| {
+            Field::new("", theme, cx)
+                .placeholder("Ask, or /task to start one, /new for a fresh chat…")
+        });
         let reply = cx.new(|cx| Field::new("", theme, cx).placeholder("Reply to this task…"));
         let pair_field = cx.new(|cx| {
             Field::new("", theme, cx)
@@ -163,7 +191,13 @@ impl Hoomate {
             pair_error: None,
             feed_scroll: ScrollHandle::new(),
             thread_scroll: ScrollHandle::new(),
+            tree_scroll: ScrollHandle::new(),
             copied: false,
+            last_task: None,
+            edge: None,
+            left_pane: Pane::Sidebar,
+            right_pane: Pane::Channel,
+            own_buttons: false,
         };
         if let Some(p) = pairing {
             this.connect(p);
@@ -306,7 +340,96 @@ impl Hoomate {
 
     fn step(&mut self, m: Move, cx: &mut Context<Self>) {
         nav::step(&self.ws, &mut self.tree, m);
+        // Keep the selected row in view: the tree's rows are the scrolled element's children.
+        if let Some(i) = tree::rows(&self.ws, &self.tree)
+            .iter()
+            .position(|r| r.selected)
+        {
+            self.tree_scroll.scroll_to_item(i);
+        }
         cx.notify();
+    }
+
+    /// The task pane's toggle: closes the open task, or opens again the one shown last (else
+    /// the channel's newest task that needs you, else its newest).
+    fn toggle_task_pane(&mut self, cx: &mut Context<Self>) {
+        if let Some(open) = self.task.take() {
+            self.last_task = Some(open);
+            self.show_channel = true;
+        } else if let Some((channel, task)) = self.task_to_reopen() {
+            self.open_task(channel, task);
+        }
+        cx.notify();
+    }
+
+    fn task_to_reopen(&self) -> Option<(String, String)> {
+        let channel = self.channel.clone()?;
+        if let Some(t) = self.last_task.as_ref().and_then(|id| self.ws.task(id))
+            && t.channel_id == channel
+        {
+            return Some((channel, t.id.clone()));
+        }
+        let mut tasks: Vec<&Task> = self
+            .ws
+            .tasks()
+            .iter()
+            .filter(|t| t.channel_id == channel)
+            .collect();
+        tasks.sort_by_key(|t| (t.state == TaskState::NeedsYou, t.updated_at));
+        tasks.last().map(|t| (channel, t.id.clone()))
+    }
+
+    /// Left padding of a pane's top row: the traffic lights' room where it is the top-left pane
+    /// on macOS.
+    fn band_left(&self, pane: Pane, normal: f32) -> gpui::Pixels {
+        if cfg!(target_os = "macos") && self.left_pane == pane {
+            px(LIGHTS_ROOM)
+        } else {
+            px(normal)
+        }
+    }
+
+    /// Right padding of a pane's top row: the window buttons' room where the app draws them and
+    /// it is the top-right pane.
+    fn band_right(&self, pane: Pane, normal: f32) -> gpui::Pixels {
+        if self.own_buttons && self.right_pane == pane {
+            px(PILL_ROOM)
+        } else {
+            px(normal)
+        }
+    }
+
+    fn sidebar_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        chrome::icon_button(
+            "toggle-sidebar",
+            "sidebar-left.svg",
+            self.show_sidebar,
+            if cfg!(target_os = "macos") {
+                "Sidebar  ⌘\\"
+            } else {
+                "Sidebar  Ctrl+\\"
+            },
+            self.theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.show_sidebar = !this.show_sidebar;
+            cx.notify();
+        }))
+    }
+
+    fn task_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        chrome::icon_button(
+            "toggle-task",
+            "sidebar-right.svg",
+            self.task.is_some(),
+            if cfg!(target_os = "macos") {
+                "Task pane  ⇧⌘\\"
+            } else {
+                "Task pane  Ctrl+Shift+\\"
+            },
+            self.theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_task_pane(cx)))
     }
 
     fn opened(&mut self, open: Open, cx: &mut Context<Self>) {
@@ -467,28 +590,30 @@ impl Hoomate {
         };
         let rows = tree::rows(&self.ws, &self.tree);
         let focused_tree = true;
-        let mut list = div().flex().flex_col().gap(px(1.)).px(px(8.));
+        let mut list: Vec<gpui::AnyElement> = Vec::new();
         for (i, row) in rows.into_iter().enumerate() {
-            list = list.child(self.render_row(i, row, focused_tree, cx));
+            list.push(self.render_row(i, row, focused_tree, cx).into_any_element());
         }
         if self.ws.workstation.is_some() && self.ws.channels.len() <= 1 && filter == Filter::All {
-            list = list.child(
+            list.push(
                 div()
                     .px(px(8.))
                     .pt(px(12.))
                     .text_xs()
                     .text_color(t.muted)
-                    .child("Add a channel with: hoomate channel add Group/Name"),
+                    .child("Add a channel with: hoomate channel add Group/Name")
+                    .into_any_element(),
             );
         }
         if filter == Filter::NeedsYou && needs == 0 {
-            list = list.child(
+            list.push(
                 div()
                     .px(px(8.))
                     .py(px(12.))
                     .text_sm()
                     .text_color(t.muted)
-                    .child("Nothing needs you."),
+                    .child("Nothing needs you.")
+                    .into_any_element(),
             );
         }
         div()
@@ -500,10 +625,23 @@ impl Hoomate {
             .bg(t.panel)
             .border_r_1()
             .border_color(t.border)
+            // The band: the window's handle, the lights' room on macOS, the sidebar toggle.
+            .child(
+                div()
+                    .id("sidebar-band")
+                    .h(px(BAND))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .pl(self.band_left(Pane::Sidebar, 12.))
+                    .pr(self.band_right(Pane::Sidebar, 8.))
+                    .map(chrome::drag_window)
+                    .child(div().flex_1().h_full())
+                    .child(self.sidebar_toggle(cx)),
+            )
             .child(
                 div()
                     .px(px(16.))
-                    .pt(px(16.))
                     .pb(px(8.))
                     .flex()
                     .items_center()
@@ -557,23 +695,49 @@ impl Hoomate {
             )
             .child(
                 div()
-                    .id("tree")
-                    .key_context("Tree")
-                    .track_focus(&self.focus)
                     .flex_1()
-                    .overflow_y_scroll()
-                    .pb(px(12.))
-                    .on_action(cx.listener(|this, _: &Up, _, cx| this.step(Move::Up, cx)))
-                    .on_action(cx.listener(|this, _: &Down, _, cx| this.step(Move::Down, cx)))
-                    .on_action(cx.listener(|this, _: &Fold, _, cx| this.step(Move::Left, cx)))
-                    .on_action(cx.listener(|this, _: &Unfold, _, cx| this.step(Move::Right, cx)))
-                    .on_action(cx.listener(|this, _: &First, _, cx| this.step(Move::First, cx)))
-                    .on_action(cx.listener(|this, _: &Last, _, cx| this.step(Move::Last, cx)))
-                    .on_action(cx.listener(|this, _: &OpenRow, _, cx| {
-                        let open = nav::open(&this.ws, &mut this.tree);
-                        this.opened(open, cx);
-                    }))
-                    .child(list),
+                    .min_h_0()
+                    .relative()
+                    .child(
+                        div()
+                            .id("tree")
+                            .key_context("Tree")
+                            .track_focus(&self.focus)
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.tree_scroll)
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .px(px(8.))
+                            .pb(px(12.))
+                            .on_action(cx.listener(|this, _: &Up, _, cx| this.step(Move::Up, cx)))
+                            .on_action(
+                                cx.listener(|this, _: &Down, _, cx| this.step(Move::Down, cx)),
+                            )
+                            .on_action(
+                                cx.listener(|this, _: &Fold, _, cx| this.step(Move::Left, cx)),
+                            )
+                            .on_action(
+                                cx.listener(|this, _: &Unfold, _, cx| this.step(Move::Right, cx)),
+                            )
+                            .on_action(
+                                cx.listener(|this, _: &First, _, cx| this.step(Move::First, cx)),
+                            )
+                            .on_action(
+                                cx.listener(|this, _: &Last, _, cx| this.step(Move::Last, cx)),
+                            )
+                            .on_action(cx.listener(|this, _: &OpenRow, _, cx| {
+                                let open = nav::open(&this.ws, &mut this.tree);
+                                this.opened(open, cx);
+                            }))
+                            .children(list),
+                    )
+                    .child(chrome::scroll_thumb(
+                        "tree-thumb",
+                        self.tree_scroll.clone(),
+                        t,
+                    )),
             )
             .child(
                 div()
@@ -828,7 +992,7 @@ impl Hoomate {
                 div()
                     .text_sm()
                     .text_color(t.muted)
-                    .child("Nothing here yet. Ask for something below and a task starts for it."),
+                    .child("Nothing here yet. Ask below: small things get an answer here, bigger work becomes a task. Type /task to start one at once, or /new for a fresh chat."),
             );
         }
         let offline = self.client_offline();
@@ -839,16 +1003,25 @@ impl Hoomate {
             .flex()
             .flex_col()
             .bg(t.bg)
+            // The band: the window's handle, with the pane toggles at its ends.
             .child(
                 div()
-                    .px(px(24.))
-                    .pt(px(16.))
-                    .pb(px(12.))
+                    .id("channel-band")
+                    .h(px(BAND))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .pl(self.band_left(Pane::Channel, 16.))
+                    .pr(self.band_right(Pane::Channel, 12.))
                     .border_b_1()
                     .border_color(t.border)
+                    .map(chrome::drag_window)
+                    .when(!self.show_sidebar, |d| d.child(self.sidebar_toggle(cx)))
                     .child(
                         div()
                             .flex()
+                            .flex_none()
                             .gap(px(6.))
                             .items_baseline()
                             .when_some(group, |d, g| {
@@ -863,20 +1036,34 @@ impl Hoomate {
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .text_xs()
                             .text_color(t.muted)
                             .font_family(mono())
                             .truncate()
                             .child(folder),
-                    ),
+                    )
+                    .child(self.task_toggle(cx)),
             )
             .child(
                 div()
-                    .id("feed")
                     .flex_1()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.feed_scroll)
-                    .child(feed),
+                    .min_h_0()
+                    .relative()
+                    .child(
+                        div()
+                            .id("feed")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.feed_scroll)
+                            .child(feed),
+                    )
+                    .child(chrome::scroll_thumb(
+                        "feed-thumb",
+                        self.feed_scroll.clone(),
+                        t,
+                    )),
             )
             .child(
                 div().px(px(24.)).pb(px(16.)).pt(px(8.)).child(
@@ -979,8 +1166,6 @@ impl Hoomate {
             .border_color(t.border)
             .child(
                 div()
-                    .px(px(20.))
-                    .pt(px(16.))
                     .pb(px(12.))
                     .flex()
                     .flex_col()
@@ -989,9 +1174,18 @@ impl Hoomate {
                     .border_color(t.border)
                     .child(
                         div()
+                            .id("task-band")
+                            .h(px(BAND))
+                            .flex_none()
                             .flex()
                             .items_center()
                             .gap(px(8.))
+                            .pl(self.band_left(Pane::Task, 20.))
+                            .pr(self.band_right(Pane::Task, 12.))
+                            .map(chrome::drag_window)
+                            .when(self.left_pane == Pane::Task, |d| {
+                                d.child(self.sidebar_toggle(cx))
+                            })
                             .child(dot(
                                 state_color(t, task.state),
                                 task.state != TaskState::Done,
@@ -1004,23 +1198,11 @@ impl Hoomate {
                                     .text_color(t.text)
                                     .child(task.title.clone()),
                             )
-                            .child(
-                                div()
-                                    .id("close-task")
-                                    .px(px(6.))
-                                    .text_color(t.muted)
-                                    .cursor_pointer()
-                                    .child("✕")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        this.task = None;
-                                        this.show_channel = true;
-                                        window.focus(&this.focus, cx);
-                                        cx.notify();
-                                    })),
-                            ),
+                            .child(self.task_toggle(cx)),
                     )
                     .child(
                         div()
+                            .px(px(20.))
                             .text_xs()
                             .text_color(state_color(t, task.state))
                             .child(task.state.label()),
@@ -1028,6 +1210,7 @@ impl Hoomate {
                     .when(!task.summary.is_empty(), |d| {
                         d.child(
                             div()
+                                .px(px(20.))
                                 .text_sm()
                                 .text_color(t.muted)
                                 .child(task.summary.clone()),
@@ -1036,21 +1219,32 @@ impl Hoomate {
             )
             .child(
                 div()
-                    .id("thread")
                     .flex_1()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.thread_scroll)
+                    .min_h_0()
+                    .relative()
+                    .child(chrome::scroll_thumb(
+                        "thread-thumb",
+                        self.thread_scroll.clone(),
+                        t,
+                    ))
                     .child(
                         div()
-                            .px(px(20.))
-                            .py(px(16.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(16.))
-                            .when_some(task.ask.clone(), |d, ask| {
-                                d.child(self.render_ask(task, &ask, cx))
-                            })
-                            .child(list),
+                            .id("thread")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.thread_scroll)
+                            .child(
+                                div()
+                                    .px(px(20.))
+                                    .py(px(16.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(16.))
+                                    .when_some(task.ask.clone(), |d, ask| {
+                                        d.child(self.render_ask(task, &ask, cx))
+                                    })
+                                    .child(list),
+                            ),
                     ),
             )
             .child(
@@ -1201,10 +1395,54 @@ impl Render for Hoomate {
         let t = self.theme;
         let needs_pairing = self.client.is_none()
             || (matches!(self.status, Status::Refused { .. }) && self.ws.workstation.is_none());
+        let task = self.task.as_ref().and_then(|id| self.ws.task(id)).cloned();
+        let (own_buttons, floating) = chrome::decorations(window);
+        self.own_buttons = own_buttons;
+        let show_channel = self.show_channel || task.is_none();
+        self.left_pane = if self.show_sidebar {
+            Pane::Sidebar
+        } else if show_channel {
+            Pane::Channel
+        } else {
+            Pane::Task
+        };
+        self.right_pane = if task.is_some() {
+            Pane::Task
+        } else {
+            Pane::Channel
+        };
+        if !floating {
+            self.edge = None;
+        }
+        let edge = self.edge;
         let root = div()
             .key_context("Hoomate")
+            .relative()
             .size_full()
             .flex()
+            .when(floating, |d| {
+                d.on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, window, cx| {
+                    let edge = chrome::resize_edge(e.position, window.viewport_size());
+                    if edge != this.edge {
+                        this.edge = edge;
+                        cx.notify();
+                    }
+                }))
+                .capture_any_mouse_down(cx.listener(
+                    |this, e: &gpui::MouseDownEvent, window, cx| {
+                        if e.button != gpui::MouseButton::Left {
+                            return;
+                        }
+                        if let Some(edge) = chrome::resize_edge(e.position, window.viewport_size())
+                        {
+                            this.edge = Some(edge);
+                            window.start_window_resize(edge);
+                            cx.stop_propagation();
+                        }
+                    },
+                ))
+            })
+            .when_some(edge, |d, edge| d.cursor(chrome::resize_cursor(edge)))
             .bg(t.bg)
             .text_color(t.text)
             .font_family(if cfg!(target_os = "macos") {
@@ -1230,8 +1468,13 @@ impl Render for Hoomate {
                 }
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &ToggleTaskPane, _, cx| {
+                this.toggle_task_pane(cx);
+            }))
             .on_action(cx.listener(|this, _: &CloseTask, window, cx| {
-                this.task = None;
+                if let Some(open) = this.task.take() {
+                    this.last_task = Some(open);
+                }
                 this.show_channel = true;
                 window.focus(&this.focus, cx);
                 cx.notify();
@@ -1259,30 +1502,25 @@ impl Render for Hoomate {
                 let f = self.pair_field.focus_handle(cx);
                 window.focus(&f, cx);
             }
-            return root.child(self.render_pairing(cx));
+            return root
+                .child(self.render_pairing(cx))
+                // No pane band here: a clear strip along the top moves the window.
+                .child(
+                    div()
+                        .id("pairing-band")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(BAND))
+                        .map(chrome::drag_window),
+                )
+                .when(own_buttons, |d| d.child(chrome::window_controls(window, t)));
         }
-        let task = self.task.as_ref().and_then(|id| self.ws.task(id)).cloned();
         root.when(self.show_sidebar, |d| d.child(self.render_sidebar(cx)))
-            .when(self.show_channel || task.is_none(), |d| {
-                d.child(self.render_channel(cx))
-            })
+            .when(show_channel, |d| d.child(self.render_channel(cx)))
             .when_some(task, |d, task| d.child(self.render_task(&task, cx)))
-    }
-}
-
-/// A tooltip with one line of text.
-struct Tip(String);
-
-impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(px(4.))
-            .bg(gpui::black().opacity(0.85))
-            .text_color(gpui::white())
-            .text_xs()
-            .child(self.0.clone())
+            .when(own_buttons, |d| d.child(chrome::window_controls(window, t)))
     }
 }
 

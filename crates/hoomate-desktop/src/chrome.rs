@@ -1,0 +1,425 @@
+//! The window's own chrome, after Inkuno's: no system title bar, the window buttons, the sidebar
+//! toggles, the resize margin on Linux, and the scroll thumbs of the panes.
+//!
+//! - macOS: the title bar is transparent and the content runs under it. The traffic lights float
+//!   at the top left, so whatever top row is there leaves them [`LIGHTS_ROOM`]. The top rows are
+//!   move handles: a drag moves the window, a double-click does what the system setting says
+//!   (zoom or minimize).
+//! - Linux: the app draws the bar (client decorations). The minimize, maximize and close buttons
+//!   sit at the top right ([`window_controls`]); the top rows move the window, a double-click
+//!   maximizes it, a right-click opens the system's window menu. A floating window gets a thin
+//!   margin that resizes it.
+//!
+//! Adapted from Inkuno (`inkuno-ui` widgets, icon buttons and scroll areas, `inkuno` shell render).
+
+use std::borrow::Cow;
+
+use gpui::{
+    AssetSource, Bounds, CursorStyle, Decorations, DispatchPhase, Div, Entity, InteractiveElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ResizeEdge,
+    ScrollHandle, SharedString, Size, Stateful, Window, canvas, div, fill, point, prelude::*, px,
+    size, svg,
+};
+
+use crate::theme::Theme;
+
+/// Height of the top row of every pane: the sidebar's band, the channel's header, the task's.
+pub const BAND: f32 = 40.;
+/// Room the macOS traffic lights take at the window's top left.
+pub const LIGHTS_ROOM: f32 = 78.;
+/// Room the Linux window buttons take at the window's top right.
+pub const PILL_ROOM: f32 = 108.;
+/// The invisible margin of a floating Linux window: it resizes the window.
+pub const FRAME: Pixels = px(6.);
+
+/// Whether this window's buttons are the app's to draw (Linux), and whether it floats freely
+/// (not maximized, not tiled), so it needs a resize margin.
+pub fn decorations(window: &Window) -> (bool, bool) {
+    match window.window_decorations() {
+        Decorations::Server => (false, false),
+        Decorations::Client { tiling } => (
+            true,
+            !tiling.is_tiled() && !window.is_maximized() && !window.is_fullscreen(),
+        ),
+    }
+}
+
+/// Icons embedded in the binary: 1.2 px strokes on a 16 px grid, as in Inkuno.
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        let shapes = match path {
+            "minimize.svg" => r#"<path d="M4 8H12"/>"#,
+            "maximize.svg" => r#"<path d="M4.5 4.5H11.5V11.5H4.5Z"/>"#,
+            "restore.svg" => {
+                r#"<path d="M3.5 6.5H9.5V12.5H3.5Z"/><path d="M10 8.5H12.5V3.5H7.5V6"/>"#
+            }
+            "close.svg" => r#"<path d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5"/>"#,
+            // A window with its left third set apart: the sidebar.
+            "sidebar-left.svg" => {
+                r#"<rect x="2.5" y="3.5" width="11" height="9" rx="2"/><path d="M6 3.5V12.5"/>"#
+            }
+            // A window with its right third set apart: the task pane.
+            "sidebar-right.svg" => {
+                r#"<rect x="2.5" y="3.5" width="11" height="9" rx="2"/><path d="M10 3.5V12.5"/>"#
+            }
+            _ => return Ok(None),
+        };
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">{shapes}</svg>"#
+        );
+        Ok(Some(Cow::Owned(svg.into_bytes())))
+    }
+
+    fn list(&self, _: &str) -> gpui::Result<Vec<SharedString>> {
+        Ok(Vec::new())
+    }
+}
+
+/// Makes an element a handle of the window: a drag moves it; a double-click zooms it (on macOS,
+/// what the system setting says); a right-click opens the window menu where the app draws the bar.
+pub fn drag_window<E: InteractiveElement>(element: E) -> E {
+    element
+        .on_mouse_down(MouseButton::Left, |e, window, _| {
+            if e.click_count == 2 {
+                if cfg!(target_os = "macos") {
+                    window.titlebar_double_click();
+                } else {
+                    window.zoom_window();
+                }
+            } else {
+                window.start_window_move();
+            }
+        })
+        .on_mouse_down(MouseButton::Right, |e, window, _| {
+            if !cfg!(target_os = "macos") {
+                window.show_window_menu(e.position);
+            }
+        })
+}
+
+/// A 28 px icon button with its tooltip; `on` lights it (the panel it toggles is shown).
+pub fn icon_button(
+    id: &'static str,
+    icon: &'static str,
+    on: bool,
+    tip: &'static str,
+    t: Theme,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .size(px(28.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .when(on, |d| d.bg(t.hover))
+        .hover(|s| s.bg(t.hover))
+        // A press on a button is not a press on the handle under it.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+        .child(
+            svg()
+                .path(icon)
+                .size(px(16.))
+                .flex_none()
+                .text_color(if on { t.text } else { t.muted }),
+        )
+}
+
+/// The window's buttons where the app draws the bar (Linux): minimize, maximize or restore, and
+/// close, at the window's top right, over the top row of the rightmost pane. Each shows only if
+/// the system offers it.
+pub fn window_controls(window: &Window, t: Theme) -> Div {
+    let controls = window.window_controls();
+    let maximized = window.is_maximized();
+    div()
+        .absolute()
+        .top_0()
+        .right_0()
+        .h(px(BAND))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .occlude()
+        .debug_selector(|| "window-controls".into())
+        .map(drag_window)
+        .when(controls.minimize, |d| {
+            d.child(
+                icon_button("minimize", "minimize.svg", false, "Minimize", t)
+                    .on_click(|_, window, _| window.minimize_window()),
+            )
+        })
+        .when(controls.maximize, |d| {
+            d.child(
+                icon_button(
+                    "maximize",
+                    if maximized {
+                        "restore.svg"
+                    } else {
+                        "maximize.svg"
+                    },
+                    false,
+                    if maximized { "Restore" } else { "Maximize" },
+                    t,
+                )
+                .on_click(|_, window, _| window.zoom_window()),
+            )
+        })
+        .child(
+            icon_button("close", "close.svg", false, "Close", t)
+                .hover(|s| s.bg(t.red.opacity(0.18)))
+                .on_click(|_, window, _| window.remove_window()),
+        )
+}
+
+/// The window edge or corner under the pointer, within the resize margin.
+pub fn resize_edge(pos: Point<Pixels>, size: Size<Pixels>) -> Option<ResizeEdge> {
+    let m = FRAME;
+    let (left, right) = (pos.x < m, pos.x > size.width - m);
+    let (top, bottom) = (pos.y < m, pos.y > size.height - m);
+    Some(match (top, bottom, left, right) {
+        (true, _, true, _) => ResizeEdge::TopLeft,
+        (true, _, _, true) => ResizeEdge::TopRight,
+        (_, true, true, _) => ResizeEdge::BottomLeft,
+        (_, true, _, true) => ResizeEdge::BottomRight,
+        (true, ..) => ResizeEdge::Top,
+        (_, true, ..) => ResizeEdge::Bottom,
+        (_, _, true, _) => ResizeEdge::Left,
+        (_, _, _, true) => ResizeEdge::Right,
+        _ => return None,
+    })
+}
+
+pub fn resize_cursor(edge: ResizeEdge) -> CursorStyle {
+    match edge {
+        ResizeEdge::Top | ResizeEdge::Bottom => CursorStyle::ResizeUpDown,
+        ResizeEdge::Left | ResizeEdge::Right => CursorStyle::ResizeLeftRight,
+        ResizeEdge::TopLeft | ResizeEdge::BottomRight => CursorStyle::ResizeUpLeftDownRight,
+        ResizeEdge::TopRight | ResizeEdge::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+    }
+}
+
+// ---- scroll thumbs ------------------------------------------------------------------------
+
+const THUMB_W: f32 = 6.;
+const THUMB_INSET: f32 = 2.;
+const THUMB_MIN: f32 = 24.;
+/// The lane at the right edge that takes presses: a press on the thumb grabs it, a press beside
+/// it pages toward the press.
+const LANE_W: f32 = 12.;
+
+/// The scroll distance (from the top) while the thumb is dragged: the thumb's top follows the
+/// pointer, `grab` below where the press took it, clamped to the track.
+pub fn drag_distance(
+    pointer: f32,
+    grab: f32,
+    lane_top: f32,
+    track: f32,
+    thumb: f32,
+    max: f32,
+) -> f32 {
+    let room = track - thumb;
+    if room <= 0. || max <= 0. {
+        return 0.;
+    }
+    (pointer - grab - lane_top).clamp(0., room) / room * max
+}
+
+/// The scroll distance after a press on the track beside the thumb: one page toward the press.
+pub fn page_distance(press: f32, thumb_top: f32, current: f32, track: f32, max: f32) -> f32 {
+    let next = if press < thumb_top {
+        current - track
+    } else {
+        current + track
+    };
+    next.clamp(0., max.max(0.))
+}
+
+#[derive(Default)]
+struct Drag {
+    grab: Option<Pixels>,
+}
+
+/// A scroll thumb over a pane that scrolls with `handle`: shown only while the content overflows,
+/// draggable, and a press beside it pages. Put it as the last child of a `relative` box that
+/// holds the scrolled element at the same size.
+pub fn scroll_thumb(key: &'static str, handle: ScrollHandle, t: Theme) -> impl IntoElement {
+    canvas(
+        move |_, window, cx| window.use_keyed_state(key, cx, |_, _| Drag::default()),
+        move |_, drag: Entity<Drag>, window, cx| {
+            let view = handle.bounds();
+            let overflow = handle.max_offset().y;
+            if overflow <= px(0.) || view.size.height <= px(0.) {
+                drag.update(cx, |d, _| d.grab = None);
+                return;
+            }
+            let track = view.size.height;
+            let content = track + overflow;
+            let len = (track * (track / content)).max(px(THUMB_MIN)).min(track);
+            let along = (-handle.offset().y / overflow).clamp(0., 1.);
+            let top = view.top() + (track - len) * along;
+            let bar = Bounds::new(
+                point(view.right() - px(THUMB_W + THUMB_INSET), top),
+                size(px(THUMB_W), len),
+            );
+            let lane = Bounds::new(
+                point(view.right() - px(LANE_W), view.top()),
+                size(px(LANE_W), track),
+            );
+            let grip = Bounds::new(point(view.right() - px(LANE_W), top), size(px(LANE_W), len));
+            let grab = drag.read(cx).grab;
+            let alpha = if grab.is_some() {
+                0.6
+            } else if view.contains(&window.mouse_position()) {
+                0.45
+            } else {
+                0.25
+            };
+            window.paint_quad(fill(bar, t.muted.opacity(alpha)).corner_radii(px(THUMB_W / 2.)));
+
+            let (press_handle, press_drag) = (handle.clone(), drag.clone());
+            window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble
+                    || e.button != MouseButton::Left
+                    || !lane.contains(&e.position)
+                {
+                    return;
+                }
+                if grip.contains(&e.position) {
+                    let grab = e.position.y - bar.top();
+                    press_drag.update(cx, |d, _| d.grab = Some(grab));
+                } else {
+                    let next = page_distance(
+                        f32::from(e.position.y),
+                        f32::from(bar.top()),
+                        f32::from(-press_handle.offset().y),
+                        f32::from(track),
+                        f32::from(overflow),
+                    );
+                    press_handle.set_offset(point(press_handle.offset().x, px(-next)));
+                }
+                cx.stop_propagation();
+                window.refresh();
+            });
+
+            let (move_handle, move_drag) = (handle.clone(), drag.clone());
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                let Some(grab) = move_drag.read(cx).grab else {
+                    return;
+                };
+                if e.pressed_button != Some(MouseButton::Left) {
+                    move_drag.update(cx, |d, _| d.grab = None);
+                    window.refresh();
+                    return;
+                }
+                let next = drag_distance(
+                    f32::from(e.position.y),
+                    f32::from(grab),
+                    f32::from(view.top()),
+                    f32::from(track),
+                    f32::from(len),
+                    f32::from(overflow),
+                );
+                move_handle.set_offset(point(move_handle.offset().x, px(-next)));
+                window.refresh();
+            });
+
+            let release = drag.clone();
+            window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble
+                    && e.button == MouseButton::Left
+                    && release.read(cx).grab.is_some()
+                {
+                    release.update(cx, |d, _| d.grab = None);
+                    window.refresh();
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// A tooltip with one line of text.
+pub struct Tip(pub String);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(4.))
+            .bg(gpui::black().opacity(0.85))
+            .text_color(gpui::white())
+            .text_xs()
+            .child(self.0.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dragged_thumb_follows_the_pointer() {
+        let at = |pointer: f32, grab: f32| drag_distance(pointer, grab, 0., 100., 40., 300.);
+        assert_eq!(at(0., 0.), 0.);
+        assert_eq!(at(30., 0.), 150.);
+        assert_eq!(at(60., 0.), 300.);
+        assert_eq!(at(500., 0.), 300.);
+        assert_eq!(at(40., 10.), 150.);
+        assert_eq!(drag_distance(10., 0., 0., 100., 100., 50.), 0.);
+    }
+
+    #[test]
+    fn a_press_beside_the_thumb_pages() {
+        assert_eq!(page_distance(10., 50., 200., 100., 1000.), 100.);
+        assert_eq!(page_distance(90., 50., 200., 100., 1000.), 300.);
+        assert_eq!(page_distance(10., 50., 30., 100., 1000.), 0.);
+        assert_eq!(page_distance(90., 50., 950., 100., 1000.), 1000.);
+    }
+
+    #[test]
+    fn edges_and_corners_resize() {
+        let s = size(px(800.), px(600.));
+        assert_eq!(
+            resize_edge(point(px(2.), px(2.)), s),
+            Some(ResizeEdge::TopLeft)
+        );
+        assert_eq!(
+            resize_edge(point(px(400.), px(598.)), s),
+            Some(ResizeEdge::Bottom)
+        );
+        assert_eq!(
+            resize_edge(point(px(799.), px(300.)), s),
+            Some(ResizeEdge::Right)
+        );
+        assert_eq!(resize_edge(point(px(400.), px(300.)), s), None);
+    }
+
+    #[test]
+    fn every_icon_loads() {
+        for name in [
+            "minimize.svg",
+            "maximize.svg",
+            "restore.svg",
+            "close.svg",
+            "sidebar-left.svg",
+            "sidebar-right.svg",
+        ] {
+            assert!(Assets.load(name).unwrap().is_some(), "{name}");
+        }
+        assert!(Assets.load("nope.svg").unwrap().is_none());
+    }
+}

@@ -4,6 +4,7 @@
 //! `hoomate-desktop --pair LINE` pairs first.
 
 mod app;
+mod chrome;
 mod field;
 mod line;
 mod pairing;
@@ -48,42 +49,47 @@ fn main() {
         None => pairing::load(),
     };
 
-    gpui_platform::application().run(move |cx: &mut App| {
-        let mut keys = line::bindings();
-        keys.extend(field::bindings());
-        keys.extend(app::bindings());
-        cx.bind_keys(keys);
-        cx.on_action(|_: &app::Quit, cx| cx.quit());
-        cx.set_menus([
-            gpui::Menu::new("hoomate").items([gpui::MenuItem::action("Quit hoomate", app::Quit)])
-        ]);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
+    gpui_platform::application()
+        .with_assets(chrome::Assets)
+        .run(move |cx: &mut App| {
+            let mut keys = line::bindings();
+            keys.extend(field::bindings());
+            keys.extend(app::bindings());
+            cx.bind_keys(keys);
+            cx.on_action(|_: &app::Quit, cx| cx.quit());
+            cx.set_menus([gpui::Menu::new("hoomate")
+                .items([gpui::MenuItem::action("Quit hoomate", app::Quit)])]);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("hoomate".into()),
+                    // macOS: the content runs under a clear title bar, as in Inkuno.
+                    appears_transparent: cfg!(target_os = "macos"),
+                    ..Default::default()
+                }),
+                // Linux: hoomate draws its own title band and window buttons.
+                window_decorations: Some(gpui::WindowDecorations::Client),
+                app_id: Some("dev.hoomate.Hoomate".into()),
+                window_min_size: Some(size(px(640.), px(420.))),
+                ..Default::default()
+            };
+            let pairing = pairing.clone();
+            let opened = cx.open_window(options, move |window, cx| {
+                cx.new(|cx| app::Hoomate::new(pairing, window, cx))
+            });
+            if let Err(e) = opened {
+                eprintln!("hoomate-desktop: could not open a window: {e}");
                 cx.quit();
             }
-        })
-        .detach();
-        let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("hoomate".into()),
-                ..Default::default()
-            }),
-            app_id: Some("dev.hoomate.Hoomate".into()),
-            window_min_size: Some(size(px(640.), px(420.))),
-            ..Default::default()
-        };
-        let pairing = pairing.clone();
-        let opened = cx.open_window(options, move |window, cx| {
-            cx.new(|cx| app::Hoomate::new(pairing, window, cx))
+            cx.activate(true);
         });
-        if let Err(e) = opened {
-            eprintln!("hoomate-desktop: could not open a window: {e}");
-            cx.quit();
-        }
-        cx.activate(true);
-    });
 }
 
 #[cfg(test)]
