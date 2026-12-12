@@ -18,6 +18,10 @@ final class Store {
     private(set) var revision = 0
     /// A line to show once, such as a refused request.
     var notice: String?
+    /// The tree shows only the tasks that wait on the person (the palette can turn it on).
+    var needsYouOnly = false
+    /// The search palette is open.
+    var searching = false
 
     private var client: HoomateClient?
 
@@ -105,6 +109,18 @@ final class Store {
     func tree(needsYou: Bool, folded: [String]) -> [TreeRow] {
         _ = revision
         return client?.tree(needsYouOnly: needsYou, folded: folded) ?? []
+    }
+
+    /// The commands the iPhone palette offers, besides opening channels and tasks.
+    static let paletteCommands = [
+        PaletteCommand(id: "all-channels", title: "All channels"),
+        PaletteCommand(id: "needs-you", title: "Show what needs you"),
+    ]
+
+    /// The palette's rows for what is typed: the same ranking as the desktop's Cmd+K.
+    func palette(_ query: String) -> [PaletteItem] {
+        _ = revision
+        return client?.palette(query: query, commands: Store.paletteCommands) ?? []
     }
 
     func channel(_ id: String) -> ChannelInfo? {

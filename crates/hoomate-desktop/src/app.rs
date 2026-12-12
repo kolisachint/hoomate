@@ -31,8 +31,11 @@ use hoomate_core::tree::{self, Filter, NodeId, Row, RowKind, TreeState};
 use hoomate_protocol::{Ask, Author, ClientMessage, Message, OptionStyle, Place, Task, TaskState};
 
 use crate::chrome::{self, BAND, LIGHTS_ROOM, PILL_ROOM, Tip};
+#[path = "palette.rs"]
+mod palette;
 use crate::field::{Field, FieldEvent};
 use crate::theme::Theme;
+use palette::{OpenPalette, PaletteState};
 
 actions!(
     hoomate,
@@ -86,6 +89,9 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(w("cmd-w", "ctrl-w"), CloseTask, app),
         KeyBinding::new(w("cmd-q", "ctrl-q"), Quit, None),
     ]
+    .into_iter()
+    .chain(palette::bindings())
+    .collect()
 }
 
 pub struct Hoomate {
@@ -102,6 +108,9 @@ pub struct Hoomate {
     composer: Entity<Field>,
     reply: Entity<Field>,
     pair_field: Entity<Field>,
+    /// The command palette's search line, and where it stands.
+    palette_field: Entity<Field>,
+    palette: PaletteState,
     pair_error: Option<String>,
     feed_scroll: ScrollHandle,
     thread_scroll: ScrollHandle,
@@ -161,6 +170,17 @@ impl Hoomate {
             },
         )
         .detach();
+        let palette_field = cx.new(|cx| {
+            Field::new("", theme, cx)
+                .scrolling()
+                .placeholder("Find a channel or task, or type > for commands")
+        });
+        cx.subscribe_in(
+            &palette_field,
+            window,
+            |this, _, e: &FieldEvent, window, cx| this.palette_event(e, window, cx),
+        )
+        .detach();
         cx.subscribe_in(
             &pair_field,
             window,
@@ -190,6 +210,8 @@ impl Hoomate {
             composer,
             reply,
             pair_field,
+            palette_field,
+            palette: PaletteState::default(),
             pair_error: None,
             feed_scroll: ScrollHandle::new(),
             thread_scroll: ScrollHandle::new(),
@@ -223,7 +245,12 @@ impl Hoomate {
 
     fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
-        for f in [&self.composer, &self.reply, &self.pair_field] {
+        for f in [
+            &self.composer,
+            &self.reply,
+            &self.pair_field,
+            &self.palette_field,
+        ] {
             f.update(cx, |f, cx| f.set_theme(theme, cx));
         }
         cx.notify();
@@ -1496,6 +1523,9 @@ impl Render for Hoomate {
             } else {
                 "Inter"
             })
+            .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
+                this.palette_open(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleFilter, _, cx| {
                 this.tree.filter = match this.tree.filter {
                     Filter::All => Filter::NeedsYou,
@@ -1563,10 +1593,12 @@ impl Render for Hoomate {
                 )
                 .when(own_buttons, |d| d.child(chrome::window_controls(window, t)));
         }
+        let palette_open = self.palette.open;
         root.when(self.show_sidebar, |d| d.child(self.render_sidebar(cx)))
             .when(show_channel, |d| d.child(self.render_channel(cx)))
             .when_some(task, |d, task| d.child(self.render_task(&task, cx)))
             .when(own_buttons, |d| d.child(chrome::window_controls(window, t)))
+            .when(palette_open, |d| d.child(self.render_palette(cx)))
     }
 }
 

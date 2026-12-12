@@ -82,6 +82,24 @@ final class HoomateWalkTests: XCTestCase {
         app.buttons["Done"].tap()
         app.buttons["nav.tree"].tap()
         expect(app.buttons["row.home"], "Home row")
+
+        // 09 The search palette: what needs you, the open tasks and the channels.
+        app.buttons["nav.search"].tap()
+        expect(app.descendants(matching: .any)["palette.sheet"].firstMatch, "the palette")
+        shot(app, "09-palette-light")
+
+        // 10 Type to find a channel, and open it.
+        let search = app.searchFields.firstMatch
+        expect(search, "the search field")
+        search.tap()
+        search.typeText("konk")
+        let found = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH 'palette.' AND label BEGINSWITH 'Konkan trip'")
+        ).firstMatch
+        expect(found, "the Konkan trip channel in the palette")
+        shot(app, "10-palette-found-light")
+        found.tap()
+        expect(app.descendants(matching: .any)["composer.field"].firstMatch, "the channel's composer")
     }
 
     // MARK: Helpers

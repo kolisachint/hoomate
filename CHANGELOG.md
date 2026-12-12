@@ -7,18 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: a search palette (2026-12-12)
+- **Desktop:** Cmd/Ctrl+K opens a palette over the window, as in Inkuno. With nothing typed it
+  lists what needs you, the open tasks and the channels. Type to find a channel or task by name,
+  or type `>` for commands such as toggling the sidebar, each with its key. Up and Down (or
+  Ctrl+P and Ctrl+N) move, Enter opens, Esc closes.
+- **iPhone:** a search button on every screen opens the same list as a sheet. Picking a task
+  opens it under its channel, so Back lands on the channel.
+- One ranking for both, in the shared core (`hoomate_core::palette`).
+
 ### Changed: idle hoocode sessions close (2026-12-12)
 - A task or channel session that has been idle for 30 minutes (no running turn, no open
   question) is closed, and a folder's `hoocode app-server` stops when none of its sessions is
   open. The next message reopens the same session, with its history.
+
 ### Added: channel follow-ups go to the running task (2026-12-12)
 - When you add to open work in a channel ("also check parking"), the coordinator now passes your
   words into that task's own session instead of starting a second task. The channel shows a line
   with the task's card. See [docs/sessions.md](docs/sessions.md).
+
 ### Added: the channel's session line (2026-12-12)
 - **Desktop:** under the ask box, the line that opens the channel coordinator's hoocode session
   in the TUI, with a Copy button.
 - **iPhone:** the same line, with Copy, under the tasks in the channel's tasks panel.
+
 ### Fixed: desktop crash on Linux (2026-12-12)
 - The desktop app no longer crashes on start where it draws its own window buttons (Linux with
   client decorations, such as Hyprland). Fixed in v0.1.2; a test now draws the buttons in both
