@@ -1,34 +1,70 @@
 import HoomateCore
 import SwiftUI
 
-/// A channel: its feed, where you ask, and its tasks.
+/// A channel: its feed, where you ask. The tasks open from the right-panel button, as Inkuno's
+/// panel does; the left button goes back to the tree from anywhere.
 struct ChannelScreen: View {
     @Environment(Store.self) private var store
     let channelId: String
     @Binding var path: [Route]
     @State private var showTasks = false
+    /// The task picked in the sheet, pushed once the sheet has gone: a push while it is still
+    /// closing can be dropped.
+    @State private var picked: String?
 
     var body: some View {
         let channel = store.channel(channelId)
         let tasks = store.tasks(in: channelId)
-        VStack(spacing: 0) {
-            Picker("View", selection: $showTasks) {
-                Text("Chat").tag(false)
-                Text(tasks.isEmpty ? "Tasks" : "Tasks (\(tasks.count))").tag(true)
+        feed(tasks: tasks)
+            .navigationTitle(channel?.name ?? "Channel")
+            .navigationBarTitleDisplayMode(.inline)
+            .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { TreeButton(path: $path) }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showTasks = true } label: {
+                        Image(systemName: "sidebar.trailing")
+                            .overlay(alignment: .topTrailing) {
+                                let waiting = tasks.filter { $0.state == .needsYou }.count
+                                if waiting > 0 {
+                                    Text("\(waiting)")
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 4)
+                                        .background(Capsule().fill(Palette.needsYou))
+                                        .offset(x: 8, y: -8)
+                                }
+                            }
+                    }
+                    .accessibilityLabel(tasks.isEmpty ? "Tasks" : "Tasks (\(tasks.count))")
+                    .accessibilityIdentifier("channel.tasks")
+                }
             }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .accessibilityIdentifier("channel.view")
-            if showTasks {
-                TaskList(tasks: tasks) { path.append(.task($0)) }
-            } else {
-                feed(tasks: tasks)
+            .sheet(isPresented: $showTasks, onDismiss: pushPicked) {
+                NavigationStack {
+                    TaskList(tasks: tasks) { id in
+                        picked = id
+                        showTasks = false
+                    }
+                    .navigationTitle(tasks.isEmpty ? "Tasks" : "Tasks (\(tasks.count))")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showTasks = false }
+                        }
+                    }
+                }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .accessibilityIdentifier("tasks.sheet")
             }
+    }
+
+    private func pushPicked() {
+        if let id = picked {
+            picked = nil
+            path.append(.task(id))
         }
-        .navigationTitle(channel?.name ?? "Channel")
-        .navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
     }
 
     private func feed(tasks: [TaskInfo]) -> some View {
@@ -38,7 +74,7 @@ struct ChannelScreen: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if messages.isEmpty {
-                        Text("Ask anything here. A task starts for it, and it shows up below.")
+                        Text("Ask anything here. Small things get an answer here; bigger work becomes a task. Start with /task to make one at once, or send /new for a fresh chat.")
                             .foregroundStyle(.secondary)
                             .padding(.top, 24)
                     }
@@ -60,7 +96,7 @@ struct ChannelScreen: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Composer(placeholder: "Ask in \(store.channel(channelId)?.name ?? "this channel")") {
+            Composer(placeholder: "Ask, or /task to start one") {
                 store.ask(channel: channelId, text: $0)
             }
         }

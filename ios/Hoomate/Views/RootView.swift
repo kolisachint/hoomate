@@ -20,7 +20,7 @@ struct RootView: View {
                         .navigationDestination(for: Route.self) { route in
                             switch route {
                             case .channel(let id): ChannelScreen(channelId: id, path: $path)
-                            case .task(let id): TaskScreen(taskId: id)
+                            case .task(let id): TaskScreen(taskId: id, path: $path)
                             }
                         }
                 }
@@ -72,5 +72,16 @@ struct ConnectionBanner: View {
             .padding(.vertical, 8)
             .background(.bar)
             .accessibilityIdentifier("connection.banner")
+    }
+}
+
+/// The left-panel button: back to the tree from any depth, as Inkuno's sidebar button.
+struct TreeButton: View {
+    @Binding var path: [Route]
+
+    var body: some View {
+        Button { path.removeAll() } label: { Image(systemName: "sidebar.leading") }
+            .accessibilityLabel("All channels")
+            .accessibilityIdentifier("nav.tree")
     }
 }
