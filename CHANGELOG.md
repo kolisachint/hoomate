@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: a search palette (2026-12-12)
+- **Desktop:** Cmd/Ctrl+K opens a palette over the window, as in Inkuno. With nothing typed it
+  lists what needs you, the open tasks and the channels. Type to find a channel or task by name,
+  or type `>` for commands such as toggling the sidebar, each with its key. Up and Down (or
+  Ctrl+P and Ctrl+N) move, Enter opens, Esc closes.
+- **iPhone:** a search button on every screen opens the same list as a sheet. Picking a task
+  opens it under its channel, so Back lands on the channel.
+- One ranking for both, in the shared core (`hoomate_core::palette`).
+
 ### Changed: sessions are kept and reopened (2026-12-12)
 - Each channel now has its own hoocode session for its coordinator. It answers small things,
   hands bigger work to a task, and only reads files. `/task` starts a task at once; `/new`

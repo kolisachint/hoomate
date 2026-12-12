@@ -82,6 +82,7 @@ struct TaskScreen: View {
         }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) { TreeButton(path: $path) }
+            ToolbarItem(placement: .topBarTrailing) { SearchButton() }
             if task.state != .done && task.ask?.review != true {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {

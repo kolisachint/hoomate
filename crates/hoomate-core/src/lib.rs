@@ -6,11 +6,13 @@
 //! - [`tree`]: the sidebar as rows (workstation > group > channel > task), with folding, the
 //!   "needs you" filter and the counts a folded branch shows.
 //! - [`nav`]: the keyboard moves over those rows.
+//! - [`palette`]: the command palette's rows for what you type.
 //! - [`time`]: short relative times ("now", "5m", "2h", "3d").
 //!
 //! Nothing here touches a window, a socket, a disk or a clock: times are passed in.
 
 pub mod nav;
+pub mod palette;
 pub mod time;
 pub mod tree;
 mod workspace;

@@ -6,15 +6,16 @@ import SwiftUI
 struct TreeScreen: View {
     @Environment(Store.self) private var store
     @Binding var path: [Route]
-    @State private var needsYouOnly = false
 
     var body: some View {
+        @Bindable var store = store
+        let needsYouOnly = store.needsYouOnly
         // The channels are folded here: their tasks are one tap away, on the channel screen.
         let folded = ["home"] + store.channels.map { "channel:\($0.id)" }
         let rows = store.tree(needsYou: needsYouOnly, folded: needsYouOnly ? [] : folded)
         List {
             Section {
-                Picker("Show", selection: $needsYouOnly) {
+                Picker("Show", selection: $store.needsYouOnly) {
                     Text("All").tag(false)
                     Text(store.needsYou > 0 ? "Needs you (\(store.needsYou))" : "Needs you").tag(true)
                 }
@@ -35,6 +36,7 @@ struct TreeScreen: View {
         .navigationTitle(store.hostName.isEmpty ? "hoomate" : store.hostName)
         .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { SearchButton() }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("Pair with another laptop", role: .destructive) { store.unpair() }

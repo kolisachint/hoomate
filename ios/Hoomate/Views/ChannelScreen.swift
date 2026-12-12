@@ -21,6 +21,7 @@ struct ChannelScreen: View {
             .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { TreeButton(path: $path) }
+                ToolbarItem(placement: .topBarTrailing) { SearchButton() }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showTasks = true } label: {
                         Image(systemName: "sidebar.trailing")

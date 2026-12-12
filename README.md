@@ -88,6 +88,7 @@ to `config.json` and subscribe to the topic in the ntfy app.
 | Up / Down, j / k, Home / End | move in the tree |
 | Left / Right, h / l, Space | fold and unfold |
 | Enter | open the channel or task |
+| Cmd K | search: find a channel or task, or `>` for commands |
 | Cmd J | All / Needs you |
 | Cmd \\ | hide the sidebar |
 | Cmd ] | hide the channel, so the task takes the width |
