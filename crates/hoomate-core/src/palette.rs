@@ -76,12 +76,12 @@ pub fn items(ws: &Workspace, query: &str, commands: &[Command]) -> Vec<Item> {
         // when typed for.
         let mut tasks: Vec<_> = ws.tasks().iter().collect();
         tasks.sort_by_key(|t| match t.state {
+            _ if t.closed => 2,
             TaskState::NeedsYou => 0,
-            TaskState::Working | TaskState::Stopped => 1,
-            TaskState::Done => 2,
+            TaskState::Working | TaskState::Stopped | TaskState::Done => 1,
         });
         for t in tasks {
-            if text.is_empty() && t.state == TaskState::Done {
+            if text.is_empty() && t.closed {
                 continue;
             }
             let channel = ws

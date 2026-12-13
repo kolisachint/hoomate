@@ -171,7 +171,7 @@ fn push_tasks(
         if needs_only && t.state != TaskState::NeedsYou {
             continue;
         }
-        if t.state == TaskState::Done {
+        if t.closed {
             done += 1;
             if !shown {
                 continue;

@@ -148,11 +148,17 @@ impl Workspace {
         self.messages.get(place).map(Vec::as_slice).unwrap_or(&[])
     }
 
-    /// How many tasks wait on the person in a channel.
+    /// How many things wait on the person in a channel: its tasks' asks and the channel
+    /// agent's own question.
     pub fn needs_you_in_channel(&self, channel_id: &str) -> usize {
-        self.tasks_in(channel_id)
-            .filter(|t| t.state == TaskState::NeedsYou)
-            .count()
+        let agent = self
+            .channel(channel_id)
+            .is_some_and(|c| c.ask.is_some()) as usize;
+        agent
+            + self
+                .tasks_in(channel_id)
+                .filter(|t| t.state == TaskState::NeedsYou)
+                .count()
     }
 
     /// How many tasks wait on the person in a group's channels.
@@ -162,12 +168,14 @@ impl Workspace {
             .sum()
     }
 
-    /// How many tasks wait on the person anywhere.
+    /// How many things wait on the person anywhere.
     pub fn needs_you(&self) -> usize {
-        self.tasks
-            .iter()
-            .filter(|t| t.state == TaskState::NeedsYou)
-            .count()
+        self.channels.iter().filter(|c| c.ask.is_some()).count()
+            + self
+                .tasks
+                .iter()
+                .filter(|t| t.state == TaskState::NeedsYou)
+                .count()
     }
 }
 
@@ -202,6 +210,10 @@ pub(crate) mod tests {
             session: None,
             created_at: at,
             updated_at: at,
+            // The samples' Done tasks are closed ones.
+            closed: state == TaskState::Done,
+            queued: false,
+            failure: None,
         }
     }
 
@@ -214,6 +226,7 @@ pub(crate) mod tests {
             folder: format!("/w/{id}"),
             home,
             session: None,
+            ask: None,
         };
         Workspace::from_snapshot(
             0,
@@ -302,6 +315,7 @@ pub(crate) mod tests {
             text: text.into(),
             at: 1,
             task_id: None,
+            item: None,
         };
         ws.apply_unchecked(Change::Message {
             place: place.clone(),
