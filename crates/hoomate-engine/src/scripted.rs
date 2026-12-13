@@ -7,9 +7,10 @@ use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Duration;
 
-use hoomate_protocol::{Ask, AskKind, AskOption, OptionStyle, SessionRef};
+use hoomate_protocol::{Ask, AskKind, AskOption, Document, OptionStyle, SessionRef};
 use serde_json::json;
 
+use crate::{ANSWER_ONLY, ASK_FIRST};
 use crate::{
     APPROVE, APPROVE_TASK, DECLINE, Engine, EngineError, EngineEvent, Role, TaskBrief,
     approval_options, tools,
@@ -228,12 +229,6 @@ impl ScriptedEngine {
     }
 }
 
-/// What the host's context says when the person chose "Just answer". The scripted agent looks
-/// for these words; the real one reads them.
-pub const ANSWER_ONLY: &str = "Answer this yourself: do not start a task.";
-/// What the host's context says when tasks may not start without asking.
-pub const ASK_FIRST: &str = "Before you start a task, ask the person";
-
 impl Engine for ScriptedEngine {
     fn send(&mut self, brief: TaskBrief) -> Result<(), EngineError> {
         match brief.role {
@@ -308,7 +303,12 @@ impl Engine for ScriptedEngine {
                 },
                 EngineEvent::Wrote {
                     task_id: t.clone(),
-                    paths: vec![format!("{folder}/notes.md"), format!("{folder}/plan.md")],
+                    files: vec![Document {
+                        path: format!("{folder}/plan.md"),
+                        kind: "markdown".into(),
+                        title: "Plan".into(),
+                    }],
+                    chosen: true,
                 },
                 EngineEvent::Said {
                     task_id: t.clone(),

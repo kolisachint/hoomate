@@ -25,7 +25,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use hoomate_protocol::{Ask, AskKind, AskOption, OptionStyle, SessionRef};
+use hoomate_protocol::{Ask, AskKind, AskOption, Document, OptionStyle, SessionRef};
 use serde_json::{Value, json};
 
 use crate::appserver::{Connection, Incoming};
@@ -649,9 +649,12 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                     if let Some(e) = describe_item(&task_id, item) {
                         send(e);
                     }
-                    let paths = written(item);
-                    if !paths.is_empty() {
-                        send(EngineEvent::Wrote { task_id, paths });
+                    if let Some((files, chosen)) = written(item) {
+                        send(EngineEvent::Wrote {
+                            task_id,
+                            files,
+                            chosen,
+                        });
                     }
                 }
                 "turn/completed" => {
@@ -864,27 +867,46 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
     }
 }
 
-/// The files a finished item wrote or changed.
-fn written(item: &Value) -> Vec<String> {
-    if item.get("type").and_then(Value::as_str) != Some("fileChange")
-        || item.get("status").and_then(Value::as_str) != Some("completed")
-    {
-        return Vec::new();
-    }
-    item.get("changes")
-        .and_then(Value::as_array)
-        .map(|c| {
-            c.iter()
+/// The files a finished item made: a `resultFile` item (hoocode names it as a result), or the
+/// files a completed `fileChange` wrote (deleted ones left out). `None` for any other item.
+fn written(item: &Value) -> Option<(Vec<Document>, bool)> {
+    let str_of = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let doc = |path: String, kind: String, title: String| {
+        let title = if title.is_empty() {
+            path.rsplit('/').next().unwrap_or(&path).to_string()
+        } else {
+            title
+        };
+        let kind = if kind.is_empty() { "file".into() } else { kind };
+        Document { path, kind, title }
+    };
+    match item.get("type").and_then(Value::as_str)? {
+        "resultFile" => {
+            let path = str_of(item, "path");
+            (!path.is_empty()).then(|| {
+                (
+                    vec![doc(path, str_of(item, "kind"), str_of(item, "title"))],
+                    true,
+                )
+            })
+        }
+        "fileChange" if item.get("status").and_then(Value::as_str) == Some("completed") => {
+            let files: Vec<Document> = item
+                .get("changes")
+                .and_then(Value::as_array)?
+                .iter()
                 .filter(|c| c.pointer("/kind/type").and_then(Value::as_str) != Some("delete"))
                 .filter_map(|c| {
                     c.pointer("/kind/movePath")
                         .and_then(Value::as_str)
                         .or_else(|| c.get("path").and_then(Value::as_str))
                 })
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+                .map(|p| doc(p.to_string(), String::new(), String::new()))
+                .collect();
+            (!files.is_empty()).then_some((files, false))
+        }
+        _ => None,
+    }
 }
 
 /// A finished item as one line for the task's thread.
@@ -1384,18 +1406,38 @@ mod tests {
             })
         );
         assert_eq!(d(json!({"type":"reasoning"})), None);
+        let paths = |v: Value| {
+            written(&v)
+                .map(|(f, chosen)| (f.into_iter().map(|d| d.path).collect::<Vec<_>>(), chosen))
+        };
         assert_eq!(
-            written(&json!({"type":"fileChange","status":"completed","changes":[
+            paths(json!({"type":"fileChange","status":"completed","changes":[
                 {"path":"/w/a.md","kind":{"type":"add"}},
                 {"path":"/w/b.md","kind":{"type":"delete"}},
                 {"path":"/w/c.md","kind":{"type":"update","movePath":"/w/d.md"}}]})),
-            vec!["/w/a.md".to_string(), "/w/d.md".to_string()]
+            Some((vec!["/w/a.md".to_string(), "/w/d.md".to_string()], false))
         );
-        assert!(
-            written(
-                &json!({"type":"fileChange","status":"declined","changes":[{"path":"/w/a.md"}]})
-            )
-            .is_empty()
+        assert_eq!(
+            paths(json!({"type":"fileChange","status":"declined","changes":[{"path":"/w/a.md"}]})),
+            None
+        );
+        let (files, chosen) = written(
+            &json!({"type":"resultFile","path":"/w/plan.md","kind":"markdown","title":"Trip plan"}),
+        )
+        .unwrap();
+        assert!(chosen);
+        assert_eq!(
+            files[0],
+            Document {
+                path: "/w/plan.md".into(),
+                kind: "markdown".into(),
+                title: "Trip plan".into()
+            }
+        );
+        let (files, _) = written(&json!({"type":"resultFile","path":"/w/notes.txt"})).unwrap();
+        assert_eq!(
+            (files[0].kind.as_str(), files[0].title.as_str()),
+            ("file", "notes.txt")
         );
         assert_eq!(d(json!({"type":"agentMessage","text":"  "})), None);
     }

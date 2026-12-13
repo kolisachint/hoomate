@@ -34,8 +34,15 @@ pub enum EngineEvent {
     Said { task_id: String, text: String },
     /// A step the worker took: a command run, files changed.
     Did { task_id: String, text: String },
-    /// Files the worker wrote or changed (absolute paths), for the task's result.
-    Wrote { task_id: String, paths: Vec<String> },
+    /// Files the worker made for the person, for the task's result: hoocode's `resultFile` items,
+    /// or the files it wrote. Paths are absolute; the host makes them relative to the channel.
+    Wrote {
+        task_id: String,
+        files: Vec<hoomate_protocol::Document>,
+        /// hoocode named these as the turn's results (`resultFile`); when a task has any, its
+        /// result shows only those.
+        chosen: bool,
+    },
     /// The worker waits on the person.
     Asks { task_id: String, ask: Ask },
     /// A channel agent called one of hoomate's own tools ([`channel_tools`]). The turn waits until
@@ -105,6 +112,12 @@ pub fn channel_of(key: &str) -> Option<&str> {
 }
 
 const CHANNEL_PREFIX: &str = "channel:";
+
+/// The line of a channel agent's context when the person chose "Just answer".
+pub const ANSWER_ONLY: &str = "Answer this yourself: do not start a task.";
+/// The line of a channel agent's context when tasks may not start without asking.
+pub const ASK_FIRST: &str = "Before you start a task, ask the person with your question tool \
+whether to start one: offer \"Start a task\" and \"Just answer\".";
 
 /// What the engine says when the session it was asked to reopen is gone and it started a new one.
 pub const REOPEN_FAILED: &str = "Could not reopen the earlier session, so this is a new one.";

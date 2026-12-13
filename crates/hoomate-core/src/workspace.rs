@@ -151,9 +151,7 @@ impl Workspace {
     /// How many things wait on the person in a channel: its tasks' asks and the channel
     /// agent's own question.
     pub fn needs_you_in_channel(&self, channel_id: &str) -> usize {
-        let agent = self
-            .channel(channel_id)
-            .is_some_and(|c| c.ask.is_some()) as usize;
+        let agent = self.channel(channel_id).is_some_and(|c| c.ask.is_some()) as usize;
         agent
             + self
                 .tasks_in(channel_id)
