@@ -59,7 +59,7 @@ fontconfig and xkbcommon headers, see `LINUX_DEPS` in `.github/workflows/ci.yml`
 cargo build --release --bin hoomate --bin hoomate-desktop
 ```
 
-On the laptop that stays on, with [hoocode](https://github.com/kolisachint/hoocode) installed:
+On the laptop that stays on, with [hoocode](https://github.com/kolisachint/hoocode) 1.0.12 or newer installed:
 
 ```bash
 hoomate host                                  # keep it running; `hoomate service` prints a launchd or systemd unit

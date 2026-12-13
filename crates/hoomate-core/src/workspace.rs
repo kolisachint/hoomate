@@ -148,6 +148,29 @@ impl Workspace {
         self.messages.get(place).map(Vec::as_slice).unwrap_or(&[])
     }
 
+    /// The Home feed: Home's own messages, with every other channel's task items (asks,
+    /// results, stops) mixed in by time. The copies are the channel's own messages, so an item
+    /// settled in its channel reads settled here too, and an answer from here reaches the task.
+    pub fn home_feed(&self) -> Vec<&Message> {
+        let Some(home) = self.home() else {
+            return Vec::new();
+        };
+        let mut feed: Vec<&Message> = self
+            .messages(&Place::Channel(home.id.clone()))
+            .iter()
+            .collect();
+        for c in self.channels.iter().filter(|c| !c.home) {
+            feed.extend(
+                self.messages(&Place::Channel(c.id.clone()))
+                    .iter()
+                    .filter(|m| m.item.is_some()),
+            );
+        }
+        // A stable sort keeps each feed's own order for messages with the same time.
+        feed.sort_by_key(|m| m.at);
+        feed
+    }
+
     /// How many things wait on the person in a channel: its tasks' asks and the channel
     /// agent's own question.
     pub fn needs_you_in_channel(&self, channel_id: &str) -> usize {
@@ -346,5 +369,34 @@ pub(crate) mod tests {
         ws.apply_unchecked(Change::Channel { channel: c });
         assert_eq!(ws.home().unwrap().id, "paperwork");
         assert_eq!(ws.channels.iter().filter(|c| c.home).count(), 1);
+    }
+
+    #[test]
+    fn home_repeats_every_channels_items() {
+        use hoomate_protocol::{FeedItem, ItemKind};
+        let msg = |id: &str, at: i64, item: Option<ItemKind>| Message {
+            id: id.into(),
+            author: Author::Coordinator,
+            text: id.into(),
+            at,
+            task_id: item.map(|_| "t2".into()),
+            item: item.map(|kind| FeedItem {
+                kind,
+                ask_id: None,
+                documents: vec![],
+                settled: None,
+            }),
+        };
+        let mut ws = sample();
+        ws.messages.insert(
+            Place::Channel("home".into()),
+            vec![msg("hello", 1, None), msg("later", 9, None)],
+        );
+        ws.messages.insert(
+            Place::Channel("garden".into()),
+            vec![msg("chat", 2, None), msg("ask", 5, Some(ItemKind::Ask))],
+        );
+        let ids: Vec<&str> = ws.home_feed().iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["hello", "ask", "later"]);
     }
 }

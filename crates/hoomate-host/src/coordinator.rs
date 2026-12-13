@@ -19,7 +19,7 @@
 //! channel's ask, shown the same way.
 //!
 //! At most [`Settings::max_running`] tasks run at once on this machine; the rest wait in line,
-//! shown as Working with "Waiting in line". A task that waits on the person, has stopped or is
+//! shown as Working with "Queued". A task that waits on the person, has stopped or is
 //! done frees its place. Channel agents don't count.
 
 use std::collections::{HashMap, VecDeque};
@@ -96,8 +96,8 @@ struct Made {
 }
 
 /// A task's summary while it waits in line.
-pub const WAITING_IN_LINE: &str = "Waiting in line.";
-const STARTING: &str = "Starting a worker.";
+pub const WAITING_IN_LINE: &str = "Queued.";
+const STARTING: &str = "Starting.";
 
 pub struct Host {
     pub store: Store,
@@ -549,7 +549,7 @@ impl Host {
                 self.say(
                     Place::Channel(channel.id.clone()),
                     Author::Coordinator,
-                    &format!("I started a task for this: {}.", title_of(rest)),
+                    "On it. Running this as a task.",
                     Some(&id),
                 );
             }
@@ -602,11 +602,7 @@ impl Host {
         } else {
             out.push_str("Open tasks in this channel, newest first:\n");
             for t in tasks.iter().take(15) {
-                let state = if t.queued {
-                    "Waiting in line"
-                } else {
-                    t.state.label()
-                };
+                let state = if t.queued { "Queued" } else { t.state.label() };
                 out.push_str(&format!("- [{}] {} ({state})", t.id, t.title));
                 if let Some(f) = &t.failure {
                     out.push_str(&format!(": Failed: {f}"));
@@ -748,7 +744,7 @@ impl Host {
         let Some(option) = ask.options.iter().find(|o| o.id == option_id) else {
             return;
         };
-        let chose = format!("You chose {}.", option.label);
+        let chose = chose(&ask, option);
         self.activity(task_id, &chose);
         self.settle_task_item(&t, &chose);
         t.ask = None;
@@ -771,7 +767,7 @@ impl Host {
         let Some(option) = ask.options.iter().find(|o| o.id == option_id) else {
             return;
         };
-        let chose = format!("You chose {}.", option.label);
+        let chose = chose(&ask, option);
         let id = channel.id.clone();
         self.store.commit(Change::Channel {
             channel: Channel {
@@ -1229,7 +1225,7 @@ impl Host {
                     t => cut(&t, 60),
                 };
                 let id = self.start_task(channel, &title, &brief, Author::Coordinator);
-                let line = format!("I started a task for this: {title}.");
+                let line = "On it. Running this as a task.".to_string();
                 self.cards
                     .entry(channel.id.clone())
                     .or_default()
@@ -1358,6 +1354,20 @@ pub fn title_of(text: &str) -> String {
 }
 
 /// `path` relative to `folder` when it is inside it.
+/// The line an answered ask settles to: "You approved for this task." for an approval,
+/// "You chose Start a task." for a question.
+fn chose(ask: &hoomate_protocol::Ask, option: &hoomate_protocol::AskOption) -> String {
+    if ask.kind == AskKind::Approval {
+        match option.id.as_str() {
+            hoomate_engine::APPROVE => return "You approved.".into(),
+            hoomate_engine::APPROVE_TASK => return "You approved for this task.".into(),
+            hoomate_engine::DECLINE => return "You declined.".into(),
+            _ => {}
+        }
+    }
+    format!("You chose {}.", option.label)
+}
+
 fn relative(path: &str, folder: &str) -> String {
     let folder = folder.trim_end_matches('/');
     match path.strip_prefix(folder).and_then(|r| r.strip_prefix('/')) {

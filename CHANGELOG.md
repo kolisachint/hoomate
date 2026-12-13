@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Close** replaces the look-over ask and Mark done. A closed task folds away; Reopen brings
   it back, and a reply sends a Done task back to work.
 - There is no limit per channel. At most 4 tasks run at once on the machine; the rest show
-  "Waiting in line" and start in order.
+  "Queued" and start in order.
 - An ask carries a mode: Auto (the agent decides), Answer (it answers without starting a task)
   and Task (start a task at once). The apps send Auto until their new composer lands.
 - Protocol version 2; state files from version 1 still load.

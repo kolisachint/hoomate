@@ -58,7 +58,7 @@ Reopen brings it back, and a reply sends it back to work.
 ## The queue
 
 There is no limit per channel. At most 4 tasks run at once on the machine; the rest show as
-Working with "Waiting in line" and start in order as slots free. Only running tasks take a slot:
+Working with "Queued" and start in order as slots free ("Starting" once their turn begins). Only running tasks take a slot:
 a task that needs you, a stopped task and the channel agents do not.
 
 ## What we took from hoobot, and what we did not

@@ -190,7 +190,7 @@ impl ScriptedEngine {
             key,
             tools::TASK_START,
             json!({"title": title, "brief": asked}),
-            "I've started a task for this.",
+            "On it. Running this as a task.",
         )
     }
 

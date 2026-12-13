@@ -211,7 +211,7 @@ fn the_agent_starts_tasks_with_its_tool() {
     // The next turn tells the agent where its tasks stand.
     ask(&mut h, &c, "How is it going?");
     assert!(turn(&eng).prompt.contains(&format!(
-        "- [{}] Pick seed kits for spring (Working): Starting a worker.",
+        "- [{}] Pick seed kits for spring (Working): Starting.",
         t.id
     )));
 }
@@ -234,7 +234,7 @@ fn a_task_the_agent_says_nothing_about_still_gets_its_card() {
         result: Ok(()),
     });
     let f = feed(&h, &c);
-    assert_eq!(f.last().unwrap().text, "I started a task for this: A.");
+    assert_eq!(f.last().unwrap().text, "On it. Running this as a task.");
     assert!(f.last().unwrap().task_id.is_some());
 }
 
@@ -505,7 +505,7 @@ fn a_task_waits_is_answered_and_finishes_with_a_result() {
         .unwrap();
     assert_eq!(
         settled.item.unwrap().settled.as_deref(),
-        Some("You chose Approve.")
+        Some("You approved.")
     );
 
     let folder = h.store.ws.channel(&c).unwrap().folder.clone();

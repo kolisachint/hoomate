@@ -116,7 +116,7 @@ fn ask_answer_done_close() {
         .collect();
     assert_eq!(items.len(), 2, "{feed:?}");
     assert_eq!(items[0].kind, ItemKind::Ask);
-    assert_eq!(items[0].settled.as_deref(), Some("You chose Approve."));
+    assert_eq!(items[0].settled.as_deref(), Some("You approved."));
     assert_eq!(items[1].kind, ItemKind::Result);
     assert_eq!(items[1].documents[0].path, "plan.md");
 

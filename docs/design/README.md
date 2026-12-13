@@ -139,7 +139,7 @@ setup.
 | 2026-12-12 | macOS and iPhone CI run with the `ci:macos` label, as in hoocode | The repo is private and macOS minutes cost ten times as much |
 | 2026-12-13 | The channel agent acts through hoocode client tools, not `<task>`/`<reply>` text | Structured calls are checked and answered; the agent's questions come as asks with buttons |
 | 2026-12-13 | Four task states; a failure shows as Stopped with "Failed: reason"; Done has Close (a flag), replacing the look-over ask and Mark done | Owner picked these; one item per task event in the feed, settled in place |
-| 2026-12-13 | No limit per channel; 4 running tasks per machine, the rest wait in line; only running tasks take a slot | Owner: "I would not limit it for just three"; a waiting or stopped task holds nothing |
+| 2026-12-13 | No limit per channel; 4 running tasks per machine, the rest wait in line as Working with "Queued"; only running tasks take a slot; needs hoocode 1.0.12 or newer | Owner: "I would not limit it for just three"; a waiting or stopped task holds nothing |
 | 2026-12-13 | The channel agent starts tasks without asking by default; when off, it offers "Start a task" or "Just answer" | Owner picked it; asking only when there are options |
 | 2026-12-13 | Move from `gpui-pre` 0.3.14 to Zed's official `gpui` 0.3.0 (Rust 1.100), in step with Inkuno | Owner: v2 shares Inkuno's Markdown viewer, which needs the very same gpui; the official crate replaces a weekly community snapshot |
 

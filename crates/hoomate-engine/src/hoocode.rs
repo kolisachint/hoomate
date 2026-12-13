@@ -187,6 +187,35 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// The oldest hoocode with everything hoomate uses: client tools, questions, thread run
+/// states and per-thread sandbox and approval settings.
+pub const HOOCODE_MIN: (u32, u32, u32) = (1, 0, 12);
+
+/// Refuses a hoocode older than [`HOOCODE_MIN`], read from its `userAgent`
+/// ("hoocode/1.0.12 …"). A user agent without a version is let through.
+fn check_version(agent: &str) -> Result<(), EngineError> {
+    let Some(version) = agent
+        .strip_prefix("hoocode/")
+        .and_then(|v| v.split_whitespace().next())
+    else {
+        return Ok(());
+    };
+    let mut parts = version
+        .split(['.', '-', '+'])
+        .map(|p| p.parse::<u32>().ok());
+    let (Some(Some(a)), Some(Some(b)), Some(Some(c))) = (parts.next(), parts.next(), parts.next())
+    else {
+        return Ok(());
+    };
+    if (a, b, c) < HOOCODE_MIN {
+        let (x, y, z) = HOOCODE_MIN;
+        return Err(EngineError(format!(
+            "hoomate needs hoocode {x}.{y}.{z} or newer, and this laptop has {version}. Update hoocode and try again."
+        )));
+    }
+    Ok(())
+}
+
 struct Server {
     conn: Arc<Connection>,
     child: Option<Child>,
@@ -271,23 +300,24 @@ impl HoocodeEngine {
         });
         let (conn, child) =
             (self.spawner)(folder, handler).map_err(|e| EngineError(e.to_string()))?;
-        conn.request(
-            "initialize",
-            json!({
-                "clientInfo": {"name": "hoomate", "title": "hoomate", "version": env!("CARGO_PKG_VERSION")},
-                "capabilities": {"requestUserInput": true},
-            }),
-        )
-        .map_err(|e| EngineError(format!("hoocode would not start: {e}")))?;
+        // Owned from here, so an early return stops the process.
+        let server = Server {
+            conn: conn.clone(),
+            child,
+        };
+        let hello = conn
+            .request(
+                "initialize",
+                json!({
+                    "clientInfo": {"name": "hoomate", "title": "hoomate", "version": env!("CARGO_PKG_VERSION")},
+                    "capabilities": {"requestUserInput": true},
+                }),
+            )
+            .map_err(|e| EngineError(format!("hoocode would not start: {e}")))?;
+        check_version(hello["userAgent"].as_str().unwrap_or(""))?;
         conn.notify("initialized", json!({}))
             .map_err(|e| EngineError(e.to_string()))?;
-        self.servers.insert(
-            folder.to_string(),
-            Server {
-                conn: conn.clone(),
-                child,
-            },
-        );
+        self.servers.insert(folder.to_string(), server);
         Ok(conn)
     }
 
@@ -961,6 +991,15 @@ fn describe_item(task_id: &str, item: &Value) -> Option<EngineEvent> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn an_old_hoocode_is_refused() {
+        assert!(super::check_version("hoocode/1.0.11").is_err());
+        assert!(super::check_version("hoocode/1.0.12").is_ok());
+        assert!(super::check_version("hoocode/1.1.0-dev (macos)").is_ok());
+        assert!(super::check_version("hoocode").is_ok());
+    }
+
     use super::*;
     use crate::appserver::tests::{Fake, fake};
     use std::sync::mpsc;
