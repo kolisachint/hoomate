@@ -158,6 +158,12 @@ mod tests {
         let m: ClientMessage =
             serde_json::from_str(r#"{"type":"ask","channel_id":"c","text":"hi","mode":"task"}"#)
                 .unwrap();
-        assert!(matches!(m, ClientMessage::Ask { mode: AskMode::Task, .. }));
+        assert!(matches!(
+            m,
+            ClientMessage::Ask {
+                mode: AskMode::Task,
+                ..
+            }
+        ));
     }
 }

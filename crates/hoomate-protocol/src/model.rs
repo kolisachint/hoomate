@@ -240,12 +240,25 @@ pub struct FeedItem {
     /// For [`ItemKind::Ask`]: the ask it shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_id: Option<String>,
-    /// For [`ItemKind::Result`]: files the task changed, relative to the channel folder.
+    /// For [`ItemKind::Result`]: the files the task made for the person.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub documents: Vec<String>,
+    pub documents: Vec<Document>,
     /// Set once acted on, such as "✓ You approved for this task".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled: Option<String>,
+}
+
+/// A file a task made, shown on its result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Document {
+    /// Relative to the channel folder (absolute when the file is outside it).
+    pub path: String,
+    /// hoocode's kind for the file, as sent (such as `markdown`); `file` when hoocode gave none.
+    #[serde(default)]
+    pub kind: String,
+    /// hoocode's title; the file name when it gave none.
+    #[serde(default)]
+    pub title: String,
 }
 
 /// Where a message lives.

@@ -166,8 +166,13 @@ final class Store {
     }
 
     @discardableResult
-    func markDone(_ task: String) -> Bool {
-        run { try $0.markDone(taskId: task) }
+    func close(_ task: String) -> Bool {
+        run { try $0.closeTask(taskId: task) }
+    }
+
+    @discardableResult
+    func reopen(_ task: String) -> Bool {
+        run { try $0.reopenTask(taskId: task) }
     }
 
     @discardableResult

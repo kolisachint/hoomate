@@ -28,18 +28,38 @@ hoomate talks to hoocode through `hoocode app-server`. This page says which hooc
 - It gets a short `<context>` block before each ask: the channel's open tasks (up to 15, newest
   first), with id, state and summary. So it knows what is already running, without a copy of the
   chat.
-- It may read files in the channel's folder, but never change them. Its approval requests are
-  declined. Work that changes files goes to a task.
-- To hand work over it writes `<task title="…">brief</task>`. The host turns each block into a
-  task and shows the coordinator's other words in the channel.
-- When you add to work that is already open ("also check parking"), it writes
-  `<reply task="ID">words</reply>`. The host sends the words into that task's own session, as a
-  reply would, and shows a line with the task's card in the channel. An id it cannot name in
-  this channel starts a new task with the words, so nothing is dropped.
+- It runs in a read-only sandbox with approvals on request, and the host declines every
+  approval it asks for, so it can read the channel's folder but never change it. Work that
+  changes files goes to a task.
+- It acts through five client tools that hoomate declares on `thread/start` and `thread/resume`
+  (hoocode keeps them in memory only, so a resume passes them again):
+  - `task_start {title, brief}` starts a task. With "Start tasks without asking" off, it first
+    asks you with its question tool: "Start a task" or "Just answer".
+  - `task_message {task_id, text}` adds your words to open work ("also check parking"): they go
+    into that task's own session, or into its brief while it waits in line.
+  - `task_stop {task_id}` and `task_rename {task_id, title}`.
+  - `channel_post {text}` posts a line in the channel.
+  A tool call that names a task outside this channel fails and the agent is told why.
+- Its questions (`item/tool/requestUserInput`, which hoomate declares at `initialize`) show in
+  the channel as one ask item at a time, with a button per option and the recommended one first.
 - `/task <what>` skips the coordinator and starts a task at once.
 - `/new` forgets the channel's session; the next ask starts a fresh one.
 - The apps show the line that opens the channel's session in the hoocode TUI, with a Copy
   button: on desktop under the ask box, on iPhone under the tasks in the tasks panel.
+
+## The channel feed
+
+Every task event becomes one item in the channel: **Needs you** with its buttons, **Done** with
+its result and the files it made or chose, **Stopped** with the reason (a failure reads
+"Failed: reason"). When the event is over the item settles in place ("You chose Approve.");
+nothing else about a task's progress is posted. A Done task has Close, which folds it away;
+Reopen brings it back, and a reply sends it back to work.
+
+## The queue
+
+There is no limit per channel. At most 4 tasks run at once on the machine; the rest show as
+Working with "Waiting in line" and start in order as slots free. Only running tasks take a slot:
+a task that needs you, a stopped task and the channel agents do not.
 
 ## What we took from hoobot, and what we did not
 
@@ -65,6 +85,5 @@ Not a fit for hoomate, and changed:
 
 ## Not yet
 
-- Unloading idle sessions (hoobot unloads after 30 minutes). hoocode keeps them cheap enough for
-  now.
-- Sending a follow-up in the channel into an existing task. For now, reply in the task.
+- Settings for the run limit and "Start tasks without asking" in the apps (the host has both,
+  with 4 and on as defaults).

@@ -74,7 +74,7 @@ struct TaskScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if task.state != .done {
+            if !task.closed {
                 Composer(placeholder: "Reply to this task") {
                     store.reply(task: task.id, text: $0)
                 }
@@ -83,18 +83,20 @@ struct TaskScreen: View {
         .toolbar {
             ToolbarItem(placement: .topBarLeading) { TreeButton(path: $path) }
             ToolbarItem(placement: .topBarTrailing) { SearchButton() }
-            if task.state != .done && task.ask?.review != true {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button("Mark done") { store.markDone(task.id) }
-                        if task.state == .working {
-                            Button("Stop", role: .destructive) { store.stop(task.id) }
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    if task.closed {
+                        Button("Reopen") { store.reopen(task.id) }
+                    } else {
+                        Button("Close") { store.close(task.id) }
                     }
-                    .accessibilityLabel("Task actions")
+                    if task.state == .working {
+                        Button("Stop", role: .destructive) { store.stop(task.id) }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
                 }
+                .accessibilityLabel("Task actions")
             }
         }
     }

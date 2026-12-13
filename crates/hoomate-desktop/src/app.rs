@@ -343,6 +343,7 @@ impl Hoomate {
             channel_id: channel,
             text,
             task_id: None,
+            mode: hoomate_protocol::AskMode::Auto,
         });
         self.feed_scroll.scroll_to_bottom();
     }
@@ -1217,9 +1218,8 @@ impl Hoomate {
         let session = task.session.as_ref().map(|s| s.open_command());
         let copied = self.copied;
         let (stop_id, done_id) = (task.id.clone(), task.id.clone());
-        // The review ask has its own Mark done; a task waiting for review has no worker to stop.
-        let reviewing = matches!(&task.ask, Some(a) if a.kind == hoomate_protocol::AskKind::Review);
-        let live = task.state != TaskState::Done && !reviewing;
+        // Close folds a task away (stopping it first if it still runs); Reopen brings it back.
+        let closed = task.closed;
         let wide = !self.show_channel;
         div()
             .when(wide, |d| d.flex_1())
@@ -1350,15 +1350,18 @@ impl Hoomate {
                                 |this, _, cx| this.send_reply(cx),
                             )),
                     )
-                    .child(div().flex().gap(px(8.)).when(live, |d| {
+                    .child(div().flex().gap(px(8.)).map(|d| {
                         d.child(self.button(
-                            "mark-done",
-                            "Mark done",
+                            "close",
+                            if closed { "Reopen" } else { "Close" },
                             OptionStyle::Default,
                             cx,
                             move |this, _, _| {
-                                this.send(ClientMessage::MarkDone {
-                                    task_id: done_id.clone(),
+                                let task_id = done_id.clone();
+                                this.send(if closed {
+                                    ClientMessage::Reopen { task_id }
+                                } else {
+                                    ClientMessage::Close { task_id }
                                 })
                             },
                         ))
