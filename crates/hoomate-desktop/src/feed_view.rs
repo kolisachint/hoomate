@@ -1,0 +1,1076 @@
+//! The middle pane: a channel, 🏠 Home or 🙋 Needs you. A header with the emoji, the name and the
+//! description; the feed with the agent's lines, your messages, task rows and task items (🙋 an
+//! ask with its buttons, ✅ a result with its documents and Close, ⏸️ a stop with Resume and
+//! Restart), which settle in place to one line once acted on; then the Active tray and the
+//! composer with its override menu (Let the agent decide, Just answer, Start a task).
+//!
+//! Home and Needs you show the very same item messages as their channels (`hoomate_core::feed`),
+//! so an item settles everywhere at once.
+
+use gpui::{
+    AnyElement, ClickEvent, ClipboardItem, Context, Focusable, FontWeight, IntoElement,
+    SharedString, div, prelude::*, px,
+};
+use hoomate_core::Workspace;
+use hoomate_core::feed::{self, AskOwner, Entry};
+use hoomate_core::sidebar::{state_emoji, state_label};
+use hoomate_protocol::{
+    Ask, AskKind, AskMode, Author, ClientMessage, ItemKind, OptionStyle, Task, TaskState,
+};
+
+use super::{Hoomate, Pane, View, mono, now_ms, tilde};
+use crate::chrome::{self, BAND, Tip};
+
+/// The composer's three overrides, in the menu's order.
+const MODES: [(AskMode, &str); 3] = [
+    (AskMode::Auto, "Let the agent decide"),
+    (AskMode::Answer, "Just answer"),
+    (AskMode::Task, "Start a task"),
+];
+
+pub(super) fn mode_label(m: AskMode) -> &'static str {
+    MODES
+        .iter()
+        .find(|(x, _)| *x == m)
+        .map(|(_, l)| *l)
+        .unwrap_or("Let the agent decide")
+}
+
+/// The one line a task row shows after its title: what it is on now.
+fn current_line(ws: &Workspace, t: &Task) -> String {
+    if t.closed {
+        return "Closed".into();
+    }
+    match t.state {
+        TaskState::NeedsYou => t
+            .ask
+            .as_ref()
+            .map(|a| a.question.clone())
+            .unwrap_or_else(|| "Waiting for you".into()),
+        TaskState::Stopped => t
+            .failure
+            .as_ref()
+            .map(|f| format!("Failed: {f}"))
+            .unwrap_or_else(|| "Stopped".into()),
+        TaskState::Done => {
+            if t.summary.is_empty() {
+                "Done".into()
+            } else {
+                t.summary.clone()
+            }
+        }
+        TaskState::Working if t.queued => "Queued".into(),
+        TaskState::Working => feed::checklist(t)
+            .into_iter()
+            .find(|(m, _)| *m == feed::Mark::Doing)
+            .map(|(_, s)| format!("{s}…"))
+            .unwrap_or_else(|| {
+                let _ = ws;
+                "Starting…".into()
+            }),
+    }
+}
+
+impl Hoomate {
+    /// The name, emoji and one-line description of what the middle pane shows.
+    fn view_meta(&self) -> (String, String, String) {
+        match &self.view {
+            View::NeedsYou => (
+                "🙋".into(),
+                "Needs you".into(),
+                "Every open ask, from all channels".into(),
+            ),
+            View::Home => (
+                "🏠".into(),
+                "Home".into(),
+                self.ws
+                    .home()
+                    .map(|c| c.description.clone())
+                    .unwrap_or_default(),
+            ),
+            View::Channel(c) => self
+                .ws
+                .channel(c)
+                .map(|c| {
+                    (
+                        Workspace::channel_emoji(c).to_string(),
+                        c.name.clone(),
+                        c.description.clone(),
+                    )
+                })
+                .unwrap_or_default(),
+        }
+    }
+
+    /// "Message Garden plan…", or the reply hint when the next ask goes to a task.
+    pub(super) fn composer_hint(&self) -> String {
+        if self.reply_to.is_some() {
+            return "Reply to the task…".into();
+        }
+        let (_, name, _) = self.view_meta();
+        format!("Message {name}…")
+    }
+
+    pub(super) fn render_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let (emoji, name, desc) = self.view_meta();
+        let channel = match &self.view {
+            View::Channel(c) => self.ws.channel(c).cloned(),
+            _ => None,
+        };
+        let entries = self.entries();
+        let home = self.ws.home().map(|c| c.id.clone());
+        // Whose items carry their channel's name: all of them in Needs you, the others in Home.
+        let show_channel = |e: &Entry| match self.view {
+            View::NeedsYou => true,
+            View::Home => Some(e.channel) != home.as_deref(),
+            View::Channel(_) => false,
+        };
+        let open_ask =
+            feed::open_ask(&self.ws, self.task.as_deref(), &entries).map(|(_, a)| a.id.clone());
+        let mut list: Vec<AnyElement> = Vec::new();
+        for (i, e) in entries.iter().enumerate() {
+            let shown = show_channel(e);
+            if let Some(el) = self.render_entry(i, e, shown, open_ask.as_deref(), cx) {
+                list.push(el);
+            }
+        }
+        if list.is_empty() {
+            list.push(
+                div()
+                    .py(px(24.))
+                    .text_sm()
+                    .text_color(t.muted)
+                    .child(match self.view {
+                        View::NeedsYou => "🎉 Nothing needs you right now.",
+                        _ => "Nothing here yet. Ask something below. The agent answers, or starts a task.",
+                    })
+                    .into_any_element(),
+            );
+        }
+        let feed_box = div()
+            .id("feed")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.feed_scroll)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.))
+                    .px(px(24.))
+                    .py(px(16.))
+                    .children(list),
+            );
+        // With the sidebar hidden, the feed is where the keys go.
+        let feed_box = if self.show_sidebar {
+            feed_box
+        } else {
+            self.keyboard_home(feed_box, cx)
+        };
+        let folder = channel.as_ref().map(|c| tilde(&c.folder));
+        let session = match &self.view {
+            View::NeedsYou => None,
+            _ => self
+                .composer_channel()
+                .and_then(|c| self.ws.channel(&c).and_then(|c| c.session.clone()))
+                .map(|s| s.open_command()),
+        };
+        let copied = self.channel_copied;
+        let composing = self.view != View::NeedsYou;
+        div()
+            .flex_1()
+            .min_w(px(360.))
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(t.bg)
+            // The header: the window's handle, with the pane toggles at its ends.
+            .child(
+                div()
+                    .id("channel-band")
+                    .h(px(BAND + 8.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .pl(self.band_left(Pane::Channel, 16.))
+                    .pr(self.band_right(Pane::Channel, 12.))
+                    .border_b_1()
+                    .border_color(t.border)
+                    .map(chrome::drag_window)
+                    .when(!self.show_sidebar, |d| d.child(self.sidebar_toggle(cx)))
+                    .child(div().flex_none().text_lg().child(emoji))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(t.text)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .text_color(t.muted)
+                            .child(desc),
+                    )
+                    .when_some(folder, |d, folder| {
+                        d.child(
+                            div()
+                                .id("channel-info")
+                                .flex_none()
+                                .px(px(6.))
+                                .text_sm()
+                                .text_color(t.muted)
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(t.text))
+                                .tooltip(move |_, cx| {
+                                    let s = format!("Folder: {folder}");
+                                    cx.new(|_| Tip(s)).into()
+                                })
+                                .child("ⓘ"),
+                        )
+                    })
+                    .when(self.right_pane == Pane::Channel, |d| {
+                        d.child(self.task_toggle(cx))
+                    }),
+            )
+            .when(
+                !matches!(self.status, hoomate_client::Status::Connected { .. }),
+                |d| {
+                    d.child(
+                        div()
+                            .px(px(24.))
+                            .py(px(6.))
+                            .bg(t.panel)
+                            .text_xs()
+                            .text_color(t.muted)
+                            .child("Offline. What you send waits until the laptop answers."),
+                    )
+                },
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(feed_box)
+                    .child(chrome::scroll_thumb(
+                        "feed-thumb",
+                        self.feed_scroll.clone(),
+                        t,
+                    )),
+            )
+            .when(composing, |d| {
+                d.children(self.render_tray(cx))
+                    .child(self.render_composer(cx))
+            })
+            .when_some(session, |d, cmd| {
+                d.child(
+                    div()
+                        .id("channel-session")
+                        .px(px(24.))
+                        .pb(px(10.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .font_family(mono())
+                                .text_color(t.muted)
+                                .child(format!("Channel session: $ {cmd}")),
+                        )
+                        .child(
+                            div()
+                                .id("copy-channel-session")
+                                .text_xs()
+                                .text_color(t.accent)
+                                .cursor_pointer()
+                                .child(if copied { "Copied" } else { "Copy" })
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));
+                                    this.channel_copied = true;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
+    }
+
+    /// The avatar and head of an agent line: "Garden plan agent", "in 🌱 Garden plan" in Home and
+    /// Needs you, then anything else, then how long ago.
+    fn agent_head(&self, e: &Entry, show_channel: bool, extra: Option<AnyElement>) -> gpui::Div {
+        let t = self.theme;
+        let ch = self.ws.channel(e.channel);
+        let name = ch.map(|c| c.name.clone()).unwrap_or_default();
+        let label = ch
+            .map(|c| format!("{} {}", Workspace::channel_emoji(c), c.name))
+            .unwrap_or_default();
+        div()
+            .flex()
+            .items_baseline()
+            .gap(px(6.))
+            .text_xs()
+            .text_color(t.muted)
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.text)
+                    .child(format!("{name} agent")),
+            )
+            .when(show_channel, |d| d.child(format!("in {label}")))
+            .children(extra)
+            .child(hoomate_core::time::ago(e.message.at, now_ms()))
+    }
+
+    fn avatar(&self, channel: &str) -> gpui::Div {
+        let t = self.theme;
+        let emoji = self
+            .ws
+            .channel(channel)
+            .map(|c| Workspace::channel_emoji(c).to_string())
+            .unwrap_or_else(|| "🤖".into());
+        div()
+            .size(px(28.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(8.))
+            .bg(t.panel)
+            .text_sm()
+            .child(emoji)
+    }
+
+    fn render_entry(
+        &self,
+        i: usize,
+        e: &Entry,
+        show_channel: bool,
+        keys_for: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let t = self.theme;
+        let m = e.message;
+        match m.author {
+            Author::Activity => Some(
+                div()
+                    .pl(px(38.))
+                    .text_xs()
+                    .text_color(t.muted)
+                    .child(format!("✓ {}", m.text))
+                    .into_any_element(),
+            ),
+            Author::You => {
+                let to = m.task_id.as_ref().and_then(|id| self.ws.task(id));
+                Some(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .child(
+                            div()
+                                .max_w(gpui::relative(0.8))
+                                .px(px(12.))
+                                .py(px(8.))
+                                .rounded(px(12.))
+                                .bg(t.selection)
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .when_some(to, |d, to| {
+                                    d.child(div().text_xs().text_color(t.muted).child(format!(
+                                        "↳ to {} {}",
+                                        state_emoji(to.state),
+                                        to.title
+                                    )))
+                                })
+                                .child(div().text_sm().text_color(t.text).child(m.text.clone())),
+                        )
+                        .into_any_element(),
+                )
+            }
+            Author::Coordinator | Author::Worker => {
+                let body = match &e.item {
+                    Some(_) => self.render_item(i, e, show_channel, keys_for, cx)?,
+                    None => {
+                        let row = e.task.map(|task| self.task_row(i, task, cx));
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(self.agent_head(e, show_channel, None))
+                            .child(div().text_sm().text_color(t.text).child(m.text.clone()))
+                            .children(row)
+                            .into_any_element()
+                    }
+                };
+                Some(
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .child(self.avatar(e.channel))
+                        .child(div().flex_1().min_w_0().child(body))
+                        .into_any_element(),
+                )
+            }
+        }
+    }
+
+    /// A task as a row: its state emoji, title, what it is on, and its steps done.
+    fn task_row(&self, i: usize, task: &Task, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let done = task.steps.iter().filter(|s| s.done).count();
+        let id = task.id.clone();
+        let open = self.task.as_ref() == Some(&task.id);
+        div()
+            .id(("task-row", i))
+            .mt(px(4.))
+            .px(px(10.))
+            .h(px(34.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(if open { t.accent } else { t.border })
+            .bg(t.surface)
+            .cursor_pointer()
+            .hover(|s| s.bg(t.hover))
+            .child(
+                div()
+                    .flex_none()
+                    .opacity(if task.closed { 0.5 } else { 1. })
+                    .child(state_emoji(task.state)),
+            )
+            .child(
+                div().flex_1().min_w_0().truncate().text_sm().child(
+                    div()
+                        .flex()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.text)
+                                .child(task.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(t.muted)
+                                .child(format!("· {}", current_line(&self.ws, task))),
+                        ),
+                ),
+            )
+            .when(!task.steps.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(t.muted)
+                        .child(format!("{done}/{} ›", task.steps.len())),
+                )
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.open_task(id.clone(), false);
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// A task item: its head ("· Needs you · Pick seed kits"), its box with the ask, the result
+    /// or the stop, the settled line once acted on, and ↩ Reply and Details ›.
+    fn render_item(
+        &self,
+        i: usize,
+        e: &Entry,
+        show_channel: bool,
+        keys_for: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let t = self.theme;
+        let item = e.item.as_ref()?;
+        let m = e.message;
+        let word = match item.kind {
+            ItemKind::Ask => "Needs you",
+            ItemKind::Result => "Done",
+            ItemKind::Stop => "Stopped",
+        };
+        let title = e.task.map(|t| t.title.clone());
+        let head_extra = div()
+            .flex()
+            .gap(px(6.))
+            .child("·")
+            .child(word)
+            .when_some(title, |d, title| {
+                let id = e.task.map(|t| t.id.clone()).unwrap_or_default();
+                d.child("·").child(
+                    div()
+                        .id(("item-title", i))
+                        .text_color(t.text)
+                        .cursor_pointer()
+                        .hover(|s| s.underline())
+                        .child(title)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.open_task(id.clone(), false);
+                            cx.notify();
+                        })),
+                )
+            })
+            .into_any_element();
+        let mut boxed = div()
+            .mt(px(6.))
+            .px(px(12.))
+            .py(px(10.))
+            .rounded(px(9.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .text_sm()
+            .text_color(t.text);
+        match item.kind {
+            ItemKind::Ask => {
+                boxed = boxed.bg(t.amber_soft);
+                let owner = match &m.task_id {
+                    Some(id) => AskOwner::Task(id.clone()),
+                    None => AskOwner::Channel(e.channel.to_string()),
+                };
+                match item.ask {
+                    Some(ask) => {
+                        let keys = keys_for == Some(ask.id.as_str());
+                        boxed = boxed.child(self.ask_block(i, &owner, ask, keys, cx));
+                    }
+                    None => boxed = boxed.child(div().child(m.text.clone())),
+                }
+            }
+            ItemKind::Result => {
+                boxed = boxed
+                    .bg(t.panel)
+                    .child(div().line_clamp(2).child(m.text.clone()))
+                    .children(self.document_chips(i, e.channel, item.documents, cx));
+                if item.live
+                    && let Some(task) = e.task
+                {
+                    let id = task.id.clone();
+                    boxed = boxed.child(div().flex().gap(px(8.)).child(self.button(
+                        SharedString::from(format!("close-{i}")),
+                        "✅ Close task",
+                        OptionStyle::Default,
+                        cx,
+                        move |this, _, _| {
+                            this.send(ClientMessage::Close {
+                                task_id: id.clone(),
+                            })
+                        },
+                    )));
+                }
+            }
+            ItemKind::Stop => {
+                boxed = boxed.bg(t.panel).child(div().child(m.text.clone()));
+                if item.live
+                    && let Some(task) = e.task
+                {
+                    boxed =
+                        boxed.child(self.stop_buttons(&format!("item-{i}"), task, "Restart", cx));
+                }
+            }
+        }
+        let settled = item.settled.clone().or_else(|| {
+            (!item.live && item.kind != ItemKind::Ask).then(|| match item.kind {
+                ItemKind::Result => "Closed".to_string(),
+                _ => "Moved on".to_string(),
+            })
+        });
+        // Once acted on, the item is one line: its head and what came of it.
+        let folded = settled.is_some();
+        let task = e.task;
+        let reply_id = task.filter(|t| !t.closed).map(|t| t.id.clone());
+        let details_id = task.map(|t| t.id.clone());
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .child(self.agent_head(e, show_channel, Some(head_extra)))
+                .when(!folded, |d| d.child(boxed))
+                .when_some(settled, |d, s| {
+                    d.child(div().mt(px(4.)).text_xs().text_color(t.muted).child(s))
+                })
+                .child(
+                    div()
+                        .mt(px(6.))
+                        .flex()
+                        .gap(px(14.))
+                        .when_some(reply_id.filter(|_| !folded), |d, id| {
+                            d.child(self.link(
+                                SharedString::from(format!("reply-{i}")),
+                                "↩ Reply",
+                                cx,
+                                move |this, window, cx| {
+                                    this.reply_to = Some(id.clone());
+                                    let f = this.composer.focus_handle(cx);
+                                    window.focus(&f, cx);
+                                },
+                            ))
+                        })
+                        .when_some(details_id, |d, id| {
+                            d.child(self.link(
+                                SharedString::from(format!("details-{i}")),
+                                "Details ›",
+                                cx,
+                                move |this, _, _| this.open_task(id.clone(), false),
+                            ))
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// 📄 chips for a result's documents. A click opens one on this computer when it is the
+    /// laptop that holds the channel's folder.
+    pub(super) fn document_chips(
+        &self,
+        i: usize,
+        channel: &str,
+        documents: &[String],
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        if documents.is_empty() {
+            return None;
+        }
+        let t = self.theme;
+        let folder = self
+            .ws
+            .channel(channel)
+            .map(|c| c.folder.clone())
+            .unwrap_or_default();
+        let mut chips = div().flex().flex_wrap().gap(px(6.));
+        for (j, doc) in documents.iter().enumerate() {
+            let path = std::path::Path::new(&folder).join(doc);
+            let tip = tilde(&path.to_string_lossy());
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| doc.clone());
+            chips = chips.child(
+                div()
+                    .id(SharedString::from(format!("doc-{i}-{j}")))
+                    .px(px(8.))
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.bg)
+                    .text_xs()
+                    .text_color(t.text)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.hover))
+                    .tooltip(move |_, cx| {
+                        let s = tip.clone();
+                        cx.new(|_| Tip(s)).into()
+                    })
+                    .child("📄")
+                    .child(name)
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        if path.exists() {
+                            cx.open_with_system(&path);
+                        }
+                    })),
+            );
+        }
+        Some(chips)
+    }
+
+    /// An ask with its buttons: 🔐 an approval (the host's Approve, Approve for this task,
+    /// Decline) or ❓ a question whose options are rows, numbered for the keys 1 2 3, with the
+    /// suggested one marked.
+    pub(super) fn ask_block(
+        &self,
+        i: usize,
+        owner: &AskOwner,
+        ask: &Ask,
+        keys: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let t = self.theme;
+        let icon = if ask.kind == AskKind::Approval {
+            "🔐"
+        } else {
+            "❓"
+        };
+        let mut d = div().flex().flex_col().gap(px(8.)).child(
+            div()
+                .flex()
+                .gap(px(6.))
+                .child(div().flex_none().child(icon))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(ask.question.clone()),
+                ),
+        );
+        if !ask.detail.is_empty() {
+            d = d.child(
+                div()
+                    .p(px(8.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.bg)
+                    .text_xs()
+                    .font_family(mono())
+                    .text_color(t.text)
+                    .child(ask.detail.clone()),
+            );
+        }
+        if ask.kind == AskKind::Approval {
+            let mut row = div().flex().flex_wrap().gap(px(8.));
+            for (n, o) in ask.options.iter().enumerate() {
+                let (owner, aid, oid) = (owner.clone(), ask.id.clone(), o.id.clone());
+                let label = if keys && n < 3 {
+                    format!("{}  {}", n + 1, o.label)
+                } else {
+                    o.label.clone()
+                };
+                row = row.child(self.button(
+                    SharedString::from(format!("opt-{i}-{}", o.id)),
+                    label,
+                    o.style,
+                    cx,
+                    move |this, _, _| this.answer(&owner, &aid, &oid),
+                ));
+            }
+            d = d.child(row);
+        } else {
+            let mut rows = div().flex().flex_col().gap(px(6.));
+            for (n, o) in ask.options.iter().enumerate() {
+                let (owner, aid, oid) = (owner.clone(), ask.id.clone(), o.id.clone());
+                let suggested = o.style == OptionStyle::Primary;
+                rows = rows.child(
+                    div()
+                        .id(SharedString::from(format!("opt-{i}-{}", o.id)))
+                        .px(px(10.))
+                        .py(px(7.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(if suggested { t.accent } else { t.border })
+                        .bg(t.bg)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(t.hover))
+                        .when(keys && n < 3, |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .w(px(18.))
+                                    .h(px(18.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(t.border)
+                                    .text_xs()
+                                    .text_color(t.muted)
+                                    .child((n + 1).to_string()),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if o.style == OptionStyle::Danger {
+                                    t.red
+                                } else {
+                                    t.text
+                                })
+                                .child(o.label.clone()),
+                        )
+                        .when(suggested, |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .px(px(6.))
+                                    .rounded_full()
+                                    .bg(t.accent.opacity(0.15))
+                                    .text_xs()
+                                    .text_color(t.accent)
+                                    .child("Suggested"),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.answer(&owner, &aid, &oid);
+                            cx.notify();
+                        })),
+                );
+            }
+            d = d.child(rows);
+        }
+        d
+    }
+
+    /// Resume and Restart for a stopped task.
+    pub(super) fn stop_buttons(
+        &self,
+        key: &str,
+        task: &Task,
+        restart_label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let (a, b) = (task.id.clone(), task.id.clone());
+        div()
+            .flex()
+            .gap(px(8.))
+            .child(self.button(
+                SharedString::from(format!("resume-{key}")),
+                "Resume",
+                OptionStyle::Primary,
+                cx,
+                move |this, _, _| this.send(ClientMessage::Resume { task_id: a.clone() }),
+            ))
+            .child(self.button(
+                SharedString::from(format!("restart-{key}")),
+                restart_label,
+                OptionStyle::Default,
+                cx,
+                move |this, _, _| this.send(ClientMessage::Restart { task_id: b.clone() }),
+            ))
+    }
+
+    /// The Active tray: the channel's live tasks as chips, above the composer.
+    fn render_tray(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let t = self.theme;
+        let channel = self.composer_channel()?;
+        let tasks = feed::active(&self.ws, &channel);
+        if tasks.is_empty() {
+            return None;
+        }
+        let mut row = div()
+            .id("tray")
+            .px(px(24.))
+            .pt(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .overflow_x_scroll()
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.muted)
+                    .child("Active"),
+            );
+        for (i, task) in tasks.iter().enumerate() {
+            let id = task.id.clone();
+            let label = state_label(task);
+            row = row.child(
+                div()
+                    .id(("tray-chip", i))
+                    .flex_none()
+                    .max_w(px(220.))
+                    .h(px(26.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if self.task.as_ref() == Some(&task.id) {
+                        t.accent
+                    } else {
+                        t.border
+                    })
+                    .bg(t.surface)
+                    .text_xs()
+                    .text_color(t.text)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.hover))
+                    .tooltip(move |_, cx| {
+                        let s = label.to_string();
+                        cx.new(|_| Tip(s)).into()
+                    })
+                    .child(state_emoji(task.state))
+                    .child(div().min_w_0().truncate().child(task.title.clone()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.open_task(id.clone(), false);
+                        cx.notify();
+                    })),
+            );
+        }
+        Some(row)
+    }
+
+    /// The composer: "↩ Replying to …" when an item's Reply was pressed, the field, the override
+    /// menu (hidden while replying), and Send.
+    fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let offline = self.client_offline();
+        let reply_to = self
+            .reply_to
+            .as_ref()
+            .and_then(|id| self.ws.task(id))
+            .cloned();
+        let replying = reply_to.is_some();
+        let menu = self.mode_menu && !replying;
+        div().px(px(24.)).pb(px(12.)).pt(px(8.)).child(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.surface)
+                .text_sm()
+                .text_color(t.text)
+                .when_some(reply_to, |d, task| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_xs()
+                            .text_color(t.muted)
+                            .child("↩ Replying to")
+                            .child(state_emoji(task.state))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.text)
+                                    .child(task.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .id("reply-clear")
+                                    .px(px(4.))
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(t.text))
+                                    .child("✕")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.reply_to = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                })
+                .child(self.composer.clone())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .when(!replying, |d| {
+                            d.child(
+                                div()
+                                    .id("mode")
+                                    .h(px(26.))
+                                    .px(px(8.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .rounded(px(6.))
+                                    .text_xs()
+                                    .text_color(if self.mode == AskMode::Auto {
+                                        t.muted
+                                    } else {
+                                        t.accent
+                                    })
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(t.hover))
+                                    .child(mode_label(self.mode))
+                                    .child("▾")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.mode_menu = !this.mode_menu;
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .child(div().flex_1())
+                        .child(div().text_xs().text_color(t.muted).child("Enter to send"))
+                        .child(self.button(
+                            "send",
+                            if offline { "Offline" } else { "Send" },
+                            OptionStyle::Primary,
+                            cx,
+                            |this, _, cx| this.send_ask(cx),
+                        )),
+                )
+                .when(menu, |d| d.child(self.mode_menu_box(cx))),
+        )
+    }
+
+    /// The override menu, above the composer's bar.
+    fn mode_menu_box(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let mut menu = div()
+            .absolute()
+            .bottom(px(44.))
+            .left(px(8.))
+            .w(px(220.))
+            .py(px(4.))
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(t.border)
+            .bg(t.surface)
+            .shadow_lg();
+        for (i, (mode, label)) in MODES.iter().enumerate() {
+            let mode = *mode;
+            let on = mode == self.mode;
+            menu = menu.child(
+                div()
+                    .id(("mode-row", i))
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .h(px(30.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(px(6.))
+                    .text_sm()
+                    .text_color(t.text)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.hover))
+                    .child(
+                        div()
+                            .w(px(12.))
+                            .text_color(t.accent)
+                            .child(if on { "✓" } else { "" }),
+                    )
+                    .child(*label)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.mode = mode;
+                        this.mode_menu = false;
+                        let f = this.composer.focus_handle(cx);
+                        window.focus(&f, cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        menu
+    }
+}

@@ -229,7 +229,11 @@ impl Workspace {
 
     /// A group's emoji, or 🗂️ when the person has not picked one.
     pub fn group_emoji(g: &Group) -> &str {
-        if g.emoji.is_empty() { "🗂️" } else { &g.emoji }
+        if g.emoji.is_empty() {
+            "🗂️"
+        } else {
+            &g.emoji
+        }
     }
 }
 

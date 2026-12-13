@@ -88,11 +88,11 @@ pub fn state_emoji(state: TaskState) -> &'static str {
     }
 }
 
-/// A task's state in words, for beside its emoji: "Waiting in line", "Closed" and "Failed" are
+/// A task's state in words, for beside its emoji: "Queued", "Closed" and "Failed" are
 /// how a queued, closed or failed task reads.
 pub fn state_label(t: &Task) -> &'static str {
     match t.state {
-        TaskState::Working if t.queued => "Waiting in line",
+        TaskState::Working if t.queued => "Queued",
         TaskState::Stopped if t.failure.is_some() => "Failed",
         TaskState::Done if t.closed => "Closed",
         s => s.label(),
@@ -352,7 +352,12 @@ pub fn activate(ws: &Workspace, st: &mut SidebarState, row: &Row) -> Open {
 }
 
 /// The open task after (or before) `current` in sidebar order, for ↓ and ↑ in the task view.
-pub fn next_task(ws: &Workspace, st: &SidebarState, current: &str, forward: bool) -> Option<String> {
+pub fn next_task(
+    ws: &Workspace,
+    st: &SidebarState,
+    current: &str,
+    forward: bool,
+) -> Option<String> {
     let tasks: Vec<String> = rows(ws, st)
         .into_iter()
         .filter_map(|r| match r.id {
@@ -361,11 +366,7 @@ pub fn next_task(ws: &Workspace, st: &SidebarState, current: &str, forward: bool
         })
         .collect();
     let i = tasks.iter().position(|t| t == current)?;
-    let j = if forward {
-        i + 1
-    } else {
-        i.checked_sub(1)?
-    };
+    let j = if forward { i + 1 } else { i.checked_sub(1)? };
     tasks.get(j).cloned()
 }
 
@@ -478,7 +479,10 @@ mod tests {
             .unwrap();
         assert_eq!(activate(&ws, &mut st, &row), Open::Nothing);
         let r = rows(&ws, &st);
-        let t3 = r.iter().find(|r| r.id == NodeId::Task("t3".into())).unwrap();
+        let t3 = r
+            .iter()
+            .find(|r| r.id == NodeId::Task("t3".into()))
+            .unwrap();
         assert_eq!(
             t3.kind,
             RowKind::Task {
@@ -566,7 +570,7 @@ mod tests {
         let mut t = task("x", "c", TaskState::Working, 1);
         assert_eq!(state_label(&t), "Working");
         t.queued = true;
-        assert_eq!(state_label(&t), "Waiting in line");
+        assert_eq!(state_label(&t), "Queued");
         t.state = TaskState::Stopped;
         t.failure = Some("tests failed".into());
         assert_eq!(state_label(&t), "Failed");

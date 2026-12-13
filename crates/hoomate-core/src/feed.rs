@@ -232,7 +232,10 @@ pub enum Block<'a> {
     Message(&'a Message),
     /// Tool activity in a row ("Ran npm test", "Edited plan.md"), folded under one line. `id` is
     /// the first message's id, so the app can remember which blocks are unfolded.
-    Activity { id: &'a str, lines: Vec<&'a Message> },
+    Activity {
+        id: &'a str,
+        lines: Vec<&'a Message>,
+    },
 }
 
 /// A task's conversation, with runs of activity lines folded into one block each.
@@ -347,10 +350,17 @@ mod tests {
         let mut home = ws.channel("home").unwrap().clone();
         home.ask = Some(ask("c1"));
         ws.apply_unchecked(Change::Channel { channel: home });
-        post(&mut ws, "home", msg("h2", 0, None, item(ItemKind::Ask, Some("c1"))));
+        post(
+            &mut ws,
+            "home",
+            msg("h2", 0, None, item(ItemKind::Ask, Some("c1"))),
+        );
         let feed = needs_you(&ws);
         let (owner, a) = open_ask(&ws, None, &feed).unwrap();
-        assert_eq!((owner, a.id.as_str()), (AskOwner::Channel("home".into()), "c1"));
+        assert_eq!(
+            (owner, a.id.as_str()),
+            (AskOwner::Channel("home".into()), "c1")
+        );
     }
 
     #[test]
@@ -444,7 +454,10 @@ mod tests {
     #[test]
     fn active_tray_holds_live_tasks() {
         let ws = ws();
-        let ids: Vec<_> = active(&ws, "garden").iter().map(|t| t.id.as_str()).collect();
+        let ids: Vec<_> = active(&ws, "garden")
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect();
         assert_eq!(ids, ["t2", "t1"]);
         assert!(active(&ws, "hoomate").is_empty());
     }
