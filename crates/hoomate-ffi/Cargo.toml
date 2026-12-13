@@ -29,3 +29,4 @@ hoomate-protocol.workspace = true
 uniffi = { version = "=0.31.2", default-features = false }
 
 # No `[lints] workspace = true`: the UniFFI scaffolding is unsafe code by design.
+[lints]

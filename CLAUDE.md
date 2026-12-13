@@ -17,7 +17,7 @@ and iPhone that share one Rust core.
 - MIT only. Inkuno and hoocode are the same author's MIT code and may be reused with a note.
 - Errors: hand-written enums, no `anyhow`/`thiserror`. Std threads, no async runtime in the host
   or the client.
-- GPUI (`gpui-pre` 0.3.14): key strings use `cmd-` on macOS and `ctrl-` elsewhere (no
+- GPUI (`gpui` 0.3.0, Zed's own release, the same pin as Inkuno): key strings use `cmd-` on macOS and `ctrl-` elsewhere (no
   `secondary-`); the binding test in `hoomate-desktop` catches a bad one.
 
 Commands:

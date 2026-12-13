@@ -105,7 +105,7 @@ the app when to redraw. Both apps only draw.
 
 ### Desktop app (`hoomate-desktop`)
 
-GPUI 0.3.14 (`gpui-pre`), one window: the tree on the left, the channel in the middle, the task on
+GPUI 0.3.0 (Zed's official `gpui`, the same pin as Inkuno), one window: the tree on the left, the channel in the middle, the task on
 the right. Cmd/Ctrl \ hides the tree, Cmd/Ctrl ] hides the channel so the task takes its place,
 and every pane has keys. The text field and line editing are adapted from Inkuno.
 
@@ -133,6 +133,7 @@ setup.
 | 2026-12-12 | Phone alerts through ntfy, opt-in | No Apple push setup or paid account for v1 |
 | 2026-12-12 | Sessions are shown as a TUI command, not opened in the apps | Sachin: defer session integration |
 | 2026-12-12 | macOS and iPhone CI run with the `ci:macos` label, as in hoocode | The repo is private and macOS minutes cost ten times as much |
+| 2026-12-13 | Move from `gpui-pre` 0.3.14 to Zed's official `gpui` 0.3.0 (Rust 1.100), in step with Inkuno | Sachin: v2 shares Inkuno's Markdown viewer, which needs the very same gpui; the official crate replaces a weekly community snapshot |
 
 ## Deferred
 

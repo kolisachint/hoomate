@@ -81,13 +81,17 @@ fn main() {
                 ..Default::default()
             };
             let pairing = pairing.clone();
-            let opened = cx.open_window(options, move |window, cx| {
+            // gpui opens the window on its next turn: wait for it, and quit if it fails.
+            let opening = cx.open_window(options, move |window, cx| {
                 cx.new(|cx| app::Hoomate::new(pairing, window, cx))
             });
-            if let Err(e) = opened {
-                eprintln!("hoomate-desktop: could not open a window: {e}");
-                cx.quit();
-            }
+            cx.spawn(async move |cx| {
+                if let Err(e) = opening.await {
+                    eprintln!("hoomate-desktop: could not open a window: {e}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
             cx.activate(true);
         });
 }
