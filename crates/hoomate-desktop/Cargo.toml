@@ -12,17 +12,17 @@ name = "hoomate-desktop"
 path = "src/main.rs"
 
 [dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.14" }
+gpui = { version = "=0.3.0" }
 # Without `x11` and `wayland` the Linux build has no display server; `font-kit` is the macOS text
 # system (the same features as Inkuno).
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["wayland", "x11", "font-kit"] }
+gpui_platform = { version = "=0.3.0", features = ["wayland", "x11", "font-kit"] }
 hoomate-client.workspace = true
 hoomate-core.workspace = true
 hoomate-protocol.workspace = true
 unicode-segmentation = "1.13.3"
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 
 [lints]
 workspace = true

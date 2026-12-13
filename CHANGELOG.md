@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed: official GPUI 0.3.0 (2026-12-13)
+- **Desktop:** built on Zed's official `gpui` 0.3.0 instead of the `gpui-pre` snapshot, the same
+  version as Inkuno. Building from source now needs Rust 1.100.
+
 ### Added: a search palette (2026-12-12)
 - **Desktop:** Cmd/Ctrl+K opens a palette over the window, as in Inkuno. With nothing typed it
   lists what needs you, the open tasks and the channels. Type to find a channel or task by name,

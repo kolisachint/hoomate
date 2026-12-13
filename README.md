@@ -52,7 +52,7 @@ TestFlight and the App Store need a paid Apple developer account and are not set
 
 ## Set up
 
-Build (Rust 1.98, from `rust-toolchain.toml`; on Linux the desktop app needs the Wayland, X11,
+Build (Rust 1.100, from `rust-toolchain.toml`; on Linux the desktop app needs the Wayland, X11,
 fontconfig and xkbcommon headers, see `LINUX_DEPS` in `.github/workflows/ci.yml`):
 
 ```bash
