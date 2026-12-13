@@ -94,7 +94,7 @@ pub enum AskKind {
 pub struct Ask {
     pub id: String,
     pub kind: AskKind,
-    /// The question in one line, such as "Run `npm test` in konkan-trip?".
+    /// The question in one line, such as "Run `npm test` in garden-plan?".
     pub question: String,
     /// What the person needs to decide: the command, the files, the reason.
     #[serde(default)]
@@ -217,21 +217,21 @@ mod tests {
     fn open_command_quotes_odd_paths() {
         let s = SessionRef {
             id: "abc".into(),
-            cwd: "/Users/s/Cloud Notes/hoomate/konkan".into(),
+            cwd: "/Users/me/My Notes/hoomate/garden".into(),
             thread: String::new(),
         };
         assert_eq!(
             s.open_command(),
-            "cd '/Users/s/Cloud Notes/hoomate/konkan' && hoocode --session abc"
+            "cd '/Users/me/My Notes/hoomate/garden' && hoocode --session abc"
         );
         let plain = SessionRef {
             id: "abc".into(),
-            cwd: "/w/konkan-trip".into(),
+            cwd: "/w/garden-plan".into(),
             thread: "th1".into(),
         };
         assert_eq!(
             plain.open_command(),
-            "cd /w/konkan-trip && hoocode --session abc"
+            "cd /w/garden-plan && hoocode --session abc"
         );
     }
 

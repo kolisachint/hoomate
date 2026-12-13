@@ -23,10 +23,10 @@ for _ in $(seq 1 100); do
 done
 "$bin" tree >/dev/null || { cat "$log" >&2; kill "$pid" 2>/dev/null; exit 1; }
 
-"$bin" channel add "Family/Konkan trip" >/dev/null
-"$bin" channel add "Family/School forms" >/dev/null
+"$bin" channel add "Personal/Garden plan" >/dev/null
+"$bin" channel add "Personal/Paperwork" >/dev/null
 "$bin" channel add "Code/hoomate" >/dev/null
-"$bin" ask --channel "Konkan trip" "Plan a 4-day Konkan trip in March with a beach day" >/dev/null
+"$bin" ask --channel "Garden plan" "Plan a small vegetable garden for the spring" >/dev/null
 "$bin" ask --channel "hoomate" "Write the release notes for v0.1" >/dev/null
 "$bin" ask "Find a dentist open on Saturdays" >/dev/null
 # The scripted worker reaches its first question after a few paced steps.

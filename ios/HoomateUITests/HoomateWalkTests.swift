@@ -37,7 +37,7 @@ final class HoomateWalkTests: XCTestCase {
 
         // 01 The tree: Home, the groups and their channels, with the needs-you counts.
         expect(app.buttons["row.home"], "Home row")
-        expect(app.staticTexts["FAMILY"], "Family group")
+        expect(app.staticTexts["PERSONAL"], "Personal group")
         shot(app, "01-tree-light")
 
         // 02 Needs you: every task that waits on the person.
@@ -59,8 +59,8 @@ final class HoomateWalkTests: XCTestCase {
         // 05 A channel's feed with its task cards.
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.segmentedControls["tree.filter"].buttons.element(boundBy: 0).tap()
-        let channel = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Konkan trip'")).firstMatch
-        expect(channel, "the Konkan trip channel")
+        let channel = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Garden plan'")).firstMatch
+        expect(channel, "the Garden plan channel")
         channel.tap()
         let field = app.descendants(matching: .any)["composer.field"].firstMatch
         expect(field, "the composer")
@@ -68,14 +68,14 @@ final class HoomateWalkTests: XCTestCase {
 
         // 06 Ask in the channel: a new task starts.
         field.tap()
-        field.typeText("Book the homestay in Ratnagiri")
+        field.typeText("Order tomato seeds from the shop")
         app.buttons["composer.send"].tap()
-        expect(app.staticTexts["Book the homestay in Ratnagiri"].firstMatch, "the asked line")
+        expect(app.staticTexts["Order tomato seeds from the shop"].firstMatch, "the asked line")
         shot(app, "06-asked-light")
 
         // 07 The channel's tasks, in the right panel.
         app.buttons["channel.tasks"].tap()
-        expect(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Ratnagiri'")).firstMatch, "the new task")
+        expect(app.buttons.matching(NSPredicate(format: "label CONTAINS 'tomato'")).firstMatch, "the new task")
         shot(app, "07-channel-tasks-light")
 
         // 08 The left button goes back to the tree.
@@ -92,11 +92,11 @@ final class HoomateWalkTests: XCTestCase {
         let search = app.searchFields.firstMatch
         expect(search, "the search field")
         search.tap()
-        search.typeText("konk")
+        search.typeText("gard")
         let found = app.buttons.matching(
-            NSPredicate(format: "identifier BEGINSWITH 'palette.' AND label BEGINSWITH 'Konkan trip'")
+            NSPredicate(format: "identifier BEGINSWITH 'palette.' AND label BEGINSWITH 'Garden plan'")
         ).firstMatch
-        expect(found, "the Konkan trip channel in the palette")
+        expect(found, "the Garden plan channel in the palette")
         shot(app, "10-palette-found-light")
         found.tap()
         expect(app.descendants(matching: .any)["composer.field"].firstMatch, "the channel's composer")

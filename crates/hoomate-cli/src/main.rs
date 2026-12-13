@@ -267,7 +267,7 @@ fn channel_add(args: &[String]) -> Result<(), String> {
         return Err("usage: hoomate channel add GROUP/NAME [--folder PATH]".into());
     };
     let Some((group, name)) = path.split_once('/') else {
-        return Err("name the group too, like Family/Konkan trip".into());
+        return Err("name the group too, like Personal/Garden plan".into());
     };
     let folder = a.get("--folder").map(|f| {
         let p = std::path::Path::new(f);
@@ -431,12 +431,18 @@ mod tests {
     #[test]
     fn options_and_words() {
         let a = parse(
-            &s(&["Family/Trip", "--folder", "~/x", "--", "--not-an-option"]),
+            &s(&[
+                "Personal/Garden",
+                "--folder",
+                "~/x",
+                "--",
+                "--not-an-option",
+            ]),
             &["--folder"],
             &[],
         )
         .unwrap();
-        assert_eq!(a.words, s(&["Family/Trip", "--not-an-option"]));
+        assert_eq!(a.words, s(&["Personal/Garden", "--not-an-option"]));
         assert_eq!(a.get("--folder"), Some("~/x"));
         assert!(parse(&s(&["--folder"]), &["--folder"], &[]).is_err());
         assert!(parse(&s(&["--nope"]), &[], &[]).is_err());

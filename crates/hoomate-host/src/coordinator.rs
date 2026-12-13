@@ -964,21 +964,18 @@ mod tests {
     fn the_coordinator_hands_work_to_tasks() {
         let (mut h, eng) = host();
         let c = home(&h);
-        ask(&mut h, &c, "Find homestays in Dapoli and book one");
+        ask(&mut h, &c, "Pick seed kits for spring and order one");
         let _ = turn(&eng);
         h.engine_event(EngineEvent::Said {
             task_id: channel_key(&c),
-            text: "I'll start on that.\n<task title=\"Find homestays in Dapoli\">Find three sea-facing homestays in Dapoli for 14-16 Aug.</task>".into(),
+            text: "I'll start on that.\n<task title=\"Pick seed kits for spring\">Pick three seed kits that ship by 14 Aug.</task>".into(),
         });
         let t = h.store.ws.tasks()[0].clone();
-        assert_eq!(t.title, "Find homestays in Dapoli");
+        assert_eq!(t.title, "Pick seed kits for spring");
         assert_eq!(t.state, TaskState::Working);
         let w = turn(&eng);
         assert_eq!((w.task_id.as_str(), w.role), (t.id.as_str(), Role::Worker));
-        assert_eq!(
-            w.prompt,
-            "Find three sea-facing homestays in Dapoli for 14-16 Aug."
-        );
+        assert_eq!(w.prompt, "Pick three seed kits that ship by 14 Aug.");
         let feed = h.store.ws.messages(&Place::Channel(c.clone()));
         let n = feed.len();
         // One line carries the words and the task's card.
@@ -991,7 +988,7 @@ mod tests {
         // The next turn tells the coordinator where its tasks stand.
         ask(&mut h, &c, "How is it going?");
         assert!(turn(&eng).prompt.contains(&format!(
-            "- [{}] Find homestays in Dapoli (Working): Starting a worker.",
+            "- [{}] Pick seed kits for spring (Working): Starting a worker.",
             t.id
         )));
     }
@@ -1000,7 +997,7 @@ mod tests {
     fn the_coordinator_passes_follow_ups_to_a_running_task() {
         let (mut h, eng) = host();
         let c = home(&h);
-        ask(&mut h, &c, "/task Find homestays in Dapoli");
+        ask(&mut h, &c, "/task Pick seed kits for spring");
         let t = h.store.ws.tasks()[0].clone();
         let _ = turn(&eng);
         h.engine_event(EngineEvent::Started {
@@ -1010,7 +1007,7 @@ mod tests {
 
         ask(&mut h, &c, "Also ask about parking");
         let b = turn(&eng);
-        assert!(b.prompt.contains(&format!("- [{}] Find homestays", t.id)));
+        assert!(b.prompt.contains(&format!("- [{}] Pick seed kits", t.id)));
         assert!(b.prompt.contains("<reply task="));
         h.engine_event(EngineEvent::Said {
             task_id: channel_key(&c),
@@ -1047,12 +1044,12 @@ mod tests {
     fn slash_task_and_slash_new() {
         let (mut h, eng) = host();
         let c = home(&h);
-        ask(&mut h, &c, "/task Plan the trip\nsea facing");
+        ask(&mut h, &c, "/task Plan the trip\nno rush");
         let t = h.store.ws.tasks()[0].clone();
         assert_eq!(t.title, "Plan the trip");
         let w = turn(&eng);
         assert_eq!(w.role, Role::Worker);
-        assert!(w.prompt.ends_with("sea facing"));
+        assert!(w.prompt.ends_with("no rush"));
 
         h.engine_event(EngineEvent::Started {
             task_id: channel_key(&c),
@@ -1198,14 +1195,14 @@ mod tests {
 
         h.engine_event(EngineEvent::Said {
             task_id: id.clone(),
-            text: "Found 3 homestays.\n\nDetails follow.".into(),
+            text: "Found 3 seed kits.\n\nDetails follow.".into(),
         });
         h.engine_event(EngineEvent::Finished {
             task_id: id.clone(),
             result: Ok(()),
         });
         let t = h.store.ws.task(&id).unwrap().clone();
-        assert_eq!(t.summary, "Found 3 homestays.");
+        assert_eq!(t.summary, "Found 3 seed kits.");
         assert_eq!(t.state, TaskState::NeedsYou);
         let ask = t.ask.unwrap();
         assert_eq!(ask.kind, AskKind::Review);
@@ -1247,18 +1244,18 @@ mod tests {
     fn channels_join_groups_by_name() {
         let (mut h, _) = host();
         h.client(ClientMessage::AddChannel {
-            group: "Family".into(),
-            name: "Konkan trip".into(),
+            group: "Personal".into(),
+            name: "Garden plan".into(),
             folder: None,
         });
         h.client(ClientMessage::AddChannel {
-            group: "family".into(),
-            name: "School".into(),
+            group: "personal".into(),
+            name: "Paperwork".into(),
             folder: None,
         });
         h.client(ClientMessage::AddChannel {
-            group: "Family".into(),
-            name: "konkan trip".into(),
+            group: "Personal".into(),
+            name: "garden plan".into(),
             folder: None,
         });
         assert_eq!(h.store.ws.groups.len(), 1);
@@ -1266,7 +1263,7 @@ mod tests {
         assert!(
             h.store.ws.channels[1]
                 .folder
-                .ends_with("family-konkan-trip")
+                .ends_with("personal-garden-plan")
         );
     }
 

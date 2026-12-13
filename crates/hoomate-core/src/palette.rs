@@ -1,7 +1,7 @@
 //! The command palette (Cmd/Ctrl+K on desktop, the search button on iPhone): one list of the
 //! channels, the tasks and the app's commands, filtered by what you type.
 //!
-//! Typing searches channels and tasks by name, loosely (`dpl` finds "Dapoli"), and commands by
+//! Typing searches channels and tasks by name, loosely (`gdn` finds "Garden plan"), and commands by
 //! word starts (`tog side` finds "Toggle sidebar"). A query that starts with `>` lists only the
 //! commands. With nothing typed, the list shows what needs you, then the other open tasks, then
 //! the channels.
@@ -152,7 +152,7 @@ fn channel_name(c: &hoomate_protocol::Channel) -> String {
 }
 
 /// A name's score for the typed (folded) text: a substring scores highest, earlier is better;
-/// else each typed letter in order (`dpl`: "Dapoli"). `None` when it does not match. Nothing
+/// else each typed letter in order (`gdn`: "Garden plan"). `None` when it does not match. Nothing
 /// typed matches everything equally.
 fn score(typed: &str, name: &str) -> Option<i32> {
     if typed.is_empty() {
@@ -248,8 +248,8 @@ mod tests {
     #[test]
     fn typing_finds_channels_tasks_and_commands() {
         let ws = sample();
-        let found = items(&ws, "konk", &cmds());
-        assert_eq!(found[0].pick, Pick::Channel("konkan".into()));
+        let found = items(&ws, "gard", &cmds());
+        assert_eq!(found[0].pick, Pick::Channel("garden".into()));
         // Loose letters find a name.
         assert!(picks(&items(&ws, "hmt", &cmds())).contains(&Pick::Channel("hoomate".into())));
         // "Home" is the home channel's name.

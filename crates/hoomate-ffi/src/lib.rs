@@ -584,7 +584,7 @@ fn messages(list: &[model::Message]) -> Vec<MessageInfo> {
 mod tests {
     use super::*;
 
-    /// Home, plus Family (konkan) and Code (hoomate).
+    /// Home, plus Personal (garden) and Code (hoomate).
     fn sample() -> Workspace {
         let ch = |id: &str, g: &str, home: bool| model::Channel {
             id: id.into(),
@@ -614,15 +614,15 @@ mod tests {
             0,
             model::Snapshot {
                 workstation: None,
-                groups: vec![group("family"), group("code")],
+                groups: vec![group("personal"), group("code")],
                 channels: vec![
-                    ch("home", "family", true),
-                    ch("konkan", "family", false),
+                    ch("home", "personal", true),
+                    ch("garden", "personal", false),
                     ch("hoomate", "code", false),
                 ],
                 tasks: vec![
-                    task("t1", "konkan", TaskState::Working),
-                    task("t2", "konkan", TaskState::NeedsYou),
+                    task("t1", "garden", TaskState::Working),
+                    task("t2", "garden", TaskState::NeedsYou),
                     task("t4", "hoomate", TaskState::NeedsYou),
                 ],
                 messages: vec![],
@@ -692,16 +692,16 @@ mod tests {
     #[test]
     fn a_channel_shows_its_session_once_it_has_one() {
         let ws = sample();
-        let mut c = ws.channel("konkan").cloned().unwrap();
+        let mut c = ws.channel("garden").cloned().unwrap();
         assert_eq!(channel_info(&ws, &c).session_command, None);
         c.session = Some(model::SessionRef {
             id: "s1".into(),
-            cwd: "/w/konkan".into(),
+            cwd: "/w/garden".into(),
             thread: "th1".into(),
         });
         assert_eq!(
             channel_info(&ws, &c).session_command.as_deref(),
-            Some("cd /w/konkan && hoocode --session s1")
+            Some("cd /w/garden && hoocode --session s1")
         );
     }
 
@@ -712,10 +712,10 @@ mod tests {
             id: "all-channels".into(),
             title: "All channels".into(),
         }];
-        let found = palette_items(&ws, "konk", &cmds);
+        let found = palette_items(&ws, "gard", &cmds);
         assert_eq!(
             (found[0].kind, found[0].id.as_str()),
-            (PaletteKind::Channel, "konkan")
+            (PaletteKind::Channel, "garden")
         );
         let tasks = palette_items(&ws, "", &cmds);
         assert_eq!(tasks[0].kind, PaletteKind::Task);

@@ -2,10 +2,10 @@
 //!
 //! ```text
 //! Home                      the home channel, when there is one
-//! Family            (1)     a group: folds; a folded branch shows its needs-you count
-//!   Konkan trip     (1)     a channel: opens its feed; folds its tasks
-//!     ● Find homestays      a task: one dot for its state
-//!     ○ Book the ferry
+//! Personal          (1)     a group: folds; a folded branch shows its needs-you count
+//!   Garden plan     (1)     a channel: opens its feed; folds its tasks
+//!     ● Pick seed kits      a task: one dot for its state
+//!     ○ Order compost
 //!     2 done                shows or hides the channel's finished tasks
 //! ```
 //!
@@ -225,18 +225,18 @@ mod tests {
             labels(&r),
             [
                 "Home",
-                "Family",
-                "  konkan",
+                "Personal",
+                "  garden",
                 "    Task t2",
                 "    Task t1",
                 "    1 done",
-                "  school",
+                "  paperwork",
                 "Code",
                 "  hoomate",
                 "    Task t4"
             ]
         );
-        // school has no tasks: nothing to fold.
+        // paperwork has no tasks: nothing to fold.
         assert_eq!(r[6].fold, None);
         assert_eq!(r[2].fold, Some(false));
     }
@@ -246,11 +246,11 @@ mod tests {
         let ws = sample();
         let mut st = TreeState::default();
         st.folded.insert(NodeId::Group("code".into()));
-        st.folded.insert(NodeId::Channel("konkan".into()));
+        st.folded.insert(NodeId::Channel("garden".into()));
         let r = rows(&ws, &st);
         assert_eq!(
             labels(&r),
-            ["Home", "Family", "  konkan", "  school", "Code"]
+            ["Home", "Personal", "  garden", "  paperwork", "Code"]
         );
         assert_eq!(r[2].badge, 1);
         assert_eq!(r[4].badge, 1);
@@ -265,14 +265,14 @@ mod tests {
             ..TreeState::default()
         };
         // Folding is ignored under the filter.
-        st.folded.insert(NodeId::Group("family".into()));
+        st.folded.insert(NodeId::Group("personal".into()));
         let r = rows(&ws, &st);
         assert_eq!(
             labels(&r),
             [
                 "Home",
-                "Family",
-                "  konkan",
+                "Personal",
+                "  garden",
                 "    Task t2",
                 "Code",
                 "  hoomate",
@@ -286,7 +286,7 @@ mod tests {
     fn done_rows_toggle() {
         let ws = sample();
         let mut st = TreeState::default();
-        st.show_done.insert("konkan".into());
+        st.show_done.insert("garden".into());
         let r = rows(&ws, &st);
         let l = labels(&r);
         assert!(l.contains(&"    Task t3".to_string()));

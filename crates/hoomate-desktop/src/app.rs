@@ -2,13 +2,13 @@
 //!
 //! ```text
 //! ┌ sidebar ──────┬ channel ───────────────────┬ task ─────────────────┐
-//! │ laptop      ● │ Konkan trip                │ Find homestays    ●   │
-//! │ All │ Needs 1 │ ~/Trips/konkan             │ summary               │
+//! │ laptop      ● │ Garden plan                │ Pick seed kits    ●   │
+//! │ All │ Needs 1 │ ~/Notes/garden             │ summary               │
 //! │ Home          │                            │ ┌ Change these files? │
-//! │ Family    (1) │ You: find homestays…       │ │ [Approve] [Decline] │
-//! │   Konkan trip │ ● Find homestays needs you │ └─────────────────────│
-//! │     ● Find h… │                            │ thread · reply        │
-//! │               │ [ Ask in Konkan trip…   ]  │ $ hoocode --session … │
+//! │ Personal  (1) │ You: pick seed kits…       │ │ [Approve] [Decline] │
+//! │   Garden plan │ ● Pick seed kits needs you │ └─────────────────────│
+//! │     ● Pick s… │                            │ thread · reply        │
+//! │               │ [ Ask in Garden plan…   ]  │ $ hoocode --session … │
 //! └───────────────┴────────────────────────────┴───────────────────────┘
 //! ```
 //!
