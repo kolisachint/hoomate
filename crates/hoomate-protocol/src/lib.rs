@@ -19,7 +19,7 @@ pub use model::*;
 pub use wire::*;
 
 /// Bumped when a message changes in a way an older peer cannot read.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// The host's TCP port unless `--listen` says otherwise ("HOO" on a phone keypad is 466; 7466).
 pub const DEFAULT_PORT: u16 = 7466;

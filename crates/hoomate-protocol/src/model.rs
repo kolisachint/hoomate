@@ -34,19 +34,25 @@ pub struct Channel {
     /// hands work to tasks. `None` until the first ask, and after `/new`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionRef>,
+    /// A question the channel agent waits on (answered with
+    /// [`ClientMessage::AnswerChannel`](crate::ClientMessage::AnswerChannel), or in words in the
+    /// channel).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Ask>,
 }
 
-/// Where a task stands, the four states of the Tasks list.
+/// Where a task stands: exactly four states. A Done task the person closed keeps `Done` and
+/// sets [`Task::closed`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskState {
-    /// A worker is on it.
+    /// A worker is on it, or it waits in line for one ([`Task::queued`]).
     Working,
-    /// It waits on the person: a question to answer or a result to look at.
+    /// One question or approval waits on the person.
     NeedsYou,
-    /// Blocked, or waiting on someone else.
+    /// Stopped by the person, by a restart, or by a failure ([`Task::failure`]).
     Stopped,
-    /// Closed.
+    /// The result is ready to look over.
     Done,
 }
 
@@ -85,7 +91,8 @@ pub enum AskKind {
     Approval,
     /// A question only the person can answer.
     Input,
-    /// Finished work to look over.
+    /// Only in state written before v0.2 ("look this over"): the host turns it into a Done
+    /// task when it starts. Never sent.
     Review,
 }
 
@@ -162,6 +169,22 @@ pub struct Task {
     pub session: Option<SessionRef>,
     pub created_at: Millis,
     pub updated_at: Millis,
+    /// A Done task the person closed (shown dimmed; Reopen clears it).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
+    /// Working, but waiting in line: more tasks run at once than the host allows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queued: bool,
+    /// Stopped because the work failed: hoocode's reason. `None` when the person stopped it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+}
+
+impl Task {
+    /// Still on the person's list: not closed.
+    pub fn is_open(&self) -> bool {
+        !self.closed
+    }
 }
 
 /// Who wrote a message.
@@ -188,6 +211,41 @@ pub struct Message {
     /// In a channel feed: the task this message is about (drawn as a task card under it).
     #[serde(default)]
     pub task_id: Option<String>,
+    /// In a channel feed: a task event (an ask, a result, a stop) drawn as an item with its
+    /// actions. `text` is the item's words: the question, the result, or the reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<FeedItem>,
+}
+
+/// What a feed item is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemKind {
+    /// 🙋 A task (or the channel agent) waits on the person: the buttons are the options of the
+    /// ask named by [`FeedItem::ask_id`] (the task's ask, or the channel's when the message has
+    /// no `task_id`).
+    Ask,
+    /// ✅ The task is done: `text` is its result; Close, or reply to ask for a change.
+    Result,
+    /// ⏸️ The task stopped: `text` is why (`Failed: …` when it failed); Resume or Restart.
+    Stop,
+}
+
+/// A task event in a channel's feed. The host edits the same message (same id) when the person
+/// acts, so every copy settles together: `settled` is then the one line that stays, and the
+/// item draws no actions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedItem {
+    pub kind: ItemKind,
+    /// For [`ItemKind::Ask`]: the ask it shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_id: Option<String>,
+    /// For [`ItemKind::Result`]: files the task changed, relative to the channel folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub documents: Vec<String>,
+    /// Set once acted on, such as "✓ You approved for this task".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled: Option<String>,
 }
 
 /// Where a message lives.
