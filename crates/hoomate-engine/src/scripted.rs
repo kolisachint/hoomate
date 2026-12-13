@@ -1,17 +1,18 @@
 //! A fake engine for demos and tests. A worker reads, asks to write two files, and finishes;
-//! replies are answered with one line. A channel's coordinator hands every ask to a task, the
-//! way the real one hands over real work. Steps are spaced by `pace` so a demo can be watched.
+//! replies are answered with one line. A channel's agent hands every ask to a task with the
+//! `task_start` tool, the way the real one hands over real work. Steps are spaced by `pace` so a demo can be watched.
 
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Duration;
 
-use hoomate_protocol::{Ask, AskKind, SessionRef};
+use hoomate_protocol::{Ask, AskKind, AskOption, OptionStyle, SessionRef};
+use serde_json::json;
 
 use crate::{
     APPROVE, APPROVE_TASK, DECLINE, Engine, EngineError, EngineEvent, Role, TaskBrief,
-    approval_options,
+    approval_options, tools,
 };
 
 pub struct ScriptedEngine {
@@ -20,6 +21,12 @@ pub struct ScriptedEngine {
     /// task id -> (open ask id, title).
     open: HashMap<String, (Option<String>, String)>,
     next: u64,
+    /// tool call id -> (channel key, what the agent says once it is answered).
+    calls: HashMap<String, (String, String)>,
+    /// task id -> its folder.
+    folders: HashMap<String, String>,
+    /// The channel agent's open "Start a task?" question: (channel key, ask id, the words).
+    pending_ask: Option<(String, String, String)>,
 }
 
 impl ScriptedEngine {
@@ -29,6 +36,9 @@ impl ScriptedEngine {
             pace,
             open: HashMap::new(),
             next: 0,
+            calls: HashMap::new(),
+            folders: HashMap::new(),
+            pending_ask: None,
         }
     }
 
@@ -59,6 +69,7 @@ impl ScriptedEngine {
         let t = brief.task_id.clone();
         self.open
             .insert(t.clone(), (Some(ask_id.clone()), brief.title.clone()));
+        self.folders.insert(t.clone(), brief.folder.clone());
         self.later(vec![
             EngineEvent::Started {
                 task_id: t.clone(),
@@ -104,13 +115,14 @@ impl ScriptedEngine {
         Ok(())
     }
 
-    /// The demo coordinator: one line, and the ask handed to a task.
+    /// The demo channel agent: hands the ask to a task with `task_start` (or `task_message` for
+    /// "Also …" with an open task), and says one line once the host answers the call. When the
+    /// host's context says to ask first, it asks "Start a task" or "Just answer".
     fn coordinate(&mut self, brief: TaskBrief) -> Result<(), EngineError> {
         let key = brief.task_id.clone();
-        let mut steps = Vec::new();
         if !self.open.contains_key(&key) {
             self.open.insert(key.clone(), (None, brief.title.clone()));
-            steps.push(EngineEvent::Started {
+            let _ = self.events.send(EngineEvent::Started {
                 task_id: key.clone(),
                 session: SessionRef {
                     id: format!("demo-{key}"),
@@ -120,41 +132,107 @@ impl ScriptedEngine {
             });
         }
         // The host puts its context block first; the person's words follow it.
-        let asked = match brief.prompt.split_once("</context>") {
-            Some((_, words)) => words.trim(),
-            None => brief.prompt.trim(),
+        let (context, asked) = match brief.prompt.split_once("</context>") {
+            Some((c, words)) => (c, words.trim()),
+            None => ("", brief.prompt.trim()),
         };
-        let title = asked.lines().next().unwrap_or("").trim();
+        let asked = asked.to_string();
+        if context.contains(ANSWER_ONLY) {
+            return self.say(&key, format!("Here's a short answer about \"{asked}\"."));
+        }
+        if context.contains(ASK_FIRST) {
+            self.next += 1;
+            let ask_id = format!("ask{}", self.next);
+            self.pending_ask = Some((key.clone(), ask_id.clone(), asked));
+            let _ = self.events.send(EngineEvent::Asks {
+                task_id: key,
+                ask: Ask {
+                    id: ask_id,
+                    kind: AskKind::Input,
+                    question: "Start a task for this?".into(),
+                    detail: String::new(),
+                    options: vec![
+                        AskOption {
+                            id: "o0".into(),
+                            label: "Start a task".into(),
+                            style: OptionStyle::Primary,
+                        },
+                        AskOption {
+                            id: "o1".into(),
+                            label: "Just answer".into(),
+                            style: OptionStyle::Default,
+                        },
+                    ],
+                },
+            });
+            return Ok(());
+        }
         // "Also …" adds to the newest open task, when there is one.
-        let newest = brief
-            .prompt
+        let newest = context
             .lines()
             .find_map(|l| l.strip_prefix("- [")?.split_once(']'))
             .map(|(id, _)| id.to_string());
-        let text = match newest {
-            Some(id) if asked.to_lowercase().starts_with("also") => {
-                format!("I'll add that to the task.\n<reply task=\"{id}\">{asked}</reply>")
-            }
-            _ => format!(
-                "I'll hand this to a task.\n<task title=\"{}\">{asked}</task>",
-                title.replace('"', "'")
+        match newest {
+            Some(id) if asked.to_lowercase().starts_with("also") => self.call(
+                &key,
+                tools::TASK_MESSAGE,
+                json!({"task_id": id, "text": asked}),
+                "I've passed that on to the task.",
             ),
-        };
-        steps.push(EngineEvent::Said {
-            task_id: key.clone(),
+            _ => self.start_task(&key, &asked),
+        }
+    }
+
+    fn start_task(&mut self, key: &str, asked: &str) -> Result<(), EngineError> {
+        let title = asked.lines().next().unwrap_or("").trim().to_string();
+        self.call(
+            key,
+            tools::TASK_START,
+            json!({"title": title, "brief": asked}),
+            "I've started a task for this.",
+        )
+    }
+
+    fn call(
+        &mut self,
+        key: &str,
+        tool: &str,
+        arguments: serde_json::Value,
+        then: &str,
+    ) -> Result<(), EngineError> {
+        self.next += 1;
+        let call_id = format!("call{}", self.next);
+        self.calls
+            .insert(call_id.clone(), (key.to_string(), then.to_string()));
+        let _ = self.events.send(EngineEvent::ToolCall {
+            task_id: key.to_string(),
+            call_id,
+            tool: tool.into(),
+            arguments,
+        });
+        Ok(())
+    }
+
+    /// One line from the channel agent, and its turn ends. It answers at once: the demo's pace
+    /// is for the workers.
+    fn say(&mut self, key: &str, text: String) -> Result<(), EngineError> {
+        let _ = self.events.send(EngineEvent::Said {
+            task_id: key.into(),
             text,
         });
-        steps.push(EngineEvent::Finished {
-            task_id: key,
+        let _ = self.events.send(EngineEvent::Finished {
+            task_id: key.into(),
             result: Ok(()),
         });
-        // The coordinator answers at once: the demo's pace is for the workers.
-        for e in steps {
-            let _ = self.events.send(e);
-        }
         Ok(())
     }
 }
+
+/// What the host's context says when the person chose "Just answer". The scripted agent looks
+/// for these words; the real one reads them.
+pub const ANSWER_ONLY: &str = "Answer this yourself: do not start a task.";
+/// What the host's context says when tasks may not start without asking.
+pub const ASK_FIRST: &str = "Before you start a task, ask the person";
 
 impl Engine for ScriptedEngine {
     fn send(&mut self, brief: TaskBrief) -> Result<(), EngineError> {
@@ -171,7 +249,48 @@ impl Engine for ScriptedEngine {
         self.open.remove(task_id);
     }
 
+    fn answer_text(&mut self, task_id: &str, ask_id: &str, text: &str) -> Result<(), EngineError> {
+        match self.pending_ask.take() {
+            Some((key, id, _)) if key == task_id && id == ask_id => {
+                self.say(&key, format!("Noted: {text}"))
+            }
+            other => {
+                self.pending_ask = other;
+                Err(EngineError("that question was already settled".into()))
+            }
+        }
+    }
+
+    fn tool_result(
+        &mut self,
+        task_id: &str,
+        call_id: &str,
+        _text: &str,
+        success: bool,
+    ) -> Result<(), EngineError> {
+        let (key, then) = self
+            .calls
+            .remove(call_id)
+            .filter(|(k, _)| k == task_id)
+            .ok_or_else(|| EngineError("that tool call was already answered".into()))?;
+        let line = if success {
+            then
+        } else {
+            "That didn't work.".to_string()
+        };
+        self.say(&key, line)
+    }
+
     fn answer(&mut self, task_id: &str, ask_id: &str, option_id: &str) -> Result<(), EngineError> {
+        if let Some((key, id, words)) = self.pending_ask.take() {
+            if key == task_id && id == ask_id {
+                return match option_id {
+                    "o0" => self.start_task(&key, &words),
+                    _ => self.say(&key, format!("Here's a short answer about \"{words}\".")),
+                };
+            }
+            self.pending_ask = Some((key, id, words));
+        }
         let Some((open, _)) = self.open.get_mut(task_id) else {
             return Err(EngineError("this task has no worker".into()));
         };
@@ -180,11 +299,16 @@ impl Engine for ScriptedEngine {
         }
         *open = None;
         let t = task_id.to_string();
+        let folder = self.folders.get(task_id).cloned().unwrap_or_default();
         let steps = match option_id {
             APPROVE | APPROVE_TASK => vec![
                 EngineEvent::Did {
                     task_id: t.clone(),
                     text: "Changed 2 files: notes.md, plan.md".into(),
+                },
+                EngineEvent::Wrote {
+                    task_id: t.clone(),
+                    paths: vec![format!("{folder}/notes.md"), format!("{folder}/plan.md")],
                 },
                 EngineEvent::Said {
                     task_id: t.clone(),
@@ -247,46 +371,71 @@ mod tests {
     }
 
     #[test]
-    fn the_coordinator_hands_the_ask_to_a_task() {
+    fn the_channel_agent_hands_the_ask_to_a_task() {
         let (tx, rx) = mpsc::channel();
         let mut e = ScriptedEngine::new(tx, Duration::from_secs(60));
-        e.send(TaskBrief {
+        let brief = |prompt: &str| TaskBrief {
             task_id: "channel:c1".into(),
             title: "Home".into(),
             folder: "/w".into(),
-            prompt: "<context>\nNo tasks yet.\n</context>\n\nPlan the trip".into(),
+            prompt: prompt.into(),
             role: Role::Coordinator,
             resume: None,
-        })
+        };
+        e.send(brief(
+            "<context>\nNo tasks yet.\n</context>\n\nPlan the trip",
+        ))
         .unwrap();
         let got: Vec<_> = rx.try_iter().collect();
-        assert_eq!(got.len(), 3, "{got:?}");
-        let EngineEvent::Said { text, .. } = &got[1] else {
-            panic!()
+        assert_eq!(got.len(), 2, "{got:?}");
+        let EngineEvent::ToolCall {
+            call_id,
+            tool,
+            arguments,
+            ..
+        } = &got[1]
+        else {
+            panic!("{got:?}")
         };
+        assert_eq!(tool, tools::TASK_START);
+        assert_eq!(arguments["title"], "Plan the trip");
+        // The turn waits for the host's answer.
+        e.tool_result("channel:c1", call_id, "Started task t1", true)
+            .unwrap();
+        let got: Vec<_> = rx.try_iter().collect();
         assert!(
-            text.ends_with("<task title=\"Plan the trip\">Plan the trip</task>"),
-            "{text}"
+            matches!(&got[1], EngineEvent::Finished { result: Ok(()), .. }),
+            "{got:?}"
         );
+        assert!(e.tool_result("channel:c1", call_id, "", true).is_err());
 
         // "Also …" with an open task in the context adds to that task.
-        e.send(TaskBrief {
-            prompt: "<context>\nOpen tasks in this channel, newest first:\n- [t7] Plan the trip (Working)\n</context>\n\nAlso book a car".into(),
-            task_id: "channel:c1".into(),
-            title: "Home".into(),
-            folder: "/w".into(),
-            role: Role::Coordinator,
-            resume: None,
-        })
-        .unwrap();
-        let said = rx.try_iter().find_map(|e| match e {
-            EngineEvent::Said { text, .. } => Some(text),
+        e.send(brief("<context>\nOpen tasks in this channel, newest first:\n- [t7] Plan the trip (Working)\n</context>\n\nAlso book a car")).unwrap();
+        let call = rx.try_iter().find_map(|e| match e {
+            EngineEvent::ToolCall {
+                tool, arguments, ..
+            } => Some((tool, arguments)),
             _ => None,
         });
-        assert!(
-            said.as_deref()
-                .is_some_and(|t| t.ends_with("<reply task=\"t7\">Also book a car</reply>")),
-            "{said:?}"
-        );
+        let (tool, args) = call.unwrap();
+        assert_eq!(tool, tools::TASK_MESSAGE);
+        assert_eq!(args["task_id"], "t7");
+
+        // Asked to ask first, it offers the two choices.
+        e.send(brief(&format!(
+            "<context>\n{ASK_FIRST}.\n</context>\n\nTidy the notes"
+        )))
+        .unwrap();
+        let ask = rx.try_iter().find_map(|e| match e {
+            EngineEvent::Asks { ask, .. } => Some(ask),
+            _ => None,
+        });
+        let ask = ask.unwrap();
+        assert_eq!(ask.options[1].label, "Just answer");
+        e.answer("channel:c1", &ask.id, "o1").unwrap();
+        assert!(matches!(
+            rx.try_iter().last(),
+            Some(EngineEvent::Finished { .. })
+        ));
     }
 }

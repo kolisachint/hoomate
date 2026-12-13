@@ -7,7 +7,10 @@
 //! the same thread, and after a restart the thread is reopened with `thread/resume`. The thread's
 //! `sessionId` is what `hoocode --session` opens. Approval requests become the task's ask with
 //! three buttons; the answer goes back as the request's result (`accept`, `acceptForSession` or
-//! `decline`).
+//! `decline`). The model's questions (`item/tool/requestUserInput`, asked for with
+//! `capabilities.requestUserInput` at `initialize`) become one ask per question, its options as
+//! buttons. A channel agent's thread gets hoomate's own tools ([`crate::channel_tools`]) as
+//! `dynamicTools`, a read-only sandbox, and each call comes back as [`EngineEvent::ToolCall`].
 //!
 //! A session that has been idle for a while (no running turn, no open question; 30 minutes by
 //! default) is closed with `thread/unsubscribe`, and a folder's app-server stops once none of its
@@ -22,14 +25,109 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use hoomate_protocol::{Ask, AskKind, SessionRef};
+use hoomate_protocol::{Ask, AskKind, AskOption, OptionStyle, SessionRef};
 use serde_json::{Value, json};
 
 use crate::appserver::{Connection, Incoming};
 use crate::{
     APPROVE, APPROVE_TASK, DECLINE, Engine, EngineError, EngineEvent, REOPEN_FAILED, Role,
-    TaskBrief, approval_options,
+    TaskBrief, approval_options, channel_tools,
 };
+
+/// An ask the person has not answered yet.
+struct Open {
+    task: String,
+    /// The server request's id: answered when the ask settles.
+    request: Value,
+    what: Pending,
+}
+
+enum Pending {
+    Approval,
+    /// One question of a `requestUserInput` request. The questions go one at a time; the
+    /// request is answered after the last.
+    Question {
+        questions: Vec<Question>,
+        at: usize,
+        answers: serde_json::Map<String, Value>,
+    },
+}
+
+struct Question {
+    id: String,
+    header: String,
+    text: String,
+    /// (label, description, recommended)
+    options: Vec<(String, String, bool)>,
+}
+
+impl Question {
+    fn parse(v: &Value) -> Option<Question> {
+        let str_of = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
+        let options = v
+            .get("options")
+            .and_then(Value::as_array)
+            .map(|o| {
+                o.iter()
+                    .filter_map(|o| {
+                        let label = o.get("label").and_then(Value::as_str)?.to_string();
+                        let desc = o.get("description").and_then(Value::as_str).unwrap_or("");
+                        let rec = o.get("recommended").and_then(Value::as_bool) == Some(true);
+                        Some((label, desc.trim().to_string(), rec))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Question {
+            id: v.get("id").and_then(Value::as_str)?.to_string(),
+            header: str_of("header"),
+            text: str_of("question"),
+            options,
+        })
+    }
+
+    fn ask(&self, id: String) -> Ask {
+        let (question, mut detail) = match (self.header.is_empty(), self.text.is_empty()) {
+            (false, false) if self.header != self.text => (self.header.clone(), self.text.clone()),
+            (true, _) => (self.text.clone(), String::new()),
+            _ => (self.header.clone(), String::new()),
+        };
+        for (label, desc, _) in &self.options {
+            if !desc.is_empty() {
+                if !detail.is_empty() {
+                    detail.push('\n');
+                }
+                detail.push_str(&format!("{label}: {desc}"));
+            }
+        }
+        Ask {
+            id,
+            kind: AskKind::Input,
+            question,
+            detail,
+            options: self
+                .options
+                .iter()
+                .enumerate()
+                .map(|(i, (label, _, rec))| AskOption {
+                    id: format!("o{i}"),
+                    label: label.clone(),
+                    style: if *rec {
+                        OptionStyle::Primary
+                    } else {
+                        OptionStyle::Default
+                    },
+                })
+                .collect(),
+        }
+    }
+}
 
 /// Where a task's work stands, as the reader thread and the engine both see it.
 #[derive(Default)]
@@ -40,9 +138,11 @@ struct Book {
     threads: HashMap<String, (String, String)>,
     /// task id -> the running turn's id.
     turns: HashMap<String, String>,
-    /// ask id -> (task id, the server request's id).
-    asks: HashMap<String, (String, Value)>,
+    /// ask id -> what it answers.
+    asks: HashMap<String, Open>,
     next_ask: u64,
+    /// tool call id -> (task id, the server request's id).
+    calls: HashMap<String, (String, Value)>,
     /// task id -> when its session last did something.
     used: HashMap<String, Instant>,
 }
@@ -57,7 +157,8 @@ impl Book {
         self.threads
             .keys()
             .filter(|t| !self.turns.contains_key(*t))
-            .filter(|t| !self.asks.values().any(|(owner, _)| owner == *t))
+            .filter(|t| !self.asks.values().any(|o| o.task == **t))
+            .filter(|t| !self.calls.values().any(|(owner, _)| owner == *t))
             .filter(|t| self.used.get(*t).is_none_or(|at| *at <= before))
             .cloned()
             .collect()
@@ -71,6 +172,11 @@ impl Book {
         self.turns.remove(task_id);
         self.used.remove(task_id);
         gone
+    }
+
+    fn new_ask_id(&mut self) -> String {
+        self.next_ask += 1;
+        format!("ask{}", self.next_ask)
     }
 }
 
@@ -167,7 +273,10 @@ impl HoocodeEngine {
             (self.spawner)(folder, handler).map_err(|e| EngineError(e.to_string()))?;
         conn.request(
             "initialize",
-            json!({"clientInfo": {"name": "hoomate", "title": "hoomate", "version": env!("CARGO_PKG_VERSION")}}),
+            json!({
+                "clientInfo": {"name": "hoomate", "title": "hoomate", "version": env!("CARGO_PKG_VERSION")},
+                "capabilities": {"requestUserInput": true},
+            }),
         )
         .map_err(|e| EngineError(format!("hoocode would not start: {e}")))?;
         conn.notify("initialized", json!({}))
@@ -219,13 +328,105 @@ impl HoocodeEngine {
 }
 
 impl HoocodeEngine {
+    fn take_ask(&mut self, task_id: &str, ask_id: &str) -> Result<Open, EngineError> {
+        let mut b = lock(&self.book);
+        let open = b
+            .asks
+            .remove(ask_id)
+            .ok_or_else(|| EngineError("that question was already settled".into()))?;
+        if open.task != task_id {
+            b.asks.insert(ask_id.to_string(), open);
+            return Err(EngineError("that question belongs to another task".into()));
+        }
+        Ok(open)
+    }
+
+    fn put_back(&mut self, ask_id: &str, open: Open) {
+        lock(&self.book).asks.insert(ask_id.to_string(), open);
+    }
+
+    fn respond(
+        &mut self,
+        task_id: &str,
+        request: &Value,
+        result: Value,
+    ) -> Result<(), EngineError> {
+        let (_, folder) = self.thread_of(task_id)?;
+        let conn = self.server(&folder)?;
+        lock(&self.book).touch(task_id);
+        conn.respond(request, result)
+            .map_err(|e| EngineError(e.to_string()))
+    }
+
+    /// Records the answer to the question an ask stood for; asks the next question of the same
+    /// request, or answers the request after the last.
+    fn next_question(
+        &mut self,
+        task_id: &str,
+        open: Open,
+        answer: String,
+    ) -> Result<(), EngineError> {
+        let Pending::Question {
+            questions,
+            at,
+            mut answers,
+        } = open.what
+        else {
+            return Err(EngineError("that is not a question".into()));
+        };
+        answers.insert(questions[at].id.clone(), json!({ "answers": [answer] }));
+        let at = at + 1;
+        if at < questions.len() {
+            let ask = {
+                let mut b = lock(&self.book);
+                let id = b.new_ask_id();
+                let ask = questions[at].ask(id.clone());
+                b.asks.insert(
+                    id,
+                    Open {
+                        task: task_id.to_string(),
+                        request: open.request,
+                        what: Pending::Question {
+                            questions,
+                            at,
+                            answers,
+                        },
+                    },
+                );
+                ask
+            };
+            let _ = self.events.send(EngineEvent::Asks {
+                task_id: task_id.to_string(),
+                ask,
+            });
+            return Ok(());
+        }
+        self.respond(task_id, &open.request, json!({ "answers": answers }))
+    }
+
     /// Opens the conversation's session: reopens `brief.resume` when given (falling back to a
     /// new session if hoocode no longer has it), else starts a new one. Reports `Started`.
     fn open(&mut self, brief: &TaskBrief) -> Result<(), EngineError> {
         let conn = self.server(&brief.folder)?;
+        // A channel agent reads and calls hoomate's tools; it never changes the folder. Its tools
+        // and limits live in hoocode's memory only, so they go again with every resume.
+        let limits = match brief.role {
+            Role::Worker => json!({}),
+            Role::Coordinator => json!({
+                "dynamicTools": channel_tools(),
+                "sandbox": "read-only",
+                "approvalPolicy": "on-request",
+            }),
+        };
+        let with = |mut v: Value| {
+            if let (Some(o), Some(l)) = (v.as_object_mut(), limits.as_object()) {
+                o.extend(l.clone());
+            }
+            v
+        };
         let mut reopened = None;
         if let Some(thread) = brief.resume.as_deref().filter(|t| !t.is_empty()) {
-            match conn.request("thread/resume", json!({ "threadId": thread })) {
+            match conn.request("thread/resume", with(json!({ "threadId": thread }))) {
                 Ok(r) => reopened = Some(r),
                 Err(_) => {
                     let _ = self.events.send(EngineEvent::Did {
@@ -240,10 +441,10 @@ impl HoocodeEngine {
             None => conn
                 .request(
                     "thread/start",
-                    json!({
+                    with(json!({
                         "cwd": brief.folder,
                         "developerInstructions": instructions(brief),
-                    }),
+                    })),
                 )
                 .map_err(EngineError)?,
         };
@@ -287,17 +488,17 @@ fn instructions(brief: &TaskBrief) -> String {
             brief.title
         ),
         Role::Coordinator => format!(
-            "You are hoomate's coordinator for the channel \"{}\". The person talks to you here. \
+            "You are hoomate's channel agent for the channel \"{}\". The person talks to you here. \
              Answer questions and small asks yourself, in a few plain sentences. You may read files \
-             in this folder, but never change anything and never run commands that change things. \
-             When the person wants real work done (changing files, research that takes many steps, \
-             anything that runs for a while), hand it to a task: write the task on its own lines as \
-             <task title=\"a short title\">everything the worker needs to know to do it</task> \
-             and add one sentence for the person. Each message may carry a list of the channel's \
-             tasks and where they stand: use it to answer questions about them. When the person \
-             adds to a task that is already open, pass it on with \
-             <reply task=\"the task's id\">what the worker needs to know</reply> \
-             instead of starting a new task.",
+             in this folder, but you cannot change anything. When the person wants real work done \
+             (changing files, research that takes many steps, anything that runs for a while), \
+             start a task with the task_start tool and tell the person in one sentence. Each \
+             message carries a list of the channel's tasks and where they stand: use it to answer \
+             questions about them. When the person adds to a task that is already open, pass it on \
+             with task_message instead of starting a new task; use task_stop and task_rename when \
+             asked. A task's questions and results reach the person in the channel by themselves, \
+             so don't repeat them. When the person has to choose, ask with your question tool, \
+             give the options and mark the one you would pick as recommended.",
             brief.title
         ),
     }
@@ -317,24 +518,69 @@ impl Engine for HoocodeEngine {
     }
 
     fn answer(&mut self, task_id: &str, ask_id: &str, option_id: &str) -> Result<(), EngineError> {
-        let decision = match option_id {
-            APPROVE => "accept",
-            APPROVE_TASK => "acceptForSession",
-            DECLINE => "decline",
-            other => return Err(EngineError(format!("unknown answer {other}"))),
-        };
-        let (owner, request) = lock(&self.book)
-            .asks
-            .remove(ask_id)
-            .ok_or_else(|| EngineError("that question was already settled".into()))?;
-        if owner != task_id {
-            return Err(EngineError("that question belongs to another task".into()));
+        let open = self.take_ask(task_id, ask_id)?;
+        match open.what {
+            Pending::Approval => {
+                let decision = match option_id {
+                    APPROVE => "accept",
+                    APPROVE_TASK => "acceptForSession",
+                    DECLINE => "decline",
+                    other => {
+                        self.put_back(ask_id, open);
+                        return Err(EngineError(format!("unknown answer {other}")));
+                    }
+                };
+                self.respond(task_id, &open.request, json!({"decision": decision}))
+            }
+            Pending::Question {
+                ref questions, at, ..
+            } => {
+                let label = option_id
+                    .strip_prefix('o')
+                    .and_then(|i| i.parse::<usize>().ok())
+                    .and_then(|i| questions[at].options.get(i))
+                    .map(|(l, _, _)| l.clone());
+                match label {
+                    Some(label) => self.next_question(task_id, open, label),
+                    None => {
+                        self.put_back(ask_id, open);
+                        Err(EngineError(format!("unknown answer {option_id}")))
+                    }
+                }
+            }
         }
-        let (_, folder) = self.thread_of(task_id)?;
-        let conn = self.server(&folder)?;
-        lock(&self.book).touch(task_id);
-        conn.respond(&request, json!({"decision": decision}))
-            .map_err(|e| EngineError(e.to_string()))
+    }
+
+    fn answer_text(&mut self, task_id: &str, ask_id: &str, text: &str) -> Result<(), EngineError> {
+        let open = self.take_ask(task_id, ask_id)?;
+        if matches!(open.what, Pending::Approval) {
+            self.put_back(ask_id, open);
+            return Err(EngineError(
+                "this asks for Approve or Decline, not words".into(),
+            ));
+        }
+        self.next_question(task_id, open, text.to_string())
+    }
+
+    fn tool_result(
+        &mut self,
+        task_id: &str,
+        call_id: &str,
+        text: &str,
+        success: bool,
+    ) -> Result<(), EngineError> {
+        let (owner, request) = lock(&self.book)
+            .calls
+            .remove(call_id)
+            .ok_or_else(|| EngineError("that tool call was already answered".into()))?;
+        if owner != task_id {
+            return Err(EngineError("that tool call belongs to another task".into()));
+        }
+        self.respond(
+            task_id,
+            &request,
+            json!({"contentItems": [{"type": "inputText", "text": text}], "success": success}),
+        )
     }
 
     fn close_idle(&mut self) {
@@ -399,10 +645,13 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                     }
                 }
                 "item/completed" => {
-                    if let Some(e) =
-                        describe_item(&task_id, params.get("item").unwrap_or(&Value::Null))
-                    {
+                    let item = params.get("item").unwrap_or(&Value::Null);
+                    if let Some(e) = describe_item(&task_id, item) {
                         send(e);
+                    }
+                    let paths = written(item);
+                    if !paths.is_empty() {
+                        send(EngineEvent::Wrote { task_id, paths });
                     }
                 }
                 "turn/completed" => {
@@ -445,10 +694,11 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                 "serverRequest/resolved" => {
                     let id = params.get("requestId").cloned().unwrap_or(Value::Null);
                     let mut b = lock(book);
+                    b.calls.retain(|_, (t, r)| !(*t == task_id && *r == id));
                     let settled: Vec<String> = b
                         .asks
                         .iter()
-                        .filter(|(_, (t, r))| *t == task_id && *r == id)
+                        .filter(|(_, o)| o.task == task_id && o.request == id)
                         .map(|(a, _)| a.clone())
                         .collect();
                     for a in settled {
@@ -467,6 +717,57 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                 return;
             };
             let (question, detail) = match method.as_str() {
+                "item/tool/call" => {
+                    let call_id = params
+                        .get("callId")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    lock(book)
+                        .calls
+                        .insert(call_id.clone(), (task_id.clone(), id));
+                    send(EngineEvent::ToolCall {
+                        task_id,
+                        call_id,
+                        tool: params
+                            .get("tool")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                        arguments: params.get("arguments").cloned().unwrap_or(Value::Null),
+                    });
+                    return;
+                }
+                "item/tool/requestUserInput" => {
+                    let questions: Vec<Question> = params
+                        .get("questions")
+                        .and_then(Value::as_array)
+                        .map(|q| q.iter().filter_map(Question::parse).collect())
+                        .unwrap_or_default();
+                    if questions.is_empty() {
+                        return;
+                    }
+                    let ask = {
+                        let mut b = lock(book);
+                        let ask_id = b.new_ask_id();
+                        let ask = questions[0].ask(ask_id.clone());
+                        b.asks.insert(
+                            ask_id,
+                            Open {
+                                task: task_id.clone(),
+                                request: id,
+                                what: Pending::Question {
+                                    questions,
+                                    at: 0,
+                                    answers: serde_json::Map::new(),
+                                },
+                            },
+                        );
+                        ask
+                    };
+                    send(EngineEvent::Asks { task_id, ask });
+                    return;
+                }
                 "item/commandExecution/requestApproval" => {
                     let cmd = params
                         .get("command")
@@ -501,9 +802,15 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
             };
             let ask_id = {
                 let mut b = lock(book);
-                b.next_ask += 1;
-                let ask_id = format!("ask{}", b.next_ask);
-                b.asks.insert(ask_id.clone(), (task_id.clone(), id));
+                let ask_id = b.new_ask_id();
+                b.asks.insert(
+                    ask_id.clone(),
+                    Open {
+                        task: task_id.clone(),
+                        request: id,
+                        what: Pending::Approval,
+                    },
+                );
                 ask_id
             };
             send(EngineEvent::Asks {
@@ -526,6 +833,26 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                 .map(|(t, _)| t.clone())
                 .collect();
             for task_id in tasks {
+                let gone: Vec<String> = {
+                    let mut b = lock(book);
+                    b.calls.retain(|_, (t, _)| *t != task_id);
+                    let asks: Vec<String> = b
+                        .asks
+                        .iter()
+                        .filter(|(_, o)| o.task == task_id)
+                        .map(|(a, _)| a.clone())
+                        .collect();
+                    for a in &asks {
+                        b.asks.remove(a);
+                    }
+                    asks
+                };
+                for ask_id in gone {
+                    send(EngineEvent::AskSettled {
+                        task_id: task_id.clone(),
+                        ask_id,
+                    });
+                }
                 if lock(book).turns.remove(&task_id).is_some() {
                     send(EngineEvent::Finished {
                         task_id,
@@ -535,6 +862,29 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
             }
         }
     }
+}
+
+/// The files a finished item wrote or changed.
+fn written(item: &Value) -> Vec<String> {
+    if item.get("type").and_then(Value::as_str) != Some("fileChange")
+        || item.get("status").and_then(Value::as_str) != Some("completed")
+    {
+        return Vec::new();
+    }
+    item.get("changes")
+        .and_then(Value::as_array)
+        .map(|c| {
+            c.iter()
+                .filter(|c| c.pointer("/kind/type").and_then(Value::as_str) != Some("delete"))
+                .filter_map(|c| {
+                    c.pointer("/kind/movePath")
+                        .and_then(Value::as_str)
+                        .or_else(|| c.get("path").and_then(Value::as_str))
+                })
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// A finished item as one line for the task's thread.
@@ -879,16 +1229,19 @@ mod tests {
         let init = s.next();
         s.send(json!({"jsonrpc":"2.0","id":init["id"],"result":{}}));
         assert_eq!(s.next()["method"], "initialized");
+        assert_eq!(init["params"]["capabilities"]["requestUserInput"], true);
         let resume = s.next();
         assert_eq!(resume["method"], "thread/resume");
+        // A channel agent's tools and limits go with the resume too.
+        assert_eq!(resume["params"]["dynamicTools"][0]["name"], "task_start");
+        assert_eq!(resume["params"]["sandbox"], "read-only");
         s.send(json!({"jsonrpc":"2.0","id":resume["id"],"error":{"code":-32600,"message":"no such thread"}}));
         let start = s.next();
         assert_eq!(start["method"], "thread/start");
         let said = start["params"]["developerInstructions"].as_str().unwrap();
-        assert!(
-            said.contains("coordinator") && said.contains("<task title="),
-            "{said}"
-        );
+        assert!(said.contains("task_start"), "{said}");
+        assert_eq!(start["params"]["dynamicTools"].as_array().unwrap().len(), 5);
+        assert_eq!(start["params"]["sandbox"], "read-only");
         s.send(json!({"jsonrpc":"2.0","id":start["id"],"result":{"thread":{"id":"th2"}}}));
         let turn = s.next();
         assert_eq!(turn["method"], "turn/start");
@@ -905,6 +1258,110 @@ mod tests {
             panic!("expected Started")
         };
         assert_eq!(session.thread, "th2");
+    }
+
+    /// Opens one conversation on a fresh fake server and returns the server.
+    fn opened(
+        eng: HoocodeEngine,
+        servers: &mpsc::Receiver<Fake>,
+        role: Role,
+    ) -> (HoocodeEngine, Fake) {
+        let mut eng = eng;
+        let brief = TaskBrief {
+            task_id: if role == Role::Coordinator {
+                "channel:c1".into()
+            } else {
+                "t1".into()
+            },
+            title: "Home".into(),
+            folder: "/w".into(),
+            prompt: "go".into(),
+            role,
+            resume: None,
+        };
+        let starter = thread::spawn(move || {
+            let r = eng.send(brief);
+            (eng, r)
+        });
+        let server = servers.recv_timeout(Duration::from_secs(5)).unwrap();
+        let handle = serve(
+            server,
+            vec![
+                ("initialize", json!({})),
+                ("initialized", json!(null)),
+                ("thread/start", json!({"thread":{"id":"th1"}})),
+                ("turn/start", json!({"turn":{"id":"u1"}})),
+            ],
+        );
+        let (eng, r) = starter.join().unwrap();
+        r.unwrap();
+        (eng, handle.join().unwrap())
+    }
+
+    #[test]
+    fn a_channel_agent_calls_hoomates_tools() {
+        let (eng, events, servers) = engine();
+        let (mut eng, mut server) = opened(eng, &servers, Role::Coordinator);
+        let _started = events.recv().unwrap();
+        server.send(json!({"jsonrpc":"2.0","id":11,"method":"item/tool/call","params":{"threadId":"th1","turnId":"u1",
+            "callId":"c9","namespace":null,"tool":"task_start","arguments":{"title":"Plan","brief":"Plan it"}}}));
+        let EngineEvent::ToolCall {
+            task_id,
+            call_id,
+            tool,
+            arguments,
+        } = events.recv().unwrap()
+        else {
+            panic!("expected a tool call")
+        };
+        assert_eq!(
+            (task_id.as_str(), call_id.as_str(), tool.as_str()),
+            ("channel:c1", "c9", "task_start")
+        );
+        assert_eq!(arguments["brief"], "Plan it");
+        // A session waiting on a tool call is not idle.
+        assert_eq!(lock(&eng.book).idle(Instant::now()), Vec::<String>::new());
+        eng.tool_result("channel:c1", "c9", "Started task t3", true)
+            .unwrap();
+        let resp = server.next();
+        assert_eq!(resp["id"], 11);
+        assert_eq!(resp["result"]["success"], true);
+        assert_eq!(resp["result"]["contentItems"][0]["text"], "Started task t3");
+        assert!(eng.tool_result("channel:c1", "c9", "again", true).is_err());
+    }
+
+    #[test]
+    fn questions_go_one_at_a_time() {
+        let (eng, events, servers) = engine();
+        let (mut eng, mut server) = opened(eng, &servers, Role::Worker);
+        let _started = events.recv().unwrap();
+        server.send(json!({"jsonrpc":"2.0","id":12,"method":"item/tool/requestUserInput","params":{"threadId":"th1","turnId":"u1",
+            "itemId":"q","isBlocking":true,"autoResolutionMs":null,"questions":[
+                {"id":"q0","header":"Which kit?","question":"Which seed kit should I order?","isOther":true,"isSecret":false,
+                 "options":[{"label":"Herbs","description":"Basil and thyme"},{"label":"Tomatoes","recommended":true}]},
+                {"id":"q1","header":"Where to?","question":"Where to?","isOther":true,"isSecret":false,"options":null}]}}));
+        let EngineEvent::Asks { ask, .. } = events.recv().unwrap() else {
+            panic!("expected an ask")
+        };
+        assert_eq!(ask.kind, AskKind::Input);
+        assert_eq!(ask.question, "Which kit?");
+        assert_eq!(
+            ask.detail,
+            "Which seed kit should I order?\nHerbs: Basil and thyme"
+        );
+        assert_eq!(ask.options[1].style, OptionStyle::Primary);
+        assert!(eng.answer("t1", &ask.id, APPROVE).is_err());
+        eng.answer("t1", &ask.id, "o1").unwrap();
+        let EngineEvent::Asks { ask: next, .. } = events.recv().unwrap() else {
+            panic!("expected the second question")
+        };
+        assert_eq!(next.question, "Where to?");
+        assert!(next.options.is_empty());
+        eng.answer_text("t1", &next.id, "The balcony").unwrap();
+        let resp = server.next();
+        assert_eq!(resp["id"], 12);
+        assert_eq!(resp["result"]["answers"]["q0"]["answers"][0], "Tomatoes");
+        assert_eq!(resp["result"]["answers"]["q1"]["answers"][0], "The balcony");
     }
 
     #[test]
@@ -927,6 +1384,19 @@ mod tests {
             })
         );
         assert_eq!(d(json!({"type":"reasoning"})), None);
+        assert_eq!(
+            written(&json!({"type":"fileChange","status":"completed","changes":[
+                {"path":"/w/a.md","kind":{"type":"add"}},
+                {"path":"/w/b.md","kind":{"type":"delete"}},
+                {"path":"/w/c.md","kind":{"type":"update","movePath":"/w/d.md"}}]})),
+            vec!["/w/a.md".to_string(), "/w/d.md".to_string()]
+        );
+        assert!(
+            written(
+                &json!({"type":"fileChange","status":"declined","changes":[{"path":"/w/a.md"}]})
+            )
+            .is_empty()
+        );
         assert_eq!(d(json!({"type":"agentMessage","text":"  "})), None);
     }
 }
