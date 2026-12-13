@@ -13,8 +13,13 @@ use std::sync::Arc;
 
 use hoomate_client::{Client, Event, Pairing, Status};
 use hoomate_core::tree::{self, Filter, NodeId, RowKind, TreeState};
-use hoomate_core::{Workspace, palette};
-use hoomate_protocol::{self as model, Author, ClientMessage, OptionStyle, Place, TaskState};
+use hoomate_core::{Workspace, feed, palette, sidebar};
+use hoomate_protocol::{
+    self as model, AskMode, Author, ClientMessage, OptionStyle, Place, TaskState,
+};
+
+mod v2;
+pub use v2::*;
 
 uniffi::setup_scaffolding!();
 
@@ -149,12 +154,16 @@ pub struct AskInfo {
     pub options: Vec<AnswerButton>,
     /// A look-over ask (finished work), not a question.
     pub review: bool,
+    /// The worker wants to run a command or change files (🔐), not a question (❓).
+    pub approval: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct StepInfo {
     pub text: String,
     pub done: bool,
+    /// hoocode's glyph: ✓ done, ◉ the step the worker is on, ○ to do, ⊗ where it stopped.
+    pub mark: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -164,6 +173,9 @@ pub struct TaskInfo {
     pub channel_name: String,
     pub title: String,
     pub state: TaskStatus,
+    /// 🔄 🙋 ⏸️ ✅
+    pub state_emoji: String,
+    /// "Working", "Queued", "Failed", "Closed" and so on.
     pub state_label: String,
     /// A finished task the person closed: it folds away in the tree.
     pub closed: bool,
@@ -174,6 +186,10 @@ pub struct TaskInfo {
     /// deferred), or None before the session exists.
     pub session_command: Option<String>,
     pub updated_at_ms: i64,
+    /// Working, but waiting in line for a free place.
+    pub queued: bool,
+    /// Why a Stopped task failed (`None` when the person stopped it).
+    pub failure: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -194,13 +210,22 @@ pub struct MessageInfo {
     pub task_id: Option<String>,
     /// True on the newest feed message about its task, where the task card is drawn.
     pub card: bool,
+    /// A task event drawn as an item with its actions (an ask, a result, a stop).
+    pub item: Option<ItemInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ChannelInfo {
     pub id: String,
     pub name: String,
+    /// The channel's emoji, or 📁 when the person picked none (🏠 for Home).
+    pub emoji: String,
+    pub description: String,
+    pub folder: String,
+    pub group_id: String,
     pub group_name: String,
+    /// The line under its row in the workspace list (filled by `groups`).
+    pub line: String,
     pub home: bool,
     /// Empty: the app's default.
     pub emoji: String,
@@ -355,14 +380,19 @@ impl HoomateClient {
 
     /// The channel's feed, oldest first.
     pub fn feed(&self, channel_id: String) -> Vec<MessageInfo> {
-        self.client
-            .with_workspace(|ws| messages(ws.messages(&Place::Channel(channel_id))))
+        self.client.with_workspace(|ws| {
+            messages(
+                ws,
+                Some(&channel_id),
+                ws.messages(&Place::Channel(channel_id.clone())),
+            )
+        })
     }
 
     /// The task's thread, oldest first.
     pub fn thread(&self, task_id: String) -> Vec<MessageInfo> {
         self.client
-            .with_workspace(|ws| messages(ws.messages(&Place::Task(task_id))))
+            .with_workspace(|ws| messages(ws, None, ws.messages(&Place::Task(task_id))))
     }
 
     /// Ask in a channel: the coordinator starts a task for it.
@@ -371,7 +401,7 @@ impl HoomateClient {
             channel_id,
             text,
             task_id: None,
-            mode: model::AskMode::Auto,
+            mode: AskMode::Auto,
         })
     }
 
@@ -525,7 +555,7 @@ fn tree_rows(ws: &Workspace, needs_you_only: bool, folded: &[String]) -> Vec<Tre
         .collect()
 }
 
-fn channel_info(ws: &Workspace, c: &model::Channel) -> ChannelInfo {
+pub(crate) fn channel_info(ws: &Workspace, c: &model::Channel) -> ChannelInfo {
     ChannelInfo {
         id: c.id.clone(),
         name: if c.home {
@@ -533,10 +563,19 @@ fn channel_info(ws: &Workspace, c: &model::Channel) -> ChannelInfo {
         } else {
             c.name.clone()
         },
+        emoji: if c.home {
+            "🏠".to_string()
+        } else {
+            Workspace::channel_emoji(c).to_string()
+        },
+        description: c.description.clone(),
+        folder: c.folder.clone(),
+        group_id: c.group_id.clone(),
         group_name: ws
             .group(&c.group_id)
             .map(|g| g.name.clone())
             .unwrap_or_default(),
+        line: c.description.clone(),
         home: c.home,
         emoji: c.emoji.clone(),
         description: c.description.clone(),
@@ -547,7 +586,7 @@ fn channel_info(ws: &Workspace, c: &model::Channel) -> ChannelInfo {
     }
 }
 
-fn task_info(ws: &Workspace, t: &model::Task) -> TaskInfo {
+pub(crate) fn task_info(ws: &Workspace, t: &model::Task) -> TaskInfo {
     TaskInfo {
         id: t.id.clone(),
         channel_id: t.channel_id.clone(),
@@ -557,46 +596,54 @@ fn task_info(ws: &Workspace, t: &model::Task) -> TaskInfo {
             .unwrap_or_default(),
         title: t.title.clone(),
         state: t.state.into(),
-        state_label: if t.closed {
-            "Closed".to_string()
-        } else {
-            t.state.label().to_string()
-        },
-        closed: t.closed,
+        state_emoji: sidebar::state_emoji(t.state).to_string(),
+        state_label: sidebar::state_label(t).to_string(),
         summary: t.summary.clone(),
-        ask: t.ask.as_ref().map(|a| AskInfo {
-            id: a.id.clone(),
-            question: a.question.clone(),
-            detail: a.detail.clone(),
-            options: a
-                .options
-                .iter()
-                .map(|o| AnswerButton {
-                    id: o.id.clone(),
-                    label: o.label.clone(),
-                    style: match o.style {
-                        OptionStyle::Primary => AnswerStyle::Primary,
-                        OptionStyle::Default => AnswerStyle::Default,
-                        OptionStyle::Danger => AnswerStyle::Danger,
-                    },
-                })
-                .collect(),
-            review: a.kind == model::AskKind::Review,
-        }),
-        steps: t
-            .steps
-            .iter()
-            .map(|s| StepInfo {
-                text: s.text.clone(),
-                done: s.done,
+        ask: t.ask.as_ref().map(ask_info),
+        steps: feed::checklist(t)
+            .into_iter()
+            .map(|(mark, text)| StepInfo {
+                text: text.to_string(),
+                done: mark == feed::Mark::Done,
+                mark: mark.glyph().to_string(),
             })
             .collect(),
         session_command: t.session.as_ref().map(|s| s.open_command()),
         updated_at_ms: t.updated_at,
+        closed: t.closed,
+        queued: t.queued,
+        failure: t.failure.clone(),
     }
 }
 
-fn messages(list: &[model::Message]) -> Vec<MessageInfo> {
+pub(crate) fn ask_info(a: &model::Ask) -> AskInfo {
+    AskInfo {
+        id: a.id.clone(),
+        question: a.question.clone(),
+        detail: a.detail.clone(),
+        options: a
+            .options
+            .iter()
+            .map(|o| AnswerButton {
+                id: o.id.clone(),
+                label: o.label.clone(),
+                style: match o.style {
+                    OptionStyle::Primary => AnswerStyle::Primary,
+                    OptionStyle::Default => AnswerStyle::Default,
+                    OptionStyle::Danger => AnswerStyle::Danger,
+                },
+            })
+            .collect(),
+        review: a.kind == model::AskKind::Review,
+        approval: a.kind == model::AskKind::Approval,
+    }
+}
+
+pub(crate) fn messages(
+    ws: &Workspace,
+    channel_id: Option<&str>,
+    list: &[model::Message],
+) -> Vec<MessageInfo> {
     let mut seen = std::collections::HashSet::new();
     let mut out: Vec<MessageInfo> = list
         .iter()
@@ -613,6 +660,7 @@ fn messages(list: &[model::Message]) -> Vec<MessageInfo> {
             at_ms: m.at,
             card: m.task_id.as_ref().is_some_and(|t| seen.insert(t.clone())),
             task_id: m.task_id.clone(),
+            item: channel_id.and_then(|c| item_info(ws, c, m)),
         })
         .collect();
     out.reverse();
@@ -730,7 +778,12 @@ mod tests {
             task_id: task.map(Into::into),
             item: None,
         };
-        let out = messages(&[m("a", Some("t")), m("b", None), m("c", Some("t"))]);
+        let ws = sample();
+        let out = messages(
+            &ws,
+            Some("garden"),
+            &[m("a", Some("t")), m("b", None), m("c", Some("t"))],
+        );
         assert_eq!(
             out.iter().map(|m| m.card).collect::<Vec<_>>(),
             vec![false, false, true]
