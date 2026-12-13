@@ -4,6 +4,7 @@
 //!   are still live, and the task it is about.
 //! - [`home`] and [`needs_you`]: the two views that repeat items from every channel. They hold the
 //!   very same messages, so an item settles everywhere at once.
+//! - [`open_ask`]: the ask the keys 1, 2 and 3 answer.
 //! - [`active`]: the channel's live tasks, for the tray above the composer.
 //! - [`checklist`]: a task's steps with hoocode's glyphs (✓ ◉ ○ ⊗).
 //! - [`thread`]: a task's conversation, with runs of tool activity folded into one block.
@@ -139,6 +140,34 @@ pub fn needs_you(ws: &Workspace) -> Vec<Entry<'_>> {
             .then(a.message.id.cmp(&b.message.id))
     });
     out
+}
+
+/// Who an ask belongs to, so the answer goes to the right place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskOwner {
+    Task(String),
+    /// The channel agent's own question.
+    Channel(String),
+}
+
+/// The ask that the keys 1, 2 and 3 answer: the open task's, else the oldest live ask in the
+/// view's `entries`.
+pub fn open_ask<'a>(
+    ws: &'a Workspace,
+    task: Option<&str>,
+    entries: &[Entry<'a>],
+) -> Option<(AskOwner, &'a Ask)> {
+    if let Some(t) = task.and_then(|id| ws.task(id)) {
+        return t.ask.as_ref().map(|a| (AskOwner::Task(t.id.clone()), a));
+    }
+    entries.iter().find_map(|e| {
+        let ask = e.item.as_ref()?.ask?;
+        let owner = match e.message.task_id.as_ref() {
+            Some(t) => AskOwner::Task(t.clone()),
+            None => AskOwner::Channel(e.channel.to_string()),
+        };
+        Some((owner, ask))
+    })
 }
 
 /// The channel's live tasks, for the Active tray: working (or in line), waiting on you, stopped.
@@ -304,6 +333,24 @@ mod tests {
         );
         post(&mut ws, "home", msg("h1", 4, None, None));
         ws
+    }
+
+    #[test]
+    fn the_keys_answer_the_open_task_first_then_the_oldest_waiting_ask() {
+        let mut ws = ws();
+        let feed = needs_you(&ws);
+        let (owner, a) = open_ask(&ws, None, &feed).unwrap();
+        assert_eq!((owner, a.id.as_str()), (AskOwner::Task("t2".into()), "a2"));
+        // An open task without an ask answers nothing, even with asks in the feed.
+        assert!(open_ask(&ws, Some("t4"), &feed).is_none());
+        // The channel agent's own question goes to the channel.
+        let mut home = ws.channel("home").unwrap().clone();
+        home.ask = Some(ask("c1"));
+        ws.apply_unchecked(Change::Channel { channel: home });
+        post(&mut ws, "home", msg("h2", 0, None, item(ItemKind::Ask, Some("c1"))));
+        let feed = needs_you(&ws);
+        let (owner, a) = open_ask(&ws, None, &feed).unwrap();
+        assert_eq!((owner, a.id.as_str()), (AskOwner::Channel("home".into()), "c1"));
     }
 
     #[test]
