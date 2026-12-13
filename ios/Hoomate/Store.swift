@@ -43,6 +43,9 @@ final class Store {
     /// Each channel's AGENTS.md as the host last sent it, by channel id.
     private(set) var instructions: [String: Instructions] = [:]
 
+    /// The document open in the viewer, and where its text stands.
+    private(set) var document: OpenedDocument?
+
     private var client: HoomateClient?
 
     /// `HOOMATE_THEME=light|dark` forces the appearance (the UI walk shoots both).
@@ -107,6 +110,14 @@ final class Store {
         case .refused(let reason): notice = reason
         case .instructions(let channel, let path, let text):
             instructions[channel] = Instructions(path: path, text: text)
+        case .document(let channel, let path, let text):
+            if document?.channel == channel, document?.path == path {
+                document?.state = .ready(text)
+            }
+        case .documentRefused(let channel, let path, let reason):
+            if document?.channel == channel, document?.path == path {
+                document?.state = .refused(reason)
+            }
         }
         revision &+= 1
     }
@@ -356,6 +367,19 @@ final class Store {
         run { try $0.writeInstructions(channelId: channel, text: text) }
     }
 
+    /// Opens a document of a channel's folder in the viewer: asks the host for its text.
+    func openDocument(channel: String, path: String) {
+        document = OpenedDocument(channel: channel, path: path, state: .loading)
+        if !run({ try $0.openDocument(channelId: channel, path: path) }) {
+            document?.state = .refused(notice ?? "not connected to the host")
+            notice = nil
+        }
+    }
+
+    func closeDocument() {
+        document = nil
+    }
+
     private func run(_ action: (HoomateClient) throws -> Void) -> Bool {
         guard let client else {
             notice = "Not paired with a host."
@@ -397,12 +421,36 @@ enum Heard: Sendable {
     case changed
     case refused(String)
     case instructions(channel: String, path: String, text: String)
+    case document(channel: String, path: String, text: String)
+    case documentRefused(channel: String, path: String, reason: String)
 }
 
 /// A channel's AGENTS.md: where it is and what it says.
 struct Instructions: Equatable {
     let path: String
     let text: String
+}
+
+/// A document open in the viewer (a result file in a channel's folder).
+struct OpenedDocument: Equatable {
+    enum State: Equatable {
+        case loading
+        case ready(String)
+        case refused(String)
+    }
+
+    let channel: String
+    /// Relative to the channel folder.
+    let path: String
+    var state: State
+
+    var text: String? {
+        if case .ready(let text) = state { return text }
+        return nil
+    }
+
+    var title: String { documentTitle(path: path, text: text) }
+    var isMarkdown: Bool { documentIsMarkdown(path: path) }
 }
 
 /// The core's listener. It is called on the client's own thread, so it hops to the main actor.
@@ -418,6 +466,12 @@ final class Bridge: ClientListener, @unchecked Sendable {
     func onRefused(reason: String) { send(.refused(reason)) }
     func onInstructions(channelId: String, path: String, text: String) {
         send(.instructions(channel: channelId, path: path, text: text))
+    }
+    func onDocument(channelId: String, path: String, text: String) {
+        send(.document(channel: channelId, path: path, text: text))
+    }
+    func onDocumentRefused(channelId: String, path: String, reason: String) {
+        send(.documentRefused(channel: channelId, path: path, reason: reason))
     }
 
     private func send(_ event: Heard) {

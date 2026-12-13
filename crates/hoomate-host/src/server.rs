@@ -23,6 +23,12 @@ pub enum Input {
     Client(ClientMessage, Option<Sender<HostMessage>>),
     /// hoocode's models, from the engine thread.
     Models(Vec<ModelChoice>),
+    /// A client opened a document: the answer goes to that client only.
+    OpenDocument {
+        channel_id: String,
+        path: String,
+        out: Sender<HostMessage>,
+    },
     Engine(EngineEvent),
     EngineFailed {
         task_id: String,
@@ -228,6 +234,11 @@ fn core(mut host: Host, rx: Receiver<Input>, name: String) {
                 }
             }
             Input::Models(models) => host.set_models(models),
+            Input::OpenDocument {
+                channel_id,
+                path,
+                out,
+            } => open_document(&host, channel_id, path, out),
             Input::Engine(e) => host.engine_event(e),
             Input::EngineFailed { task_id, error } => host.engine_failed(&task_id, &error),
             Input::Quit => break,
@@ -245,6 +256,36 @@ fn core(mut host: Host, rx: Receiver<Input>, name: String) {
         }
     }
     let _ = host.store.save();
+}
+
+/// Finds the channel's folder on the core thread, then reads the file on a short thread of its
+/// own, so a slow disk never holds up the core.
+fn open_document(host: &Host, channel_id: String, path: String, out: Sender<HostMessage>) {
+    let Some(folder) = host.store.ws.channel(&channel_id).map(|c| c.folder.clone()) else {
+        let _ = out.send(HostMessage::DocumentRefused {
+            channel_id,
+            path,
+            reason: "that channel is not there any more".into(),
+        });
+        return;
+    };
+    let _ = thread::Builder::new()
+        .name("hoomate-document".into())
+        .spawn(move || {
+            let m = match crate::documents::read(std::path::Path::new(&folder), &path) {
+                Ok(text) => HostMessage::Document {
+                    channel_id,
+                    path,
+                    text,
+                },
+                Err(e) => HostMessage::DocumentRefused {
+                    channel_id,
+                    path,
+                    reason: e.to_string(),
+                },
+            };
+            let _ = out.send(m);
+        });
 }
 
 /// One client connection: hello, then requests in and changes out.
@@ -313,6 +354,16 @@ fn serve(stream: TcpStream, token: &str, core: &Sender<Input>) -> io::Result<()>
                 let _ = pong_tx.send(HostMessage::Pong);
             }
             Ok(Some(ClientMessage::Hello { .. })) => {}
+            Ok(Some(ClientMessage::OpenDocument { channel_id, path })) => {
+                let input = Input::OpenDocument {
+                    channel_id,
+                    path,
+                    out: pong_tx.clone(),
+                };
+                if core.send(input).is_err() {
+                    break;
+                }
+            }
             Ok(Some(m)) => {
                 if core.send(Input::Client(m, Some(pong_tx.clone()))).is_err() {
                     break;

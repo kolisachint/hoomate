@@ -62,6 +62,18 @@ pub enum Event {
         path: String,
         text: String,
     },
+    /// The text of a document this client opened ([`Client::open_document`]).
+    Document {
+        channel_id: String,
+        path: String,
+        text: String,
+    },
+    /// A document this client opened could not be read; the reason is in plain words.
+    DocumentRefused {
+        channel_id: String,
+        path: String,
+        reason: String,
+    },
 }
 
 pub type Listener = Box<dyn Fn(Event) + Send + Sync>;
@@ -140,6 +152,15 @@ impl Client {
 
     pub fn pairing(&self) -> &Pairing {
         &self.shared.pairing
+    }
+
+    /// Asks the host for a document in a channel's folder. The answer comes to the listener as
+    /// [`Event::Document`] or [`Event::DocumentRefused`].
+    pub fn open_document(&self, channel_id: &str, path: &str) -> Result<(), SendError> {
+        self.send(&ClientMessage::OpenDocument {
+            channel_id: channel_id.into(),
+            path: path.into(),
+        })
     }
 
     /// Sends one request. Fails at once when offline: the apps keep the text in the box.
@@ -335,6 +356,24 @@ fn session(s: &Shared) -> io::Result<Ended> {
                 channel_id,
                 path,
                 text,
+            }),
+            HostMessage::Document {
+                channel_id,
+                path,
+                text,
+            } => (s.listener)(Event::Document {
+                channel_id,
+                path,
+                text,
+            }),
+            HostMessage::DocumentRefused {
+                channel_id,
+                path,
+                reason,
+            } => (s.listener)(Event::DocumentRefused {
+                channel_id,
+                path,
+                reason,
             }),
             HostMessage::Pong => {}
         }

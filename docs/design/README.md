@@ -168,6 +168,9 @@ setup.
 | 2026-12-14 | Home's feed is `Workspace::home_feed`: Home's own lines plus every other channel's asks, results and stops; `feed::home` gives the same list with each entry's channel | One rule for the desktop and the iPhone |
 | 2026-12-14 | Reorganising: a group is removed (archived) only when empty; a renamed channel keeps its folder; a task the person renamed is never renamed by the agent; tasks get Close, not delete; archived channels take no new work and leave Needs you and search | Owner took all five picks; nothing is lost and his own names win |
 | 2026-12-13 | Move from `gpui-pre` 0.3.14 to Zed's official `gpui` 0.3.0 (Rust 1.100), in step with Inkuno | Owner: v2 shares Inkuno's Markdown viewer, which needs the very same gpui; the official crate replaces a weekly community snapshot |
+| 2026-12-13 | Documents (result files) open through the host: `open_document` asks, the host answers that client only with the text, for files inside the channel folder up to 2 MB | The iPhone is never on the laptop, so one path serves every app; `..` and links that leave the folder are refused |
+| 2026-12-13 | The viewer opens in the right pane on the desktop (Esc closes it) and as a pushed screen on the iPhone; a local image shows as one line with its name for now | As in the v2 prototype; sending images is more host and app work for later |
+| 2026-12-13 | Feed messages stay plain text; Markdown shows in the document viewer only | As in the v2 prototype (result items show two lines and document chips); one viewer per open document keeps the feed light |
 
 ## Deferred
 

@@ -90,6 +90,10 @@ pub trait ClientListener: Send + Sync {
     fn on_refused(&self, reason: String);
     /// A channel's standing instructions (its folder's AGENTS.md), as read or just saved.
     fn on_instructions(&self, channel_id: String, path: String, text: String);
+    /// The text of a document this app opened with `open_document`.
+    fn on_document(&self, channel_id: String, path: String, text: String);
+    /// A document this app opened could not be read; the reason is in plain words.
+    fn on_document_refused(&self, channel_id: String, path: String, reason: String);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -300,6 +304,23 @@ pub struct HoomateClient {
     client: Client,
 }
 
+/// The viewer's title for a document: its first `# ` heading, else the file name.
+#[uniffi::export]
+pub fn document_title(path: String, text: Option<String>) -> String {
+    use hoomate_core::document::{DocState, OpenDocument};
+    let mut d = OpenDocument::new("", &path);
+    if let Some(text) = text {
+        d.state = DocState::Ready { text };
+    }
+    d.title()
+}
+
+/// True for a file the Markdown viewer draws (`.md`, `.markdown`, `.mdx`).
+#[uniffi::export]
+pub fn document_is_markdown(path: String) -> bool {
+    hoomate_core::document::is_markdown(&path)
+}
+
 #[uniffi::export]
 impl HoomateClient {
     /// Starts connecting in the background. `client_name` is for the host's log.
@@ -325,6 +346,16 @@ impl HoomateClient {
                     path,
                     text,
                 } => listener.on_instructions(channel_id, path, text),
+                Event::Document {
+                    channel_id,
+                    path,
+                    text,
+                } => listener.on_document(channel_id, path, text),
+                Event::DocumentRefused {
+                    channel_id,
+                    path,
+                    reason,
+                } => listener.on_document_refused(channel_id, path, reason),
             }),
         );
         Ok(Arc::new(HoomateClient { client }))
@@ -332,6 +363,16 @@ impl HoomateClient {
 
     pub fn state(&self) -> ConnState {
         self.client.status().into()
+    }
+
+    /// Asks the host for a document in a channel's folder (`path` relative to it). The text comes
+    /// to the listener's `on_document`, or the reason to `on_document_refused`.
+    pub fn open_document(&self, channel_id: String, path: String) -> Result<(), HoomateError> {
+        self.client
+            .open_document(&channel_id, &path)
+            .map_err(|e| HoomateError::Send {
+                reason: e.to_string(),
+            })
     }
 
     pub fn host_name(&self) -> String {

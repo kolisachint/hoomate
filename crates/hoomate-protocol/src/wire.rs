@@ -132,6 +132,13 @@ pub enum ClientMessage {
         channel_id: String,
         text: String,
     },
+    /// Read a document in a channel's folder (a result file). The host answers this client only,
+    /// with [`HostMessage::Document`] or [`HostMessage::DocumentRefused`].
+    OpenDocument {
+        channel_id: String,
+        /// Relative to the channel folder.
+        path: String,
+    },
     Ping,
 }
 
@@ -179,6 +186,18 @@ pub enum HostMessage {
         /// The file they are in.
         path: String,
         text: String,
+    },
+    /// The text of a document a client opened. Sent to that client only.
+    Document {
+        channel_id: String,
+        path: String,
+        text: String,
+    },
+    /// A document could not be opened; the reason is in plain words. Sent to that client only.
+    DocumentRefused {
+        channel_id: String,
+        path: String,
+        reason: String,
     },
     Pong,
 }
@@ -258,5 +277,28 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn documents_round_trip() {
+        let m: ClientMessage = serde_json::from_str(
+            r#"{"type":"open_document","channel_id":"c","path":"notes/plan.md"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            m,
+            ClientMessage::OpenDocument {
+                channel_id: "c".into(),
+                path: "notes/plan.md".into()
+            }
+        );
+        let h = HostMessage::Document {
+            channel_id: "c".into(),
+            path: "plan.md".into(),
+            text: "# Plan".into(),
+        };
+        let v = serde_json::to_value(&h).unwrap();
+        assert_eq!(v["type"], "document");
+        assert_eq!(serde_json::from_value::<HostMessage>(v).unwrap(), h);
     }
 }
