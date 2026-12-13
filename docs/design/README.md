@@ -12,7 +12,7 @@ deferred. Code layout: [../maps/packages.md](../maps/packages.md).
 
 ```
 workstation            the laptop that runs the host (one per host)
-  group                grouping only, such as Family or Code
+  group                grouping only, such as Personal or Code
     channel            where you work: a feed, a folder, standing instructions (AGENTS.md)
       task             one piece of work: its state, its question, its thread, as text
         session        the hoocode session behind the task, hidden (1:1 with the task)
@@ -121,19 +121,19 @@ setup.
 
 | Date | Decision | Why |
 |---|---|---|
-| 2026-12-12 | Separate repo `kolisachint/hoomate`, CI and release copied from hoocode | Sachin asked for the same process as hoocode |
+| 2026-12-12 | Separate repo `kolisachint/hoomate`, CI and release copied from hoocode | The owner asked for the same process as hoocode |
 | 2026-12-12 | The apps are hoomate's own (GPUI desktop, SwiftUI iPhone), not a panel inside Inkuno | One product, one release; Inkuno's components are reused where they fit |
-| 2026-12-12 | One Rust core for every client; the iPhone reaches it through UniFFI | Sachin: "core is same for mac and ios multi crate"; one place to fix and test |
+| 2026-12-12 | One Rust core for every client; the iPhone reaches it through UniFFI | Owner: "core is same for mac and ios multi crate"; one place to fix and test |
 | 2026-12-12 | State is JSON in `~/.hoomate` with a Markdown copy per task, not a Cloud Notes vault | One writer, atomic saves, no sync conflicts; `HOOMATE_HOME` can point anywhere |
 | 2026-12-12 | Plain JSON lines over TCP with a token; remote access over Tailscale | Small enough to read in a log; no web server, no TLS to manage |
 | 2026-12-12 | The coordinator routes; it is not a model in v1 (replaced below) | Every task is one hoocode session already; a model coordinator comes later |
-| 2026-12-12 | One kept session per task and one per channel; messages resume, never start, a session | Sachin: take hoobot's resume, not a session per message. See [../sessions.md](../sessions.md) |
+| 2026-12-12 | One kept session per task and one per channel; messages resume, never start, a session | Owner: take hoobot's resume, not a session per message. See [../sessions.md](../sessions.md) |
 | 2026-12-12 | The channel coordinator is a read-only hoocode session that hands work to tasks | Replaces the router: small asks get an answer, work still runs in its own task |
-| 2026-12-12 | Window chrome and scroll thumbs from Inkuno; no unsafe code for the traffic lights | Sachin: reuse Inkuno's UI. hoomate denies unsafe code, so macOS keeps its own buttons |
+| 2026-12-12 | Window chrome and scroll thumbs from Inkuno; no unsafe code for the traffic lights | Owner: reuse Inkuno's UI. hoomate denies unsafe code, so macOS keeps its own buttons |
 | 2026-12-12 | Phone alerts through ntfy, opt-in | No Apple push setup or paid account for v1 |
-| 2026-12-12 | Sessions are shown as a TUI command, not opened in the apps | Sachin: defer session integration |
+| 2026-12-12 | Sessions are shown as a TUI command, not opened in the apps | Owner: defer session integration |
 | 2026-12-12 | macOS and iPhone CI run with the `ci:macos` label, as in hoocode | The repo is private and macOS minutes cost ten times as much |
-| 2026-12-13 | Move from `gpui-pre` 0.3.14 to Zed's official `gpui` 0.3.0 (Rust 1.100), in step with Inkuno | Sachin: v2 shares Inkuno's Markdown viewer, which needs the very same gpui; the official crate replaces a weekly community snapshot |
+| 2026-12-13 | Move from `gpui-pre` 0.3.14 to Zed's official `gpui` 0.3.0 (Rust 1.100), in step with Inkuno | Owner: v2 shares Inkuno's Markdown viewer, which needs the very same gpui; the official crate replaces a weekly community snapshot |
 
 ## Deferred
 

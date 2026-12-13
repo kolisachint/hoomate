@@ -81,7 +81,7 @@ fn ask_answer_review_done() {
     client
         .send(&ClientMessage::Ask {
             channel_id: home,
-            text: "Plan the Konkan trip".into(),
+            text: "Plan the garden beds".into(),
             task_id: None,
         })
         .unwrap();

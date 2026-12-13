@@ -629,9 +629,9 @@ mod tests {
         let (mut eng, events, servers) = engine();
         let brief = TaskBrief {
             task_id: "t1".into(),
-            title: "Find homestays".into(),
-            folder: "/w/konkan".into(),
-            prompt: "Find 3 homestays in Dapoli".into(),
+            title: "Pick seed kits".into(),
+            folder: "/w/garden".into(),
+            prompt: "Pick 3 seed kits for spring".into(),
             ..Default::default()
         };
         let starter = thread::spawn(move || {
@@ -663,7 +663,7 @@ mod tests {
                 task_id: "t1".into(),
                 session: SessionRef {
                     id: "s-123".into(),
-                    cwd: "/w/konkan".into(),
+                    cwd: "/w/garden".into(),
                     thread: "th1".into(),
                 }
             }
@@ -680,13 +680,13 @@ mod tests {
         );
 
         server.send(json!({"jsonrpc":"2.0","id":7,"method":"item/fileChange/requestApproval",
-            "params":{"threadId":"th1","turnId":"u1","itemId":"i2","startedAtMs":1,"reason":"Write homestays.md"}}));
+            "params":{"threadId":"th1","turnId":"u1","itemId":"i2","startedAtMs":1,"reason":"Write seed-kits.md"}}));
         let EngineEvent::Asks { task_id, ask } = events.recv().unwrap() else {
             panic!("expected an ask")
         };
         assert_eq!(task_id, "t1");
         assert_eq!(ask.question, "Change these files?");
-        assert_eq!(ask.detail, "Write homestays.md");
+        assert_eq!(ask.detail, "Write seed-kits.md");
         eng.answer("t1", &ask.id, APPROVE_TASK).unwrap();
         let resp = server.next();
         assert_eq!(resp["id"], 7);
@@ -694,7 +694,7 @@ mod tests {
         assert!(eng.answer("t1", &ask.id, APPROVE).is_err());
 
         server.send(json!({"jsonrpc":"2.0","method":"item/completed","params":{"threadId":"th1","turnId":"u1","completedAtMs":2,
-            "item":{"type":"agentMessage","id":"i3","text":"Found 3 homestays."}}}));
+            "item":{"type":"agentMessage","id":"i3","text":"Found 3 seed kits."}}}));
         server.send(
             json!({"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"th1",
             "turn":{"id":"u1","items":[],"status":"completed"}}}),
@@ -703,7 +703,7 @@ mod tests {
             events.recv().unwrap(),
             EngineEvent::Said {
                 task_id: "t1".into(),
-                text: "Found 3 homestays.".into()
+                text: "Found 3 seed kits.".into()
             }
         );
         assert_eq!(
@@ -718,7 +718,7 @@ mod tests {
         let replier = thread::spawn(move || {
             let r = eng.send(TaskBrief {
                 task_id: "t1".into(),
-                folder: "/w/konkan".into(),
+                folder: "/w/garden".into(),
                 prompt: "Only sea-facing ones".into(),
                 ..Default::default()
             });

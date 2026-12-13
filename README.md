@@ -63,8 +63,8 @@ On the laptop that stays on, with [hoocode](https://github.com/kolisachint/hooco
 
 ```bash
 hoomate host                                  # keep it running; `hoomate service` prints a launchd or systemd unit
-hoomate channel add "Family/Konkan trip"      # a channel under a group (made when missing)
-hoomate ask --channel "Konkan trip" "Plan a 4-day trip in March"
+hoomate channel add "Personal/Garden plan"    # a channel under a group (made when missing)
+hoomate ask --channel "Garden plan" "Plan a small vegetable garden for the spring"
 hoomate tree                                  # or `hoomate watch`
 ```
 

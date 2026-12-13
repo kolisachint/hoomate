@@ -205,7 +205,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Home, plus Family (konkan, school) and Code (hoomate).
+    /// Home, plus Personal (garden, paperwork) and Code (hoomate).
     pub fn sample() -> Workspace {
         let ch = |id: &str, g: &str, home: bool| Channel {
             id: id.into(),
@@ -224,8 +224,8 @@ pub(crate) mod tests {
                 }),
                 groups: vec![
                     Group {
-                        id: "family".into(),
-                        name: "Family".into(),
+                        id: "personal".into(),
+                        name: "Personal".into(),
                     },
                     Group {
                         id: "code".into(),
@@ -233,15 +233,15 @@ pub(crate) mod tests {
                     },
                 ],
                 channels: vec![
-                    ch("home", "family", true),
-                    ch("konkan", "family", false),
-                    ch("school", "family", false),
+                    ch("home", "personal", true),
+                    ch("garden", "personal", false),
+                    ch("paperwork", "personal", false),
                     ch("hoomate", "code", false),
                 ],
                 tasks: vec![
-                    task("t1", "konkan", TaskState::Working, 10),
-                    task("t2", "konkan", TaskState::NeedsYou, 20),
-                    task("t3", "konkan", TaskState::Done, 5),
+                    task("t1", "garden", TaskState::Working, 10),
+                    task("t2", "garden", TaskState::NeedsYou, 20),
+                    task("t3", "garden", TaskState::Done, 5),
                     task("t4", "hoomate", TaskState::NeedsYou, 30),
                 ],
                 messages: vec![],
@@ -253,19 +253,19 @@ pub(crate) mod tests {
     fn counts_and_order() {
         let ws = sample();
         assert_eq!(ws.needs_you(), 2);
-        assert_eq!(ws.needs_you_in_group("family"), 1);
+        assert_eq!(ws.needs_you_in_group("personal"), 1);
         assert_eq!(ws.needs_you_in_channel("hoomate"), 1);
-        let ids: Vec<_> = ws.tasks_in("konkan").map(|t| t.id.as_str()).collect();
+        let ids: Vec<_> = ws.tasks_in("garden").map(|t| t.id.as_str()).collect();
         assert_eq!(ids, ["t2", "t1", "t3"]);
-        let chans: Vec<_> = ws.channels_in("family").map(|c| c.id.as_str()).collect();
-        assert_eq!(chans, ["konkan", "school"]);
+        let chans: Vec<_> = ws.channels_in("personal").map(|c| c.id.as_str()).collect();
+        assert_eq!(chans, ["garden", "paperwork"]);
         assert_eq!(ws.home().unwrap().id, "home");
     }
 
     #[test]
     fn apply_in_order_and_refuse_gaps() {
         let mut ws = sample();
-        let mut t = task("t1", "konkan", TaskState::NeedsYou, 40);
+        let mut t = task("t1", "garden", TaskState::NeedsYou, 40);
         t.title = "New".into();
         ws.apply(1, Change::Task { task: t }).unwrap();
         assert_eq!(ws.task("t1").unwrap().title, "New");
@@ -329,10 +329,10 @@ pub(crate) mod tests {
     #[test]
     fn a_new_home_replaces_the_old() {
         let mut ws = sample();
-        let mut c = ws.channel("school").unwrap().clone();
+        let mut c = ws.channel("paperwork").unwrap().clone();
         c.home = true;
         ws.apply_unchecked(Change::Channel { channel: c });
-        assert_eq!(ws.home().unwrap().id, "school");
+        assert_eq!(ws.home().unwrap().id, "paperwork");
         assert_eq!(ws.channels.iter().filter(|c| c.home).count(), 1);
     }
 }

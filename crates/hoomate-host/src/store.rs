@@ -156,7 +156,7 @@ mod tests {
         s.commit(Change::Group {
             group: Group {
                 id: gid.clone(),
-                name: "Family".into(),
+                name: "Personal".into(),
             },
         });
         let out = s.drain();
@@ -166,7 +166,7 @@ mod tests {
 
         let mut again = Store::open(path).unwrap();
         assert_eq!(again.ws.rev, 2);
-        assert_eq!(again.ws.groups[0].name, "Family");
+        assert_eq!(again.ws.groups[0].name, "Personal");
         assert_ne!(again.id("g"), gid, "ids are never reused");
         let _ = std::fs::remove_dir_all(&dir);
     }

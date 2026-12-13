@@ -140,9 +140,9 @@ mod tests {
         assert_eq!(sel(&st), NodeId::Home);
         step(&ws, &mut st, Move::Down);
         step(&ws, &mut st, Move::Down);
-        assert_eq!(sel(&st), NodeId::Channel("konkan".into()));
+        assert_eq!(sel(&st), NodeId::Channel("garden".into()));
         step(&ws, &mut st, Move::Up);
-        assert_eq!(sel(&st), NodeId::Group("family".into()));
+        assert_eq!(sel(&st), NodeId::Group("personal".into()));
         step(&ws, &mut st, Move::Last);
         assert_eq!(sel(&st), NodeId::Task("t4".into()));
         step(&ws, &mut st, Move::Down);
@@ -157,14 +157,14 @@ mod tests {
             ..TreeState::default()
         };
         step(&ws, &mut st, Move::Left);
-        assert_eq!(sel(&st), NodeId::Channel("konkan".into()));
+        assert_eq!(sel(&st), NodeId::Channel("garden".into()));
         step(&ws, &mut st, Move::Left);
-        assert!(st.folded.contains(&NodeId::Channel("konkan".into())));
+        assert!(st.folded.contains(&NodeId::Channel("garden".into())));
         step(&ws, &mut st, Move::Left);
-        assert_eq!(sel(&st), NodeId::Group("family".into()));
+        assert_eq!(sel(&st), NodeId::Group("personal".into()));
         step(&ws, &mut st, Move::Down);
         step(&ws, &mut st, Move::Right);
-        assert!(!st.folded.contains(&NodeId::Channel("konkan".into())));
+        assert!(!st.folded.contains(&NodeId::Channel("garden".into())));
         step(&ws, &mut st, Move::Right);
         assert_eq!(sel(&st), NodeId::Task("t2".into()));
     }
@@ -179,7 +179,7 @@ mod tests {
         assert_eq!(
             open(&ws, &mut st),
             Open::Task {
-                channel: "konkan".into(),
+                channel: "garden".into(),
                 task: "t2".into()
             }
         );
@@ -188,9 +188,9 @@ mod tests {
         st.selected = Some(NodeId::Group("code".into()));
         assert_eq!(open(&ws, &mut st), Open::Fold);
         assert!(st.folded.contains(&NodeId::Group("code".into())));
-        st.selected = Some(NodeId::Done("konkan".into()));
+        st.selected = Some(NodeId::Done("garden".into()));
         assert_eq!(open(&ws, &mut st), Open::ToggleDone);
-        assert!(st.show_done.contains("konkan"));
+        assert!(st.show_done.contains("garden"));
     }
 
     #[test]
