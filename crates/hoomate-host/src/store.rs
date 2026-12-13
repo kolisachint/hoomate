@@ -11,6 +11,10 @@ use hoomate_core::Workspace;
 use hoomate_protocol::{Change, Snapshot};
 use serde::{Deserialize, Serialize};
 
+/// The state.json format this hoomate writes. Format 1 (v0.1) is read and brought up to date:
+/// its done tasks are closed, since v0.1 had no open done tasks.
+pub const FORMAT: u32 = 2;
+
 /// The most messages kept per channel feed or task thread.
 pub const KEEP: usize = 2000;
 /// The most sent to a client in its first snapshot.
@@ -49,13 +53,13 @@ impl Store {
         let mut s = Store::in_memory();
         match std::fs::read(&path) {
             Ok(bytes) => {
-                let saved: Saved = serde_json::from_slice(&bytes).map_err(|e| {
+                let mut saved: Saved = serde_json::from_slice(&bytes).map_err(|e| {
                     io::Error::new(
                         io::ErrorKind::InvalidData,
                         format!("{} is not valid: {e}", path.display()),
                     )
                 })?;
-                if saved.format != 1 {
+                if saved.format > FORMAT {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         format!(
@@ -64,6 +68,12 @@ impl Store {
                             saved.format
                         ),
                     ));
+                }
+                if saved.format < 2 {
+                    for t in &mut saved.snapshot.tasks {
+                        t.closed = t.state == hoomate_protocol::TaskState::Done;
+                    }
+                    s.dirty = true;
                 }
                 s.ws = Workspace::from_snapshot(saved.rev, saved.snapshot);
                 s.next_id = saved.next_id.max(1);
@@ -120,7 +130,7 @@ impl Store {
             return Ok(());
         }
         let saved = Saved {
-            format: 1,
+            format: FORMAT,
             rev: self.ws.rev,
             next_id: self.next_id,
             snapshot: self.ws.to_snapshot(usize::MAX),
@@ -168,6 +178,25 @@ mod tests {
         assert_eq!(again.ws.rev, 2);
         assert_eq!(again.ws.groups[0].name, "Personal");
         assert_ne!(again.id("g"), gid, "ids are never reused");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn format_1_done_tasks_open_closed() {
+        let dir = std::env::temp_dir().join(format!("hoomate-store-v1-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        let task = |id: &str, state: &str| {
+            serde_json::json!({"id": id, "channel_id": "c1", "title": id, "state": state,
+                "summary": "", "steps": [], "created_at": 0, "updated_at": 0})
+        };
+        let v1 = serde_json::json!({"format": 1, "rev": 3, "next_id": 9, "snapshot": {
+            "workstation": null, "groups": [], "channels": [], "messages": [],
+            "tasks": [task("t1", "done"), task("t2", "stopped")]}});
+        std::fs::write(&path, v1.to_string()).unwrap();
+        let s = Store::open(path).unwrap();
+        assert!(s.ws.task("t1").unwrap().closed);
+        assert!(!s.ws.task("t2").unwrap().closed);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

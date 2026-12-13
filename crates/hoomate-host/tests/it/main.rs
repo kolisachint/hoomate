@@ -9,7 +9,7 @@ use hoomate_engine::scripted::ScriptedEngine;
 use hoomate_host::alert::Silent;
 use hoomate_host::store::Store;
 use hoomate_host::{Host, Listen, Workers, now_ms, run};
-use hoomate_protocol::{AskKind, ClientMessage, TaskState};
+use hoomate_protocol::{AskKind, AskMode, ClientMessage, ItemKind, Place, TaskState};
 
 fn wait_for(client: &Client, what: &str, f: impl Fn(&Workspace) -> bool) -> Workspace {
     let start = Instant::now();
@@ -61,7 +61,7 @@ fn start_host(token: &str) -> std::net::SocketAddr {
 }
 
 #[test]
-fn ask_answer_review_done() {
+fn ask_answer_done_close() {
     let addr = start_host("secret");
     let pairing = Pairing::parse(&format!("hoomate://{addr}?token=secret")).unwrap();
     let client = Client::start(pairing, "test", Box::new(|_| {}));
@@ -83,6 +83,7 @@ fn ask_answer_review_done() {
             channel_id: home,
             text: "Plan the garden beds".into(),
             task_id: None,
+            mode: AskMode::Auto,
         })
         .unwrap();
     let ws = wait_for(&client, "the approval", |ws| {
@@ -102,24 +103,31 @@ fn ask_answer_review_done() {
             option_id: "approve".into(),
         })
         .unwrap();
-    let ws = wait_for(&client, "the review", |ws| {
+    let ws = wait_for(&client, "done", |ws| {
         ws.task(&task.id)
-            .and_then(|t| t.ask.as_ref())
-            .is_some_and(|a| a.kind == AskKind::Review)
+            .is_some_and(|t| t.state == TaskState::Done)
     });
-    assert_eq!(
-        ws.task(&task.id).unwrap().summary,
-        "Done. The plan is in plan.md."
-    );
+    // The channel feed: the ask settled in place with the choice, then one result item with the file.
+    let feed = ws.messages(&Place::Channel(task.channel_id.clone()));
+    let items: Vec<_> = feed
+        .iter()
+        .filter(|m| m.task_id.as_deref() == Some(task.id.as_str()))
+        .filter_map(|m| m.item.as_ref())
+        .collect();
+    assert_eq!(items.len(), 2, "{feed:?}");
+    assert_eq!(items[0].kind, ItemKind::Ask);
+    assert_eq!(items[0].settled.as_deref(), Some("You chose Approve."));
+    assert_eq!(items[1].kind, ItemKind::Result);
+    assert_eq!(items[1].documents[0].path, "plan.md");
 
     client
-        .send(&ClientMessage::MarkDone {
+        .send(&ClientMessage::Close {
             task_id: task.id.clone(),
         })
         .unwrap();
-    wait_for(&client, "done", |ws| {
+    wait_for(&client, "closed", |ws| {
         ws.task(&task.id)
-            .is_some_and(|t| t.state == TaskState::Done)
+            .is_some_and(|t| t.state == TaskState::Done && t.closed)
     });
 
     // A second client sees the same tree.

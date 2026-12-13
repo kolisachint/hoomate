@@ -1,29 +1,40 @@
 //! What the host does with what people say and what workers do.
 //!
-//! Every channel has its own conversation, the coordinator: one hoocode session, kept for the
-//! channel's life, that answers in the channel and hands real work to tasks by writing
-//! `<task title="…">brief</task>`, or passes a follow-up to a task already running by writing
-//! `<reply task="ID">words</reply>`. Every task has its own worker session, kept for the task's
-//! life.
+//! Every channel has its own conversation, the channel agent: one hoocode session, kept for the
+//! channel's life, that answers in the channel and works through hoomate's own tools
+//! ([`hoomate_engine::channel_tools`]): `task_start` hands real work to a task, `task_message`
+//! passes a follow-up to a task already open, `task_stop` and `task_rename` act on one, and
+//! `channel_post` posts a note. Every task has its own worker session, kept for the task's life.
 //! A message never starts a session of its own: it goes into the conversation's session, which
 //! the engine opens the first time and reopens after a restart (see `docs/sessions.md`).
 //!
-//! Each coordinator turn carries a short context block with the channel's open tasks and where
-//! they stand, so the coordinator knows what the workers did since it last spoke. In a channel,
-//! `/task …` starts a task without asking the coordinator and `/new` starts a fresh coordinator
-//! session. A worker's question becomes the task's ask, shown with answer buttons in every
-//! client; a finished turn asks you to look it over.
+//! Each channel agent turn carries a short context block with the channel's open tasks and where
+//! they stand. In a channel, `/task …` (or the composer's Task mode) starts a task without asking
+//! the agent, and `/new` starts a fresh agent session.
+//!
+//! What a task does reaches the channel's feed as one item per event, never as progress
+//! chatter: a question (Needs you, with its buttons), a result (Done, with the files it wrote and
+//! a Close action) or a stop (Stopped, or Failed with the reason). An item settles in place, on
+//! the same message id, once the person acts on it. The channel agent's own questions are the
+//! channel's ask, shown the same way.
+//!
+//! At most [`Settings::max_running`] tasks run at once on this machine; the rest wait in line,
+//! shown as Working with "Waiting in line". A task that waits on the person, has stopped or is
+//! done frees its place. Channel agents don't count.
 
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
 use hoomate_engine::{
-    DECLINE, EngineEvent, REOPEN_FAILED, Role, TaskBrief, channel_key, channel_of,
+    ANSWER_ONLY, ASK_FIRST, DECLINE, EngineEvent, REOPEN_FAILED, Role, TaskBrief, channel_key,
+    channel_of, tools,
 };
 use hoomate_protocol::{
-    Ask, AskKind, AskOption, Author, Change, Channel, ClientMessage, Group, Message, OptionStyle,
-    Place, Task, TaskState, Workstation,
+    Ask, AskKind, AskMode, Author, Change, Channel, ClientMessage, Document, FeedItem, Group,
+    ItemKind, Message, Place, Task, TaskState, Workstation,
 };
+use serde_json::Value;
 
 use crate::alert::Alerts;
 use crate::store::Store;
@@ -31,24 +42,62 @@ use crate::store::Store;
 /// Work for the engine thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineCmd {
-    /// One turn for a conversation (a task's worker or a channel's coordinator).
+    /// One turn for a conversation (a task's worker or a channel's agent).
     Turn(TaskBrief),
     Answer {
         task_id: String,
         ask_id: String,
         option_id: String,
     },
+    /// A question answered in the person's own words.
+    AnswerText {
+        task_id: String,
+        ask_id: String,
+        text: String,
+    },
+    /// What one of hoomate's tools did, for the channel agent that called it.
+    ToolResult {
+        task_id: String,
+        call_id: String,
+        text: String,
+        success: bool,
+    },
     Stop {
         task_id: String,
     },
-    /// Let go of a conversation's session (`/new`).
+    /// Let go of a conversation's session (`/new`, Restart).
     Forget {
         task_id: String,
     },
 }
 
-/// The answer id that closes a task from its review ask.
-pub const MARK_DONE: &str = "done";
+/// The host's settings (config.json).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Settings {
+    /// The most tasks that run at once on this machine; the rest wait in line.
+    pub max_running: usize,
+    /// The channel agent starts tasks on its own; when off, it asks first.
+    pub start_tasks_without_asking: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            max_running: 4,
+            start_tasks_without_asking: true,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Made {
+    chosen: Vec<Document>,
+    wrote: Vec<Document>,
+}
+
+/// A task's summary while it waits in line.
+pub const WAITING_IN_LINE: &str = "Waiting in line.";
+const STARTING: &str = "Starting a worker.";
 
 pub struct Host {
     pub store: Store,
@@ -58,6 +107,15 @@ pub struct Host {
     /// Where channels made without a folder get one, and where the task mirror goes.
     channels_dir: Option<PathBuf>,
     tasks_dir: Option<PathBuf>,
+    settings: Settings,
+    /// Worker turns waiting for a place, oldest first.
+    queue: VecDeque<TaskBrief>,
+    /// channel id -> tasks the agent started or messaged in its running turn, with the line
+    /// that carries each one's card if the agent says nothing.
+    cards: HashMap<String, Vec<(String, String)>>,
+    /// task id -> files it made since its last result: the ones hoocode named as results, else
+    /// the ones it wrote.
+    written: HashMap<String, Made>,
 }
 
 impl Host {
@@ -74,6 +132,10 @@ impl Host {
             clock,
             channels_dir: None,
             tasks_dir: None,
+            settings: Settings::default(),
+            queue: VecDeque::new(),
+            cards: HashMap::new(),
+            written: HashMap::new(),
         }
     }
 
@@ -83,12 +145,21 @@ impl Host {
         self
     }
 
+    pub fn with_settings(mut self, settings: Settings) -> Host {
+        self.settings = Settings {
+            max_running: settings.max_running.max(1),
+            ..settings
+        };
+        self
+    }
+
     fn now(&self) -> i64 {
         (self.clock)()
     }
 
-    /// First run: the workstation and the home channel. After a restart: tasks whose turn was
-    /// lost are marked stopped; a reply reopens the same session and goes on.
+    /// First run: the workstation and the home channel. After a restart: tasks whose turn or
+    /// question was lost are marked stopped (a reply reopens the same session and goes on),
+    /// tasks that waited in line wait again, and state from before v0.2 is brought up to date.
     pub fn boot(&mut self, name: &str) {
         if self.store.ws.workstation.is_none() {
             self.store.commit(Change::Workstation {
@@ -109,6 +180,7 @@ impl Host {
                     folder,
                     home: true,
                     session: None,
+                    ask: None,
                 },
             });
             self.say(
@@ -121,26 +193,55 @@ impl Host {
                 None,
             );
         }
-        let lost: Vec<Task> = self
+        // A channel agent's question died with its turn.
+        let asked: Vec<Channel> = self
             .store
             .ws
-            .tasks()
+            .channels
             .iter()
-            .filter(|t| {
-                t.state == TaskState::Working
-                    || matches!(&t.ask, Some(a) if a.kind == AskKind::Approval)
-            })
+            .filter(|c| c.ask.is_some())
             .cloned()
             .collect();
-        for mut t in lost {
-            t.state = TaskState::Stopped;
-            t.ask = None;
-            self.activity(
-                &t.id,
-                "The host restarted, so this worker stopped. Reply and it goes on in the same session.",
+        for mut c in asked {
+            c.ask = None;
+            let id = c.id.clone();
+            self.store.commit(Change::Channel { channel: c });
+            self.settle(
+                &Place::Channel(id),
+                None,
+                "The host restarted, so this question was dropped.",
             );
-            self.put(t);
         }
+        let tasks: Vec<Task> = self.store.ws.tasks().to_vec();
+        let mut requeue = Vec::new();
+        for mut t in tasks {
+            match (&t.state, t.ask.as_ref().map(|a| a.kind)) {
+                // Before v0.2 a finished task asked for a review: now it is done.
+                (_, Some(AskKind::Review)) => {
+                    t.state = TaskState::Done;
+                    t.ask = None;
+                    self.put(t);
+                }
+                (TaskState::Working, _) if t.queued => requeue.push(t),
+                (TaskState::Working, _) | (TaskState::NeedsYou, Some(_)) => {
+                    t.state = TaskState::Stopped;
+                    t.ask = None;
+                    t.queued = false;
+                    self.settle_task_item(&t, "The host restarted.");
+                    self.activity(
+                        &t.id,
+                        "The host restarted, so this worker stopped. Reply and it goes on in the same session.",
+                    );
+                    self.put(t);
+                }
+                _ => {}
+            }
+        }
+        for t in requeue {
+            let brief = self.first_brief(&t);
+            self.queue.push_back(brief);
+        }
+        self.pump();
     }
 
     fn folder_for(&self, name: &str) -> String {
@@ -154,20 +255,87 @@ impl Host {
 
     // ---- writes -------------------------------------------------------------------------
 
-    fn say(&mut self, place: Place, author: Author, text: &str, task_id: Option<&str>) {
+    fn say(&mut self, place: Place, author: Author, text: &str, task_id: Option<&str>) -> String {
+        self.post(place, author, text, task_id, None)
+    }
+
+    fn post(
+        &mut self,
+        place: Place,
+        author: Author,
+        text: &str,
+        task_id: Option<&str>,
+        item: Option<FeedItem>,
+    ) -> String {
         let id = self.store.id("m");
         let message = Message {
-            id,
+            id: id.clone(),
             author,
             text: text.into(),
             at: self.now(),
             task_id: task_id.map(str::to_string),
+            item,
         };
         self.store.commit(Change::Message { place, message });
+        id
     }
 
     fn activity(&mut self, task_id: &str, text: &str) {
         self.say(Place::Task(task_id.into()), Author::Activity, text, None);
+    }
+
+    /// Posts a task's item in its channel's feed. An item of the task that is still open is
+    /// settled first, so a task has one open item at most.
+    fn item(
+        &mut self,
+        t: &Task,
+        kind: ItemKind,
+        text: &str,
+        ask_id: Option<&str>,
+        docs: Vec<Document>,
+    ) {
+        self.settle_task_item(t, "Moved on.");
+        self.post(
+            Place::Channel(t.channel_id.clone()),
+            Author::Coordinator,
+            text,
+            Some(&t.id),
+            Some(FeedItem {
+                kind,
+                ask_id: ask_id.map(str::to_string),
+                documents: docs,
+                settled: None,
+            }),
+        );
+    }
+
+    fn settle_task_item(&mut self, t: &Task, how: &str) {
+        self.settle(&Place::Channel(t.channel_id.clone()), Some(&t.id), how);
+    }
+
+    /// Settles the newest open item in `place` that belongs to `task_id` (or to no task: the
+    /// channel agent's own question), in place: same message, `settled` set.
+    fn settle(&mut self, place: &Place, task_id: Option<&str>, how: &str) {
+        let open = self
+            .store
+            .ws
+            .messages(place)
+            .iter()
+            .rev()
+            .find(|m| {
+                m.task_id.as_deref() == task_id
+                    && m.item.as_ref().is_some_and(|i| i.settled.is_none())
+            })
+            .cloned();
+        if let Some(mut m) = open {
+            if let Some(i) = m.item.as_mut() {
+                i.settled = Some(how.to_string());
+            }
+            self.store.commit(Change::Message {
+                place: place.clone(),
+                message: m,
+            });
+        }
     }
 
     fn put(&mut self, mut task: Task) {
@@ -197,6 +365,89 @@ impl Host {
         self.store.ws.task(id).cloned()
     }
 
+    fn folder_of(&self, channel_id: &str) -> String {
+        self.store
+            .ws
+            .channel(channel_id)
+            .map(|c| c.folder.clone())
+            .unwrap_or_default()
+    }
+
+    // ---- the queue ----------------------------------------------------------------------
+
+    /// Tasks whose worker runs now (not waiting in line, not waiting on the person).
+    fn running(&self) -> usize {
+        self.store
+            .ws
+            .tasks()
+            .iter()
+            .filter(|t| t.state == TaskState::Working && !t.queued)
+            .count()
+    }
+
+    /// Sends a worker turn now, or puts the task in line when the machine is full. The task
+    /// must already be Working.
+    fn worker_turn(&mut self, brief: TaskBrief) {
+        let Some(mut t) = self.task(&brief.task_id) else {
+            return;
+        };
+        if self.running() > self.settings.max_running {
+            t.queued = true;
+            t.summary = WAITING_IN_LINE.into();
+            self.put(t);
+            self.queue.push_back(brief);
+            return;
+        }
+        self.engine(EngineCmd::Turn(brief));
+    }
+
+    /// Starts tasks from the line while there is room.
+    fn pump(&mut self) {
+        while self.running() < self.settings.max_running {
+            let Some(brief) = self.queue.pop_front() else {
+                return;
+            };
+            let Some(mut t) = self.task(&brief.task_id) else {
+                continue;
+            };
+            if !t.queued || t.state != TaskState::Working {
+                continue;
+            }
+            t.queued = false;
+            t.summary = if t.session.is_none() {
+                STARTING.into()
+            } else {
+                "Working on it.".into()
+            };
+            self.put(t);
+            self.engine(EngineCmd::Turn(brief));
+        }
+    }
+
+    /// The turn that started a task: its first message, for a restart or a requeue.
+    fn first_brief(&self, t: &Task) -> TaskBrief {
+        let prompt = self
+            .store
+            .ws
+            .messages(&Place::Task(t.id.clone()))
+            .iter()
+            .find(|m| m.author != Author::Activity)
+            .map(|m| m.text.clone())
+            .unwrap_or_else(|| t.title.clone());
+        TaskBrief {
+            task_id: t.id.clone(),
+            title: t.title.clone(),
+            folder: self.folder_of(&t.channel_id),
+            prompt,
+            role: Role::Worker,
+            resume: t
+                .session
+                .as_ref()
+                .map(|s| s.thread.clone())
+                .filter(|th| !th.is_empty()),
+        }
+    }
+
     // ---- from clients -------------------------------------------------------------------
 
     pub fn client(&mut self, m: ClientMessage) {
@@ -205,7 +456,8 @@ impl Host {
                 channel_id,
                 text,
                 task_id: None,
-            } => self.ask(&channel_id, &text),
+                mode,
+            } => self.ask(&channel_id, &text, mode),
             ClientMessage::Ask {
                 text,
                 task_id: Some(task_id),
@@ -217,20 +469,33 @@ impl Host {
                 ask_id,
                 option_id,
             } => self.answer(&task_id, &ask_id, &option_id),
-            ClientMessage::MarkDone { task_id } => self.mark_done(&task_id),
-            ClientMessage::Stop { task_id } => {
+            ClientMessage::AnswerChannel {
+                channel_id,
+                ask_id,
+                option_id,
+            } => self.answer_channel(&channel_id, &ask_id, &option_id),
+            ClientMessage::Close { task_id } => self.close(&task_id),
+            ClientMessage::Reopen { task_id } => {
                 if let Some(mut t) = self.task(&task_id)
-                    && t.state != TaskState::Done
+                    && t.closed
                 {
-                    self.engine(EngineCmd::Stop {
-                        task_id: task_id.clone(),
-                    });
-                    t.state = TaskState::Stopped;
-                    t.ask = None;
-                    self.activity(&task_id, "You stopped this task.");
+                    t.closed = false;
+                    self.activity(&task_id, "You reopened this task.");
                     self.put(t);
                 }
             }
+            ClientMessage::Stop { task_id } => {
+                self.stop(&task_id, "You stopped this task.");
+            }
+            ClientMessage::Resume { task_id } => {
+                if self
+                    .task(&task_id)
+                    .is_some_and(|t| t.state == TaskState::Stopped)
+                {
+                    self.reply(&task_id, "Go on.", Author::You);
+                }
+            }
+            ClientMessage::Restart { task_id } => self.restart(&task_id),
             ClientMessage::AddChannel {
                 group,
                 name,
@@ -240,7 +505,7 @@ impl Host {
         }
     }
 
-    fn ask(&mut self, channel_id: &str, text: &str) {
+    fn ask(&mut self, channel_id: &str, text: &str, mode: AskMode) {
         let text = text.trim();
         let Some(channel) = self.store.ws.channel(channel_id).cloned() else {
             return;
@@ -254,12 +519,21 @@ impl Host {
                 task_id: channel_key(&channel.id),
             });
             let id = channel.id.clone();
+            let dropped = channel.ask.is_some();
             self.store.commit(Change::Channel {
                 channel: Channel {
                     session: None,
+                    ask: None,
                     ..channel
                 },
             });
+            if dropped {
+                self.settle(
+                    &Place::Channel(id.clone()),
+                    None,
+                    "Dropped for a fresh conversation.",
+                );
+            }
             self.say(
                 Place::Channel(id),
                 Author::Activity,
@@ -268,14 +542,39 @@ impl Host {
             );
             return;
         }
-        if let Some(rest) = text.strip_prefix("/task") {
-            let rest = rest.trim();
+        let slash = text.strip_prefix("/task").map(str::trim);
+        if let Some(rest) = slash.or((mode == AskMode::Task).then_some(text)) {
             if !rest.is_empty() {
-                self.start_task(&channel, &title_of(rest), rest, Author::You, None);
+                let id = self.start_task(&channel, &title_of(rest), rest, Author::You);
+                self.say(
+                    Place::Channel(channel.id.clone()),
+                    Author::Coordinator,
+                    &format!("I started a task for this: {}.", title_of(rest)),
+                    Some(&id),
+                );
             }
             return;
         }
-        let prompt = format!("{}\n\n{text}", self.context(&channel.id));
+        // Words typed while the agent waits on its own question answer it.
+        if let Some(ask) = channel.ask.clone() {
+            if ask.kind == AskKind::Approval {
+                return;
+            }
+            self.store.commit(Change::Channel {
+                channel: Channel {
+                    ask: None,
+                    ..channel.clone()
+                },
+            });
+            self.settle(&Place::Channel(channel.id.clone()), None, "You answered.");
+            self.engine(EngineCmd::AnswerText {
+                task_id: channel_key(&channel.id),
+                ask_id: ask.id,
+                text: text.into(),
+            });
+            return;
+        }
+        let prompt = format!("{}\n\n{text}", self.context(&channel.id, mode));
         self.engine(EngineCmd::Turn(TaskBrief {
             task_id: channel_key(&channel.id),
             title: channel.name.clone(),
@@ -286,14 +585,15 @@ impl Host {
         }));
     }
 
-    /// What the coordinator should know before each turn: the channel's open tasks.
-    fn context(&self, channel_id: &str) -> String {
+    /// What the channel agent should know before each turn: the channel's open tasks, and how
+    /// free it is to start new ones.
+    fn context(&self, channel_id: &str, mode: AskMode) -> String {
         let mut tasks: Vec<&Task> = self
             .store
             .ws
             .tasks()
             .iter()
-            .filter(|t| t.channel_id == channel_id && t.state != TaskState::Done)
+            .filter(|t| t.channel_id == channel_id && t.is_open())
             .collect();
         tasks.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
         let mut out = String::from("<context>\n");
@@ -302,8 +602,15 @@ impl Host {
         } else {
             out.push_str("Open tasks in this channel, newest first:\n");
             for t in tasks.iter().take(15) {
-                out.push_str(&format!("- [{}] {} ({})", t.id, t.title, t.state.label()));
-                if !t.summary.is_empty() {
+                let state = if t.queued {
+                    "Waiting in line"
+                } else {
+                    t.state.label()
+                };
+                out.push_str(&format!("- [{}] {} ({state})", t.id, t.title));
+                if let Some(f) = &t.failure {
+                    out.push_str(&format!(": Failed: {f}"));
+                } else if !t.summary.is_empty() {
                     out.push_str(&format!(": {}", t.summary));
                 }
                 out.push('\n');
@@ -311,22 +618,31 @@ impl Host {
             out.push_str(REPLY_HINT);
             out.push('\n');
         }
+        match mode {
+            AskMode::Answer => {
+                out.push_str(ANSWER_ONLY);
+                out.push('\n');
+            }
+            _ if !self.settings.start_tasks_without_asking => {
+                out.push_str(ASK_FIRST);
+                out.push('\n');
+            }
+            _ => {}
+        }
         out.push_str("</context>");
         out
     }
 
-    /// A task with its own worker session, in `channel`, started with `prompt` (the person's
-    /// words, or the coordinator's brief).
-    /// Starts a task and tells the channel, with the task's card. `note` is the line that carries
-    /// the card: the coordinator's own words when it handed over one task, else a plain one.
+    /// Makes a task with its own worker session in `channel`, started with `prompt` (the
+    /// person's words, or the agent's brief), and returns its id. The caller posts the line
+    /// that carries the task's card.
     fn start_task(
         &mut self,
         channel: &Channel,
         title: &str,
         prompt: &str,
         author: Author,
-        note: Option<&str>,
-    ) {
+    ) -> String {
         let task_id = self.store.id("t");
         let now = self.now();
         let task = Task {
@@ -334,34 +650,31 @@ impl Host {
             channel_id: channel.id.clone(),
             title: title.to_string(),
             state: TaskState::Working,
-            summary: "Starting a worker.".into(),
+            summary: STARTING.into(),
             ask: None,
             steps: Vec::new(),
             session: None,
             created_at: now,
             updated_at: now,
+            closed: false,
+            queued: false,
+            failure: None,
         };
         self.say(Place::Task(task_id.clone()), author, prompt, None);
         self.put(task);
-        self.say(
-            Place::Channel(channel.id.clone()),
-            Author::Coordinator,
-            &note
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("I started a task for this: {title}.")),
-            Some(&task_id),
-        );
-        self.engine(EngineCmd::Turn(TaskBrief {
-            task_id,
+        self.worker_turn(TaskBrief {
+            task_id: task_id.clone(),
             title: title.to_string(),
             folder: channel.folder.clone(),
             prompt: prompt.to_string(),
             role: Role::Worker,
             resume: None,
-        }));
+        });
+        task_id
     }
 
-    /// Words for a task's session: the person's reply, or a follow-up the coordinator passes on.
+    /// Words for a task's session: the person's reply, or a follow-up the agent passes on. A
+    /// reply to a finished task asks for a change: it opens again.
     fn reply(&mut self, task_id: &str, text: &str, author: Author) {
         let text = text.trim();
         let Some(mut t) = self.task(task_id) else {
@@ -371,23 +684,43 @@ impl Host {
             return;
         }
         self.say(Place::Task(t.id.clone()), author, text, None);
-        // A reply answers a question or a review; an approval still needs its buttons.
-        if matches!(&t.ask, Some(a) if a.kind != AskKind::Approval) {
+        // Waiting in line: the words go with the turn that starts it.
+        if t.queued {
+            if let Some(b) = self.queue.iter_mut().find(|b| b.task_id == t.id) {
+                b.prompt.push_str("\n\n");
+                b.prompt.push_str(text);
+            }
+            return;
+        }
+        // A reply answers a question; an approval still needs its buttons.
+        if let Some(a) = t.ask.clone() {
+            if a.kind == AskKind::Approval {
+                return;
+            }
             t.ask = None;
-        }
-        if t.ask.is_none() {
             t.state = TaskState::Working;
+            self.settle_task_item(&t, "Answered in the task.");
+            self.put(t);
+            self.engine(EngineCmd::AnswerText {
+                task_id: task_id.into(),
+                ask_id: a.id,
+                text: text.into(),
+            });
+            return;
         }
-        let folder = self
-            .store
-            .ws
-            .channel(&t.channel_id)
-            .map(|c| c.folder.clone())
-            .unwrap_or_default();
+        let was = t.state;
+        match was {
+            TaskState::Done => self.settle_task_item(&t, "You asked for a change."),
+            TaskState::Stopped => self.settle_task_item(&t, "Going on."),
+            _ => {}
+        }
+        t.state = TaskState::Working;
+        t.closed = false;
+        t.failure = None;
         let brief = TaskBrief {
             task_id: t.id.clone(),
             title: t.title.clone(),
-            folder,
+            folder: self.folder_of(&t.channel_id),
             prompt: text.into(),
             role: Role::Worker,
             resume: t
@@ -397,25 +730,12 @@ impl Host {
                 .filter(|th| !th.is_empty()),
         };
         self.put(t);
-        self.engine(EngineCmd::Turn(brief));
-    }
-
-    /// The coordinator passes `text` to a task in its channel. A task it cannot name (another
-    /// channel's, or made up) gets a new task, so the words are never dropped.
-    fn follow_up(&mut self, channel: &Channel, task_id: &str, text: &str, note: Option<&str>) {
-        let Some(t) = self.task(task_id).filter(|t| t.channel_id == channel.id) else {
-            self.start_task(channel, &title_of(text), text, Author::Coordinator, note);
-            return;
-        };
-        self.reply(&t.id, text, Author::Coordinator);
-        self.say(
-            Place::Channel(channel.id.clone()),
-            Author::Coordinator,
-            &note
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("I passed that to the task: {}.", t.title)),
-            Some(&t.id),
-        );
+        if was == TaskState::Working {
+            // It runs: the words steer its turn.
+            self.engine(EngineCmd::Turn(brief));
+        } else {
+            self.worker_turn(brief);
+        }
     }
 
     fn answer(&mut self, task_id: &str, ask_id: &str, option_id: &str) {
@@ -428,11 +748,9 @@ impl Host {
         let Some(option) = ask.options.iter().find(|o| o.id == option_id) else {
             return;
         };
-        if ask.kind == AskKind::Review && option_id == MARK_DONE {
-            self.mark_done(task_id);
-            return;
-        }
-        self.activity(task_id, &format!("You chose {}.", option.label));
+        let chose = format!("You chose {}.", option.label);
+        self.activity(task_id, &chose);
+        self.settle_task_item(&t, &chose);
         t.ask = None;
         t.state = TaskState::Working;
         self.put(t);
@@ -443,22 +761,110 @@ impl Host {
         });
     }
 
-    fn mark_done(&mut self, task_id: &str) {
-        let Some(mut t) = self.task(task_id) else {
+    fn answer_channel(&mut self, channel_id: &str, ask_id: &str, option_id: &str) {
+        let Some(channel) = self.store.ws.channel(channel_id).cloned() else {
             return;
         };
-        if t.state == TaskState::Done {
+        let Some(ask) = channel.ask.clone().filter(|a| a.id == ask_id) else {
             return;
+        };
+        let Some(option) = ask.options.iter().find(|o| o.id == option_id) else {
+            return;
+        };
+        let chose = format!("You chose {}.", option.label);
+        let id = channel.id.clone();
+        self.store.commit(Change::Channel {
+            channel: Channel {
+                ask: None,
+                ..channel
+            },
+        });
+        self.settle(&Place::Channel(id.clone()), None, &chose);
+        self.engine(EngineCmd::Answer {
+            task_id: channel_key(&id),
+            ask_id: ask_id.into(),
+            option_id: option_id.into(),
+        });
+    }
+
+    fn stop(&mut self, task_id: &str, note: &str) -> bool {
+        let Some(mut t) = self.task(task_id) else {
+            return false;
+        };
+        if matches!(t.state, TaskState::Done | TaskState::Stopped) {
+            return false;
         }
-        if t.state == TaskState::Working {
+        if t.queued {
+            self.queue.retain(|b| b.task_id != task_id);
+            t.queued = false;
+        } else {
             self.engine(EngineCmd::Stop {
                 task_id: task_id.into(),
             });
         }
-        t.state = TaskState::Done;
+        t.state = TaskState::Stopped;
         t.ask = None;
-        self.activity(task_id, "You marked this done.");
+        t.failure = None;
+        self.activity(task_id, note);
+        self.item(
+            &t,
+            ItemKind::Stop,
+            &format!("{} stopped.", t.title),
+            None,
+            Vec::new(),
+        );
         self.put(t);
+        self.pump();
+        true
+    }
+
+    /// Closes a task: done and put away. A task that is not done yet stops first.
+    fn close(&mut self, task_id: &str) {
+        let Some(mut t) = self.task(task_id) else {
+            return;
+        };
+        if t.closed {
+            return;
+        }
+        if t.state != TaskState::Done {
+            if t.queued {
+                self.queue.retain(|b| b.task_id != task_id);
+                t.queued = false;
+            } else if t.state == TaskState::Working {
+                self.engine(EngineCmd::Stop {
+                    task_id: task_id.into(),
+                });
+            }
+            t.state = TaskState::Done;
+            t.ask = None;
+        }
+        t.closed = true;
+        self.settle_task_item(&t, "Closed.");
+        self.activity(task_id, "You closed this task.");
+        self.put(t);
+        self.pump();
+    }
+
+    /// Starts a stopped task over in a new session, from its first brief.
+    fn restart(&mut self, task_id: &str) {
+        let Some(mut t) = self.task(task_id).filter(|t| t.state == TaskState::Stopped) else {
+            return;
+        };
+        self.engine(EngineCmd::Forget {
+            task_id: task_id.into(),
+        });
+        t.session = None;
+        let mut brief = self.first_brief(&t);
+        brief.resume = None;
+        t.state = TaskState::Working;
+        t.failure = None;
+        t.closed = false;
+        t.summary = STARTING.into();
+        t.steps.clear();
+        self.settle_task_item(&t, "Started over.");
+        self.activity(task_id, "You started this task over in a new session.");
+        self.put(t);
+        self.worker_turn(brief);
     }
 
     fn add_channel(&mut self, group: &str, name: &str, folder: Option<&str>) {
@@ -510,6 +916,7 @@ impl Host {
                 folder: folder.clone(),
                 home: false,
                 session: None,
+                ask: None,
             },
         });
         self.say(
@@ -527,20 +934,22 @@ impl Host {
             EngineEvent::Started { task_id, .. }
             | EngineEvent::Said { task_id, .. }
             | EngineEvent::Did { task_id, .. }
+            | EngineEvent::Wrote { task_id, .. }
             | EngineEvent::Asks { task_id, .. }
+            | EngineEvent::ToolCall { task_id, .. }
             | EngineEvent::AskSettled { task_id, .. }
             | EngineEvent::Finished { task_id, .. } => task_id.clone(),
         };
         if let Some(channel) = channel_of(&key) {
             let channel = channel.to_string();
-            self.coordinator_event(&channel, e);
+            self.agent_event(&channel, e);
             return;
         }
         match e {
             EngineEvent::Started { task_id, session } => {
                 if let Some(mut t) = self.task(&task_id) {
                     t.session = Some(session);
-                    if t.summary == "Starting a worker." {
+                    if t.summary == STARTING {
                         t.summary = "Working on it.".into();
                     }
                     self.put(t);
@@ -562,11 +971,44 @@ impl Host {
                     self.put(t);
                 }
             }
+            EngineEvent::Wrote {
+                task_id,
+                files,
+                chosen,
+            } => {
+                let Some(t) = self.task(&task_id) else {
+                    return;
+                };
+                let folder = self.folder_of(&t.channel_id);
+                let made = self.written.entry(task_id).or_default();
+                let list = if chosen {
+                    &mut made.chosen
+                } else {
+                    &mut made.wrote
+                };
+                for mut d in files {
+                    d.path = relative(&d.path, &folder);
+                    list.retain(|o| o.path != d.path);
+                    list.push(d);
+                }
+            }
+            EngineEvent::ToolCall {
+                task_id, call_id, ..
+            } => {
+                // hoomate's tools are for channel agents only.
+                self.engine(EngineCmd::ToolResult {
+                    task_id,
+                    call_id,
+                    text: "This tool is only for channel agents.".into(),
+                    success: false,
+                });
+            }
             EngineEvent::Asks { task_id, ask } => {
                 if let Some(t) = self.task(&task_id)
                     && t.state != TaskState::Done
                 {
                     self.waits(t, ask);
+                    self.pump();
                 }
             }
             EngineEvent::AskSettled { task_id, ask_id } => {
@@ -575,45 +1017,65 @@ impl Host {
                 {
                     t.ask = None;
                     t.state = TaskState::Working;
+                    self.settle_task_item(&t, "Settled.");
                     self.put(t);
                 }
             }
             EngineEvent::Finished { task_id, result } => {
-                let Some(mut t) = self.task(&task_id) else {
-                    return;
-                };
-                if matches!(t.state, TaskState::Done | TaskState::Stopped) {
-                    return;
-                }
-                match result {
-                    Ok(()) => {
-                        let id = self.store.id("a");
-                        let ask = Ask {
-                            id,
-                            kind: AskKind::Review,
-                            question: "Ready for you to look over.".into(),
-                            detail: String::new(),
-                            options: vec![AskOption {
-                                id: MARK_DONE.into(),
-                                label: "Mark done".into(),
-                                style: OptionStyle::Primary,
-                            }],
-                        };
-                        self.waits(t, ask);
-                    }
-                    Err(reason) => {
-                        self.activity(&task_id, &format!("Stopped: {reason}."));
-                        t.state = TaskState::Stopped;
-                        t.ask = None;
-                        self.put(t);
-                    }
-                }
+                self.finished(&task_id, result);
+                self.pump();
             }
         }
     }
 
-    /// What a channel's coordinator did: its words go to the channel, its tasks start.
-    fn coordinator_event(&mut self, channel_id: &str, e: EngineEvent) {
+    fn finished(&mut self, task_id: &str, result: Result<(), String>) {
+        let Some(mut t) = self.task(task_id) else {
+            return;
+        };
+        if matches!(t.state, TaskState::Done | TaskState::Stopped) {
+            return;
+        }
+        // A task waiting on an approval when its turn ends (hoocode stopped) can't be answered.
+        t.ask = None;
+        match result {
+            Ok(()) => {
+                let made = self.written.remove(task_id).unwrap_or_default();
+                let docs = if made.chosen.is_empty() {
+                    made.wrote
+                } else {
+                    made.chosen
+                };
+                t.state = TaskState::Done;
+                t.closed = false;
+                t.failure = None;
+                let text = if t.summary.is_empty() || t.summary == "Working on it." {
+                    format!("{} is done.", t.title)
+                } else {
+                    t.summary.clone()
+                };
+                self.alerts.needs_you(&t.title, &format!("Done: {text}"));
+                self.item(&t, ItemKind::Result, &text, None, docs);
+                self.put(t);
+            }
+            Err(reason) => {
+                t.state = TaskState::Stopped;
+                let text = if reason == "stopped" {
+                    t.failure = None;
+                    format!("{} stopped.", t.title)
+                } else {
+                    t.failure = Some(reason.clone());
+                    format!("{} failed: {reason}.", t.title)
+                };
+                self.activity(task_id, &format!("Stopped: {reason}."));
+                self.alerts.needs_you(&t.title, &text);
+                self.item(&t, ItemKind::Stop, &text, None, Vec::new());
+                self.put(t);
+            }
+        }
+    }
+
+    /// What a channel's agent did: its words go to the channel, its tool calls act.
+    fn agent_event(&mut self, channel_id: &str, e: EngineEvent) {
         let Some(channel) = self.store.ws.channel(channel_id).cloned() else {
             return;
         };
@@ -628,55 +1090,109 @@ impl Host {
                 });
             }
             EngineEvent::Said { text, .. } => {
-                let (words, blocks) = split_blocks(&text);
-                // One hand-over: the coordinator's words carry the task's card, so the channel
-                // gets one line, not two that say the same.
-                let one = blocks.len() == 1 && !words.is_empty();
-                if !words.is_empty() && !one {
-                    self.say(place.clone(), Author::Coordinator, &words, None);
-                }
-                let note = one.then_some(words.as_str());
-                for block in blocks {
-                    match block {
-                        Block::Task { title, brief } => {
-                            let title = if title.is_empty() {
-                                title_of(&brief)
-                            } else {
-                                cut(&title, 60)
-                            };
-                            self.start_task(&channel, &title, &brief, Author::Coordinator, note);
-                        }
-                        Block::Reply { task, text } => {
-                            self.follow_up(&channel, &task, &text, note);
+                // One hand-over: the agent's words carry the task's card, so the channel gets
+                // one line, not two that say the same.
+                let cards = self.cards.remove(&channel.id).unwrap_or_default();
+                match cards.as_slice() {
+                    [(task_id, _)] => {
+                        self.say(place, Author::Coordinator, &text, Some(task_id));
+                    }
+                    _ => {
+                        self.say(place.clone(), Author::Coordinator, &text, None);
+                        for (task_id, line) in cards {
+                            self.say(place.clone(), Author::Coordinator, &line, Some(&task_id));
                         }
                     }
                 }
             }
+            EngineEvent::ToolCall {
+                task_id,
+                call_id,
+                tool,
+                arguments,
+            } => {
+                let (text, success) = self.tool(&channel, &tool, &arguments);
+                self.engine(EngineCmd::ToolResult {
+                    task_id,
+                    call_id,
+                    text,
+                    success,
+                });
+            }
             EngineEvent::Did { text, .. } => {
-                // The coordinator's reading is noise in the channel; its trouble is not.
+                // The agent's reading is noise in the channel; its trouble is not.
                 if text == REOPEN_FAILED || text.starts_with("Error:") {
                     self.say(place, Author::Activity, &text, None);
                 }
             }
+            EngineEvent::Wrote { .. } => {}
             EngineEvent::Asks { task_id, ask } => {
-                // The coordinator only reads and talks: changes are a task's work.
-                self.engine(EngineCmd::Answer {
-                    task_id,
-                    ask_id: ask.id,
-                    option_id: DECLINE.into(),
+                if ask.kind == AskKind::Approval {
+                    // The agent only reads: changes are a task's work.
+                    self.engine(EngineCmd::Answer {
+                        task_id,
+                        ask_id: ask.id,
+                        option_id: DECLINE.into(),
+                    });
+                    self.say(
+                        place,
+                        Author::Activity,
+                        &format!(
+                            "The channel agent asked \"{}\" and I said no: it only reads. Changes go to a task.",
+                            ask.question
+                        ),
+                        None,
+                    );
+                    return;
+                }
+                self.alerts.needs_you(&channel.name, &ask.question);
+                self.settle(&place, None, "Moved on.");
+                let ask_id = ask.id.clone();
+                let text = ask.question.clone();
+                self.store.commit(Change::Channel {
+                    channel: Channel {
+                        ask: Some(ask),
+                        ..channel
+                    },
                 });
-                self.say(
+                self.post(
                     place,
-                    Author::Activity,
-                    &format!(
-                        "The coordinator asked \"{}\" and I said no: it only reads. Changes go to a task.",
-                        ask.question
-                    ),
+                    Author::Coordinator,
+                    &text,
                     None,
+                    Some(FeedItem {
+                        kind: ItemKind::Ask,
+                        ask_id: Some(ask_id),
+                        documents: Vec::new(),
+                        settled: None,
+                    }),
                 );
             }
-            EngineEvent::AskSettled { .. } => {}
+            EngineEvent::AskSettled { ask_id, .. } => {
+                if channel.ask.as_ref().is_some_and(|a| a.id == ask_id) {
+                    self.store.commit(Change::Channel {
+                        channel: Channel {
+                            ask: None,
+                            ..channel
+                        },
+                    });
+                    self.settle(&place, None, "Settled.");
+                }
+            }
             EngineEvent::Finished { result, .. } => {
+                // Tasks it started but said nothing about still get their card.
+                for (task_id, line) in self.cards.remove(&channel.id).unwrap_or_default() {
+                    self.say(place.clone(), Author::Coordinator, &line, Some(&task_id));
+                }
+                if channel.ask.is_some() {
+                    self.store.commit(Change::Channel {
+                        channel: Channel {
+                            ask: None,
+                            ..channel
+                        },
+                    });
+                    self.settle(&place, None, "The question ended.");
+                }
                 if let Err(reason) = result
                     && reason != "stopped"
                 {
@@ -688,6 +1204,101 @@ impl Host {
                     );
                 }
             }
+        }
+    }
+
+    /// Runs one of hoomate's tools for a channel's agent. Returns what it did, for the agent.
+    fn tool(&mut self, channel: &Channel, tool: &str, args: &Value) -> (String, bool) {
+        let arg = |k: &str| {
+            args.get(k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string()
+        };
+        // A task the agent names must be one of this channel's.
+        let own = |h: &Host, id: &str| h.task(id).filter(|t| t.channel_id == channel.id);
+        match tool {
+            tools::TASK_START => {
+                let brief = arg("brief");
+                if brief.is_empty() {
+                    return ("task_start needs a brief.".into(), false);
+                }
+                let title = match arg("title") {
+                    t if t.is_empty() => title_of(&brief),
+                    t => cut(&t, 60),
+                };
+                let id = self.start_task(channel, &title, &brief, Author::Coordinator);
+                let line = format!("I started a task for this: {title}.");
+                self.cards
+                    .entry(channel.id.clone())
+                    .or_default()
+                    .push((id.clone(), line));
+                let queued = self.task(&id).is_some_and(|t| t.queued);
+                let note = if queued {
+                    " It waits in line for a free place."
+                } else {
+                    ""
+                };
+                (format!("Started task {id}: {title}.{note}"), true)
+            }
+            tools::TASK_MESSAGE => {
+                let (id, text) = (arg("task_id"), arg("text"));
+                let Some(t) = own(self, &id) else {
+                    return (format!("There is no task {id} in this channel."), false);
+                };
+                if text.is_empty() {
+                    return ("task_message needs text.".into(), false);
+                }
+                self.reply(&t.id, &text, Author::Coordinator);
+                let line = format!("I passed that to the task: {}.", t.title);
+                self.cards
+                    .entry(channel.id.clone())
+                    .or_default()
+                    .push((t.id.clone(), line));
+                (format!("Passed on to {}.", t.id), true)
+            }
+            tools::TASK_STOP => {
+                let id = arg("task_id");
+                let Some(t) = own(self, &id) else {
+                    return (format!("There is no task {id} in this channel."), false);
+                };
+                if self.stop(&t.id, "The channel agent stopped this task, as you asked.") {
+                    (format!("Stopped {}.", t.id), true)
+                } else {
+                    (
+                        format!("{} was not running ({}).", t.id, t.state.label()),
+                        false,
+                    )
+                }
+            }
+            tools::TASK_RENAME => {
+                let (id, title) = (arg("task_id"), arg("title"));
+                let Some(mut t) = own(self, &id) else {
+                    return (format!("There is no task {id} in this channel."), false);
+                };
+                if title.is_empty() {
+                    return ("task_rename needs a title.".into(), false);
+                }
+                t.title = cut(&title, 60);
+                let msg = format!("Renamed {} to {}.", t.id, t.title);
+                self.put(t);
+                (msg, true)
+            }
+            tools::CHANNEL_POST => {
+                let text = arg("text");
+                if text.is_empty() {
+                    return ("channel_post needs text.".into(), false);
+                }
+                self.say(
+                    Place::Channel(channel.id.clone()),
+                    Author::Coordinator,
+                    &text,
+                    None,
+                );
+                ("Posted.".into(), true)
+            }
+            other => (format!("hoomate has no tool {other}."), false),
         }
     }
 
@@ -705,31 +1316,36 @@ impl Host {
             return;
         }
         if let Some(mut t) = self.task(task_id) {
+            if t.state != TaskState::Working {
+                // An answer or a stop that came too late changes nothing.
+                self.activity(task_id, &format!("hoocode said: {error}"));
+                return;
+            }
             self.activity(task_id, &format!("The worker could not go on: {error}"));
             t.state = TaskState::Stopped;
             t.ask = None;
+            t.failure = Some(error.to_string());
+            let text = format!("{} failed: {error}", t.title);
+            self.item(&t, ItemKind::Stop, &text, None, Vec::new());
             self.put(t);
+            self.pump();
         }
     }
 
     fn waits(&mut self, mut t: Task, ask: Ask) {
-        let line = match ask.kind {
-            AskKind::Review => format!("{} is ready for you.", t.title),
-            _ => format!("{} needs you: {}", t.title, ask.question),
-        };
+        let text = format!("{} needs you: {}", t.title, ask.question);
         self.alerts.needs_you(&t.title, &ask.question);
+        let ask_id = ask.id.clone();
         t.ask = Some(ask);
         t.state = TaskState::NeedsYou;
-        let (channel, id) = (t.channel_id.clone(), t.id.clone());
+        self.item(&t, ItemKind::Ask, &text, Some(&ask_id), Vec::new());
         self.put(t);
-        self.say(
-            Place::Channel(channel),
-            Author::Coordinator,
-            &line,
-            Some(&id),
-        );
     }
 }
+
+/// Told to the channel agent, with the open tasks, before each ask.
+const REPLY_HINT: &str = "To add to one of these tasks, call task_message with its id instead of \
+starting a new task.";
 
 /// A task's title: the first line of what was asked, cut at a word near 60 characters.
 pub fn title_of(text: &str) -> String {
@@ -741,99 +1357,13 @@ pub fn title_of(text: &str) -> String {
     cut(line, 60)
 }
 
-/// Told to the coordinator, with the open tasks, before each ask.
-const REPLY_HINT: &str = "To add to one of these tasks while it runs, write \
-<reply task=\"ID\">what the worker needs to know</reply> instead of starting a new task.";
-
-/// What the coordinator hands on, out of its message.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Block {
-    /// `<task title="…">brief</task>`: start a task.
-    Task { title: String, brief: String },
-    /// `<reply task="ID">words</reply>`: pass a follow-up to a task already running.
-    Reply { task: String, text: String },
-}
-
-/// Splits a coordinator's message into its words for the person and the blocks it hands on:
-/// each `<task title="…">brief</task>` and `<reply task="ID">words</reply>`, in order (an
-/// unclosed one runs to the end).
-pub fn split_blocks(text: &str) -> (String, Vec<Block>) {
-    let mut words = String::new();
-    let mut blocks = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find('<') {
-        let tag = ["task", "reply"].into_iter().find(|name| {
-            rest[at + 1..]
-                .strip_prefix(name)
-                // `<tasks>` or `<taskbar` are not our tags.
-                .is_some_and(|after| after.starts_with([' ', '>', '\n', '\t']))
-        });
-        let Some(name) = tag else {
-            words.push_str(&rest[..at + 1]);
-            rest = &rest[at + 1..];
-            continue;
-        };
-        words.push_str(&rest[..at]);
-        let after = &rest[at + 1 + name.len()..];
-        let Some(close) = after.find('>') else {
-            rest = "";
-            break;
-        };
-        let attrs = &after[..close];
-        let body = &after[close + 1..];
-        let end = format!("</{name}>");
-        let (inner, next) = match body.find(&end) {
-            Some(e) => (&body[..e], &body[e + end.len()..]),
-            None => (body, ""),
-        };
-        let inner = inner.trim();
-        if name == "task" {
-            let title = attr(attrs, "title");
-            if !inner.is_empty() || !title.is_empty() {
-                let brief = if inner.is_empty() { &title } else { inner };
-                blocks.push(Block::Task {
-                    brief: brief.to_string(),
-                    title,
-                });
-            }
-        } else {
-            let task = attr(attrs, "task");
-            if !inner.is_empty() {
-                blocks.push(Block::Reply {
-                    task,
-                    text: inner.to_string(),
-                });
-            }
-        }
-        rest = next;
+/// `path` relative to `folder` when it is inside it.
+fn relative(path: &str, folder: &str) -> String {
+    let folder = folder.trim_end_matches('/');
+    match path.strip_prefix(folder).and_then(|r| r.strip_prefix('/')) {
+        Some(rest) if !folder.is_empty() && !rest.is_empty() => rest.to_string(),
+        _ => path.to_string(),
     }
-    words.push_str(rest);
-    let words = words
-        .lines()
-        .map(str::trim_end)
-        .collect::<Vec<_>>()
-        .join("\n");
-    (words.trim().to_string(), blocks)
-}
-
-/// The value of `name=` in a tag's attributes, quoted or bare.
-fn attr(attrs: &str, name: &str) -> String {
-    let key = format!("{name}=");
-    let mut from = 0;
-    // `title=` must not match inside `subtitle=`.
-    while let Some(i) = attrs[from..].find(&key) {
-        let at = from + i;
-        if at == 0 || attrs[..at].ends_with(char::is_whitespace) {
-            let v = attrs[at + key.len()..].trim_start();
-            let v = match v.chars().next() {
-                Some(q @ ('"' | '\'')) => v[1..].split(q).next().unwrap_or(""),
-                _ => v.split_whitespace().next().unwrap_or(""),
-            };
-            return v.trim().to_string();
-        }
-        from = at + key.len();
-    }
-    String::new()
 }
 
 fn summary_of(text: &str) -> String {
@@ -877,404 +1407,4 @@ pub fn slug(name: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::alert::Silent;
-    use hoomate_protocol::SessionRef;
-    use std::sync::mpsc;
-
-    fn host() -> (Host, mpsc::Receiver<EngineCmd>) {
-        let (tx, rx) = mpsc::channel();
-        let mut h = Host::new(Store::in_memory(), tx, Box::new(Silent), Box::new(|| 1000));
-        h.boot("laptop");
-        (h, rx)
-    }
-
-    fn home(h: &Host) -> String {
-        h.store.ws.home().unwrap().id.clone()
-    }
-
-    #[test]
-    fn boot_makes_the_home_channel_once() {
-        let (mut h, _) = host();
-        assert_eq!(h.store.ws.workstation.as_ref().unwrap().name, "laptop");
-        let c = home(&h);
-        h.boot("laptop");
-        assert_eq!(h.store.ws.channels.len(), 1);
-        assert_eq!(h.store.ws.messages(&Place::Channel(c)).len(), 1);
-    }
-
-    fn turn(eng: &mpsc::Receiver<EngineCmd>) -> TaskBrief {
-        match eng.try_recv() {
-            Ok(EngineCmd::Turn(b)) => b,
-            other => panic!("expected a turn, got {other:?}"),
-        }
-    }
-
-    fn ask(h: &mut Host, channel: &str, text: &str) {
-        h.client(ClientMessage::Ask {
-            channel_id: channel.into(),
-            text: text.into(),
-            task_id: None,
-        });
-    }
-
-    fn session(id: &str, thread: &str) -> SessionRef {
-        SessionRef {
-            id: id.into(),
-            cwd: "/w".into(),
-            thread: thread.into(),
-        }
-    }
-
-    #[test]
-    fn an_ask_goes_to_the_channels_own_session_and_reopens_it() {
-        let (mut h, eng) = host();
-        let c = home(&h);
-        ask(&mut h, &c, "What is on this week?");
-        let b = turn(&eng);
-        assert_eq!(b.task_id, channel_key(&c));
-        assert_eq!(b.role, Role::Coordinator);
-        assert_eq!(b.resume, None);
-        assert!(
-            b.prompt
-                .starts_with("<context>\nThis channel has no open tasks.")
-        );
-        assert!(b.prompt.ends_with("</context>\n\nWhat is on this week?"));
-        assert!(h.store.ws.tasks().is_empty(), "a question starts no task");
-
-        h.engine_event(EngineEvent::Started {
-            task_id: channel_key(&c),
-            session: session("s-c", "th-c"),
-        });
-        h.engine_event(EngineEvent::Said {
-            task_id: channel_key(&c),
-            text: "Nothing yet.".into(),
-        });
-        let feed = h.store.ws.messages(&Place::Channel(c.clone()));
-        assert_eq!(feed.last().unwrap().text, "Nothing yet.");
-        assert_eq!(feed.last().unwrap().author, Author::Coordinator);
-
-        // The next ask goes into the same session, reopened if the engine lost it.
-        ask(&mut h, &c, "And next week?");
-        assert_eq!(turn(&eng).resume.as_deref(), Some("th-c"));
-    }
-
-    #[test]
-    fn the_coordinator_hands_work_to_tasks() {
-        let (mut h, eng) = host();
-        let c = home(&h);
-        ask(&mut h, &c, "Pick seed kits for spring and order one");
-        let _ = turn(&eng);
-        h.engine_event(EngineEvent::Said {
-            task_id: channel_key(&c),
-            text: "I'll start on that.\n<task title=\"Pick seed kits for spring\">Pick three seed kits that ship by 14 Aug.</task>".into(),
-        });
-        let t = h.store.ws.tasks()[0].clone();
-        assert_eq!(t.title, "Pick seed kits for spring");
-        assert_eq!(t.state, TaskState::Working);
-        let w = turn(&eng);
-        assert_eq!((w.task_id.as_str(), w.role), (t.id.as_str(), Role::Worker));
-        assert_eq!(w.prompt, "Pick three seed kits that ship by 14 Aug.");
-        let feed = h.store.ws.messages(&Place::Channel(c.clone()));
-        let n = feed.len();
-        // One line carries the words and the task's card.
-        assert_eq!(feed[n - 1].text, "I'll start on that.");
-        assert_eq!(feed[n - 1].task_id.as_deref(), Some(t.id.as_str()));
-        assert_eq!(feed[n - 2].author, Author::You);
-        let first = &h.store.ws.messages(&Place::Task(t.id.clone()))[0];
-        assert_eq!(first.author, Author::Coordinator);
-
-        // The next turn tells the coordinator where its tasks stand.
-        ask(&mut h, &c, "How is it going?");
-        assert!(turn(&eng).prompt.contains(&format!(
-            "- [{}] Pick seed kits for spring (Working): Starting a worker.",
-            t.id
-        )));
-    }
-
-    #[test]
-    fn the_coordinator_passes_follow_ups_to_a_running_task() {
-        let (mut h, eng) = host();
-        let c = home(&h);
-        ask(&mut h, &c, "/task Pick seed kits for spring");
-        let t = h.store.ws.tasks()[0].clone();
-        let _ = turn(&eng);
-        h.engine_event(EngineEvent::Started {
-            task_id: t.id.clone(),
-            session: session("s1", "th1"),
-        });
-
-        ask(&mut h, &c, "Also ask about parking");
-        let b = turn(&eng);
-        assert!(b.prompt.contains(&format!("- [{}] Pick seed kits", t.id)));
-        assert!(b.prompt.contains("<reply task="));
-        h.engine_event(EngineEvent::Said {
-            task_id: channel_key(&c),
-            text: format!(
-                "I'll add that.\n<reply task=\"{}\">Also ask each place about parking.</reply>",
-                t.id
-            ),
-        });
-        // The words go into the task's own session, not a new task.
-        let w = turn(&eng);
-        assert_eq!(w.task_id, t.id);
-        assert_eq!(w.role, Role::Worker);
-        assert_eq!(w.resume.as_deref(), Some("th1"));
-        assert_eq!(w.prompt, "Also ask each place about parking.");
-        assert_eq!(h.store.ws.tasks().len(), 1);
-        let thread = h.store.ws.messages(&Place::Task(t.id.clone()));
-        assert_eq!(thread.last().unwrap().author, Author::Coordinator);
-        let feed = h.store.ws.messages(&Place::Channel(c.clone()));
-        assert_eq!(feed.last().unwrap().text, "I'll add that.");
-        assert_eq!(feed.last().unwrap().task_id.as_deref(), Some(t.id.as_str()));
-
-        // A task it cannot name becomes a new task: the words are never lost.
-        h.engine_event(EngineEvent::Said {
-            task_id: channel_key(&c),
-            text: "<reply task=\"t999\">Book the train.</reply>".into(),
-        });
-        assert_eq!(h.store.ws.tasks().len(), 2);
-        let w = turn(&eng);
-        assert_ne!(w.task_id, t.id);
-        assert_eq!((w.prompt.as_str(), w.resume), ("Book the train.", None));
-    }
-
-    #[test]
-    fn slash_task_and_slash_new() {
-        let (mut h, eng) = host();
-        let c = home(&h);
-        ask(&mut h, &c, "/task Plan the trip\nno rush");
-        let t = h.store.ws.tasks()[0].clone();
-        assert_eq!(t.title, "Plan the trip");
-        let w = turn(&eng);
-        assert_eq!(w.role, Role::Worker);
-        assert!(w.prompt.ends_with("no rush"));
-
-        h.engine_event(EngineEvent::Started {
-            task_id: channel_key(&c),
-            session: session("s", "th"),
-        });
-        assert!(h.store.ws.channel(&c).unwrap().session.is_some());
-        ask(&mut h, &c, "/new");
-        assert_eq!(
-            eng.try_recv().unwrap(),
-            EngineCmd::Forget {
-                task_id: channel_key(&c)
-            }
-        );
-        assert!(h.store.ws.channel(&c).unwrap().session.is_none());
-        ask(&mut h, &c, "hello");
-        assert_eq!(turn(&eng).resume, None);
-    }
-
-    #[test]
-    fn the_coordinator_only_reads() {
-        let (mut h, eng) = host();
-        let c = home(&h);
-        h.engine_event(EngineEvent::Asks {
-            task_id: channel_key(&c),
-            ask: Ask {
-                id: "a1".into(),
-                kind: AskKind::Approval,
-                question: "Change these files?".into(),
-                detail: String::new(),
-                options: hoomate_engine::approval_options(),
-            },
-        });
-        assert_eq!(
-            eng.try_recv().unwrap(),
-            EngineCmd::Answer {
-                task_id: channel_key(&c),
-                ask_id: "a1".into(),
-                option_id: DECLINE.into()
-            }
-        );
-        assert_eq!(h.store.ws.needs_you(), 0);
-        h.engine_failed(&channel_key(&c), "hoocode is not installed");
-        let feed = h.store.ws.messages(&Place::Channel(c));
-        assert!(
-            feed.last()
-                .unwrap()
-                .text
-                .ends_with("hoocode is not installed")
-        );
-    }
-
-    #[test]
-    fn splits_blocks_from_words() {
-        let task = |t: &str, b: &str| Block::Task {
-            title: t.into(),
-            brief: b.into(),
-        };
-        let (w, b) = split_blocks(
-            "Sure.\n<task title=\"A\">do a</task>\nAnd <task title='B'>do b</task> too.",
-        );
-        assert_eq!(w, "Sure.\n\nAnd  too.");
-        assert_eq!(b, vec![task("A", "do a"), task("B", "do b")]);
-        let (w, b) = split_blocks("No tags, <tasks> or <replying> are words.");
-        assert_eq!(
-            (w.as_str(), b.len()),
-            ("No tags, <tasks> or <replying> are words.", 0)
-        );
-        let (w, b) = split_blocks("<task>unclosed brief");
-        assert_eq!(w, "");
-        assert_eq!(b, vec![task("", "unclosed brief")]);
-        let (w, b) = split_blocks(
-            "Passing it on.\n<reply task=\"t3\">Also check parking.</reply>\n<task title=\"C\">do c</task>",
-        );
-        assert_eq!(w, "Passing it on.");
-        assert_eq!(
-            b,
-            vec![
-                Block::Reply {
-                    task: "t3".into(),
-                    text: "Also check parking.".into()
-                },
-                task("C", "do c")
-            ]
-        );
-        assert_eq!(attr("subtitle=\"x\" title=y", "title"), "y");
-    }
-
-    #[test]
-    fn a_task_waits_is_answered_finishes_and_is_reviewed() {
-        let (mut h, eng) = host();
-        let c = home(&h);
-        ask(&mut h, &c, "/task Plan the trip");
-        let id = h.store.ws.tasks()[0].id.clone();
-        let _ = eng.try_recv();
-        h.engine_event(EngineEvent::Started {
-            task_id: id.clone(),
-            session: session("s1", "th1"),
-        });
-        h.engine_event(EngineEvent::Asks {
-            task_id: id.clone(),
-            ask: Ask {
-                id: "ask1".into(),
-                kind: AskKind::Approval,
-                question: "Change these files?".into(),
-                detail: String::new(),
-                options: hoomate_engine::approval_options(),
-            },
-        });
-        let t = h.store.ws.task(&id).unwrap();
-        assert_eq!(t.state, TaskState::NeedsYou);
-        assert_eq!(t.session.as_ref().unwrap().id, "s1");
-        assert_eq!(h.store.ws.needs_you(), 1);
-
-        // A wrong ask id (answered elsewhere) does nothing.
-        h.client(ClientMessage::Answer {
-            task_id: id.clone(),
-            ask_id: "old".into(),
-            option_id: "approve".into(),
-        });
-        assert!(eng.try_recv().is_err());
-        // A reply does not settle an approval.
-        h.client(ClientMessage::Reply {
-            task_id: id.clone(),
-            text: "only sea-facing".into(),
-        });
-        assert_eq!(h.store.ws.task(&id).unwrap().state, TaskState::NeedsYou);
-        let _ = eng.try_recv();
-
-        h.client(ClientMessage::Answer {
-            task_id: id.clone(),
-            ask_id: "ask1".into(),
-            option_id: "approve".into(),
-        });
-        assert_eq!(
-            eng.try_recv().unwrap(),
-            EngineCmd::Answer {
-                task_id: id.clone(),
-                ask_id: "ask1".into(),
-                option_id: "approve".into()
-            }
-        );
-        assert_eq!(h.store.ws.task(&id).unwrap().state, TaskState::Working);
-
-        h.engine_event(EngineEvent::Said {
-            task_id: id.clone(),
-            text: "Found 3 seed kits.\n\nDetails follow.".into(),
-        });
-        h.engine_event(EngineEvent::Finished {
-            task_id: id.clone(),
-            result: Ok(()),
-        });
-        let t = h.store.ws.task(&id).unwrap().clone();
-        assert_eq!(t.summary, "Found 3 seed kits.");
-        assert_eq!(t.state, TaskState::NeedsYou);
-        let ask = t.ask.unwrap();
-        assert_eq!(ask.kind, AskKind::Review);
-        h.client(ClientMessage::Answer {
-            task_id: id.clone(),
-            ask_id: ask.id,
-            option_id: MARK_DONE.into(),
-        });
-        assert_eq!(h.store.ws.task(&id).unwrap().state, TaskState::Done);
-        assert_eq!(h.store.ws.needs_you(), 0);
-    }
-
-    #[test]
-    fn a_reply_after_a_restart_reopens_the_same_session() {
-        let (mut h, eng) = host();
-        let c = home(&h);
-        ask(&mut h, &c, "/task x");
-        let id = h.store.ws.tasks()[0].id.clone();
-        let _ = turn(&eng);
-        h.engine_event(EngineEvent::Started {
-            task_id: id.clone(),
-            session: session("s1", "th1"),
-        });
-        h.boot("laptop");
-        assert_eq!(h.store.ws.tasks()[0].state, TaskState::Stopped);
-        h.client(ClientMessage::Reply {
-            task_id: id.clone(),
-            text: "go on".into(),
-        });
-        let b = turn(&eng);
-        assert_eq!(
-            (b.task_id.as_str(), b.prompt.as_str(), b.resume.as_deref()),
-            (id.as_str(), "go on", Some("th1"))
-        );
-        assert_eq!(h.store.ws.tasks()[0].state, TaskState::Working);
-    }
-
-    #[test]
-    fn channels_join_groups_by_name() {
-        let (mut h, _) = host();
-        h.client(ClientMessage::AddChannel {
-            group: "Personal".into(),
-            name: "Garden plan".into(),
-            folder: None,
-        });
-        h.client(ClientMessage::AddChannel {
-            group: "personal".into(),
-            name: "Paperwork".into(),
-            folder: None,
-        });
-        h.client(ClientMessage::AddChannel {
-            group: "Personal".into(),
-            name: "garden plan".into(),
-            folder: None,
-        });
-        assert_eq!(h.store.ws.groups.len(), 1);
-        assert_eq!(h.store.ws.channels.len(), 3);
-        assert!(
-            h.store.ws.channels[1]
-                .folder
-                .ends_with("personal-garden-plan")
-        );
-    }
-
-    #[test]
-    fn titles_and_slugs() {
-        assert_eq!(title_of("\n  hello  \nworld"), "hello");
-        let long =
-            "Book a table for six on Saturday evening somewhere quiet near Bandra with parking";
-        let t = title_of(long);
-        assert!(t.chars().count() <= 61 && t.ends_with('…'), "{t}");
-        assert_eq!(slug("Work / Inkuno!"), "work-inkuno");
-        assert_eq!(slug("!!"), "channel");
-    }
-}
+mod tests;
