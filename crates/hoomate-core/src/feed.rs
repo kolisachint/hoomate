@@ -1,0 +1,456 @@
+//! What the channel feed, Home, Needs you and the task view draw, worked out once for every app.
+//!
+//! - [`entry`]: one feed message, with its item resolved: the ask it shows, whether its actions
+//!   are still live, and the task it is about.
+//! - [`home`] and [`needs_you`]: the two views that repeat items from every channel. They hold the
+//!   very same messages, so an item settles everywhere at once.
+//! - [`active`]: the channel's live tasks, for the tray above the composer.
+//! - [`checklist`]: a task's steps with hoocode's glyphs (✓ ◉ ○ ⊗).
+//! - [`thread`]: a task's conversation, with runs of tool activity folded into one block.
+
+use hoomate_protocol::{Ask, Author, Document, ItemKind, Message, Place, Task, TaskState};
+
+use crate::Workspace;
+
+/// One message of a feed, as an app draws it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry<'a> {
+    /// The channel the message is in (Home and Needs you mix channels).
+    pub channel: &'a str,
+    pub message: &'a Message,
+    /// The task the message is about.
+    pub task: Option<&'a Task>,
+    /// The item, when the message is one.
+    pub item: Option<ItemView<'a>>,
+}
+
+/// A feed item, resolved against the workspace.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemView<'a> {
+    pub kind: ItemKind,
+    /// For an ask: the question with its buttons, while it still waits.
+    pub ask: Option<&'a Ask>,
+    /// The line that stays once the person acted ("✓ You approved for this task"). Set by the
+    /// host, or "Answered" when the ask has gone without one.
+    pub settled: Option<String>,
+    /// Whether the item's actions are drawn: an ask still waiting, a result not yet closed, a
+    /// stop not yet resumed.
+    pub live: bool,
+    pub documents: &'a [Document],
+}
+
+/// Resolves one feed message of `channel`.
+pub fn entry<'a>(ws: &'a Workspace, channel: &'a str, m: &'a Message) -> Entry<'a> {
+    let task = m.task_id.as_deref().and_then(|t| ws.task(t));
+    let item = m.item.as_ref().map(|it| {
+        let host_settled = it.settled.clone();
+        let (ask, live) = match it.kind {
+            ItemKind::Ask => {
+                let open = match (&m.task_id, task) {
+                    (Some(_), Some(t)) => t.ask.as_ref(),
+                    (Some(_), None) => None,
+                    (None, _) => ws.channel(channel).and_then(|c| c.ask.as_ref()),
+                };
+                let open = open.filter(|a| Some(&a.id) == it.ask_id.as_ref());
+                (open, open.is_some())
+            }
+            ItemKind::Result => (
+                None,
+                task.is_some_and(|t| t.state == TaskState::Done && !t.closed),
+            ),
+            ItemKind::Stop => (None, task.is_some_and(|t| t.state == TaskState::Stopped)),
+        };
+        let live = live && host_settled.is_none();
+        // An ask that is gone with no line from the host still settles, so no dead buttons stay.
+        let settled = match (it.kind, &host_settled, live) {
+            (ItemKind::Ask, None, false) => Some("Answered".to_string()),
+            _ => host_settled,
+        };
+        ItemView {
+            kind: it.kind,
+            ask: if live { ask } else { None },
+            settled,
+            live,
+            documents: &it.documents,
+        }
+    });
+    Entry {
+        channel,
+        message: m,
+        task,
+        item,
+    }
+}
+
+/// A channel's feed, oldest first.
+pub fn channel<'a>(ws: &'a Workspace, channel_id: &'a str) -> Vec<Entry<'a>> {
+    ws.messages(&Place::Channel(channel_id.to_string()))
+        .iter()
+        .map(|m| entry(ws, channel_id, m))
+        .collect()
+}
+
+/// Home: the home channel's own feed, with every other channel's asks and results mixed in by
+/// time, oldest first.
+pub fn home(ws: &Workspace) -> Vec<Entry<'_>> {
+    let home = ws.home().map(|c| c.id.as_str());
+    let mut out: Vec<Entry<'_>> = Vec::new();
+    for c in &ws.channels {
+        for m in ws.messages(&Place::Channel(c.id.clone())) {
+            let own = Some(c.id.as_str()) == home;
+            let shown = own
+                || m.item
+                    .as_ref()
+                    .is_some_and(|i| matches!(i.kind, ItemKind::Ask | ItemKind::Result));
+            if shown {
+                out.push(entry(ws, &c.id, m));
+            }
+        }
+    }
+    out.sort_by(|a, b| {
+        a.message
+            .at
+            .cmp(&b.message.at)
+            .then(a.message.id.cmp(&b.message.id))
+    });
+    out
+}
+
+/// Needs you: every ask that still waits, from every channel, oldest first.
+pub fn needs_you(ws: &Workspace) -> Vec<Entry<'_>> {
+    let mut out: Vec<Entry<'_>> = ws
+        .channels
+        .iter()
+        .flat_map(|c| {
+            ws.messages(&Place::Channel(c.id.clone()))
+                .iter()
+                .map(|m| entry(ws, &c.id, m))
+        })
+        .filter(|e| {
+            e.item
+                .as_ref()
+                .is_some_and(|i| i.kind == ItemKind::Ask && i.live)
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        a.message
+            .at
+            .cmp(&b.message.at)
+            .then(a.message.id.cmp(&b.message.id))
+    });
+    out
+}
+
+/// The channel's live tasks, for the Active tray: working (or in line), waiting on you, stopped.
+/// Newest first.
+pub fn active<'a>(ws: &'a Workspace, channel_id: &'a str) -> Vec<&'a Task> {
+    ws.tasks_in(channel_id)
+        .filter(|t| t.state != TaskState::Done && !t.closed)
+        .collect()
+}
+
+/// A checklist step's mark: hoocode's own glyphs, so the task reads the same as in its TUI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// ✓
+    Done,
+    /// ◉ the step the worker is on.
+    Doing,
+    /// ○
+    ToDo,
+    /// ⊗ the step the task stopped on.
+    Stopped,
+}
+
+impl Mark {
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Mark::Done => "✓",
+            Mark::Doing => "◉",
+            Mark::ToDo => "○",
+            Mark::Stopped => "⊗",
+        }
+    }
+}
+
+/// A task's steps with their marks. The first step not done is ◉ while the task works, ⊗ once it
+/// stopped, and ○ while it waits on you or in line.
+pub fn checklist(t: &Task) -> Vec<(Mark, &str)> {
+    let current = t.steps.iter().position(|s| !s.done);
+    t.steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let mark = if s.done {
+                Mark::Done
+            } else if Some(i) == current {
+                match t.state {
+                    TaskState::Working if !t.queued => Mark::Doing,
+                    TaskState::Stopped => Mark::Stopped,
+                    _ => Mark::ToDo,
+                }
+            } else {
+                Mark::ToDo
+            };
+            (mark, s.text.as_str())
+        })
+        .collect()
+}
+
+/// One block of a task's conversation.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Block<'a> {
+    Message(&'a Message),
+    /// Tool activity in a row ("Ran npm test", "Edited plan.md"), folded under one line. `id` is
+    /// the first message's id, so the app can remember which blocks are unfolded.
+    Activity { id: &'a str, lines: Vec<&'a Message> },
+}
+
+/// A task's conversation, with runs of activity lines folded into one block each.
+pub fn thread(messages: &[Message]) -> Vec<Block<'_>> {
+    let mut out: Vec<Block<'_>> = Vec::new();
+    for m in messages {
+        if m.author == Author::Activity {
+            if let Some(Block::Activity { lines, .. }) = out.last_mut() {
+                lines.push(m);
+                continue;
+            }
+            out.push(Block::Activity {
+                id: &m.id,
+                lines: vec![m],
+            });
+        } else {
+            out.push(Block::Message(m));
+        }
+    }
+    out
+}
+
+/// "3 steps" or "1 step", the folded line of an activity block.
+pub fn activity_summary(n: usize) -> String {
+    if n == 1 {
+        "1 step".to_string()
+    } else {
+        format!("{n} steps")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::tests::{sample, task};
+    use hoomate_protocol::{AskKind, AskOption, Change, FeedItem, OptionStyle, Step};
+
+    fn ask(id: &str) -> Ask {
+        Ask {
+            id: id.into(),
+            kind: AskKind::Approval,
+            question: "Run npm test?".into(),
+            detail: String::new(),
+            options: vec![AskOption {
+                id: "accept".into(),
+                label: "Approve".into(),
+                style: OptionStyle::Primary,
+            }],
+        }
+    }
+
+    fn msg(id: &str, at: i64, task: Option<&str>, item: Option<FeedItem>) -> Message {
+        Message {
+            id: id.into(),
+            author: Author::Coordinator,
+            text: id.into(),
+            at,
+            task_id: task.map(Into::into),
+            item,
+        }
+    }
+
+    fn item(kind: ItemKind, ask_id: Option<&str>) -> Option<FeedItem> {
+        Some(FeedItem {
+            kind,
+            ask_id: ask_id.map(Into::into),
+            documents: vec![],
+            settled: None,
+        })
+    }
+
+    fn post(ws: &mut Workspace, ch: &str, m: Message) {
+        ws.apply_unchecked(Change::Message {
+            place: Place::Channel(ch.into()),
+            message: m,
+        });
+    }
+
+    /// garden: t2 waits on ask a2 (item i1); hoomate: t4 done (item i2); home: a plain line.
+    fn ws() -> Workspace {
+        let mut ws = sample();
+        let mut t2 = ws.task("t2").unwrap().clone();
+        t2.ask = Some(ask("a2"));
+        ws.apply_unchecked(Change::Task { task: t2 });
+        let mut t4 = task("t4", "hoomate", TaskState::Done, 30);
+        t4.closed = false;
+        ws.apply_unchecked(Change::Task { task: t4 });
+        post(&mut ws, "garden", msg("g0", 1, None, None));
+        post(
+            &mut ws,
+            "garden",
+            msg("i1", 5, Some("t2"), item(ItemKind::Ask, Some("a2"))),
+        );
+        post(
+            &mut ws,
+            "hoomate",
+            msg("i2", 3, Some("t4"), item(ItemKind::Result, None)),
+        );
+        post(&mut ws, "home", msg("h1", 4, None, None));
+        ws
+    }
+
+    #[test]
+    fn a_waiting_ask_is_live_with_its_buttons() {
+        let ws = ws();
+        let feed = channel(&ws, "garden");
+        assert_eq!(feed.len(), 2);
+        let it = feed[1].item.as_ref().unwrap();
+        assert!(it.live);
+        assert_eq!(it.ask.unwrap().id, "a2");
+        assert_eq!(feed[1].task.unwrap().id, "t2");
+        assert!(feed[0].item.is_none());
+    }
+
+    #[test]
+    fn an_item_settles_from_the_host_or_when_its_ask_is_gone() {
+        let mut ws = ws();
+        let mut m = ws.messages(&Place::Channel("garden".into()))[1].clone();
+        m.item.as_mut().unwrap().settled = Some("✓ You approved for this task".into());
+        post(&mut ws, "garden", m);
+        let feed = channel(&ws, "garden");
+        let it = feed[1].item.as_ref().unwrap();
+        assert!(!it.live && it.ask.is_none());
+        assert_eq!(it.settled.as_deref(), Some("✓ You approved for this task"));
+        // Needs you drops it; Home keeps it, settled.
+        assert!(needs_you(&ws).is_empty());
+        assert!(home(&ws).iter().any(|e| e.message.id == "i1"));
+
+        // The task moved on with no line from the host: no dead buttons.
+        let mut ws = self::ws();
+        let mut t2 = ws.task("t2").unwrap().clone();
+        t2.ask = None;
+        t2.state = TaskState::Working;
+        ws.apply_unchecked(Change::Task { task: t2 });
+        let feed = channel(&ws, "garden");
+        let it = feed[1].item.as_ref().unwrap();
+        assert!(!it.live);
+        assert_eq!(it.settled.as_deref(), Some("Answered"));
+    }
+
+    #[test]
+    fn home_mixes_asks_and_results_by_time() {
+        let ws = ws();
+        let ids: Vec<_> = home(&ws).iter().map(|e| e.message.id.as_str()).collect();
+        // g0 is a plain line in garden: only Home's own lines and items come.
+        assert_eq!(ids, ["i2", "h1", "i1"]);
+        assert_eq!(home(&ws)[0].channel, "hoomate");
+        assert!(home(&ws)[0].item.as_ref().unwrap().live);
+    }
+
+    #[test]
+    fn needs_you_lists_live_asks_including_a_channel_agents() {
+        let mut ws = ws();
+        let mut c = ws.channel("paperwork").unwrap().clone();
+        c.ask = Some(ask("c1"));
+        ws.apply_unchecked(Change::Channel { channel: c });
+        post(
+            &mut ws,
+            "paperwork",
+            msg("i3", 9, None, item(ItemKind::Ask, Some("c1"))),
+        );
+        let ids: Vec<_> = needs_you(&ws)
+            .iter()
+            .map(|e| e.message.id.as_str())
+            .collect();
+        assert_eq!(ids, ["i1", "i3"]);
+    }
+
+    #[test]
+    fn closing_ends_a_result_and_resuming_ends_a_stop() {
+        let mut ws = ws();
+        let mut t4 = ws.task("t4").unwrap().clone();
+        t4.closed = true;
+        ws.apply_unchecked(Change::Task { task: t4 });
+        assert!(!channel(&ws, "hoomate")[0].item.as_ref().unwrap().live);
+
+        let mut t1 = ws.task("t1").unwrap().clone();
+        t1.state = TaskState::Stopped;
+        ws.apply_unchecked(Change::Task { task: t1.clone() });
+        post(
+            &mut ws,
+            "garden",
+            msg("s1", 9, Some("t1"), item(ItemKind::Stop, None)),
+        );
+        assert!(channel(&ws, "garden")[2].item.as_ref().unwrap().live);
+        t1.state = TaskState::Working;
+        ws.apply_unchecked(Change::Task { task: t1 });
+        assert!(!channel(&ws, "garden")[2].item.as_ref().unwrap().live);
+    }
+
+    #[test]
+    fn active_tray_holds_live_tasks() {
+        let ws = ws();
+        let ids: Vec<_> = active(&ws, "garden").iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["t2", "t1"]);
+        assert!(active(&ws, "hoomate").is_empty());
+    }
+
+    #[test]
+    fn checklist_marks() {
+        let mut t = task("x", "c", TaskState::Working, 1);
+        t.steps = ["Read", "Write", "Test"]
+            .iter()
+            .enumerate()
+            .map(|(i, s)| Step {
+                text: s.to_string(),
+                done: i == 0,
+            })
+            .collect();
+        let marks = |t: &Task| -> String { checklist(t).iter().map(|(m, _)| m.glyph()).collect() };
+        assert_eq!(marks(&t), "✓◉○");
+        t.state = TaskState::Stopped;
+        assert_eq!(marks(&t), "✓⊗○");
+        t.state = TaskState::NeedsYou;
+        assert_eq!(marks(&t), "✓○○");
+        t.state = TaskState::Working;
+        t.queued = true;
+        assert_eq!(marks(&t), "✓○○");
+    }
+
+    #[test]
+    fn activity_runs_fold() {
+        let m = |id: &str, author| Message {
+            id: id.into(),
+            author,
+            text: id.into(),
+            at: 1,
+            task_id: None,
+            item: None,
+        };
+        let msgs = vec![
+            m("a", Author::Worker),
+            m("b", Author::Activity),
+            m("c", Author::Activity),
+            m("d", Author::Worker),
+            m("e", Author::Activity),
+        ];
+        let blocks = thread(&msgs);
+        assert_eq!(blocks.len(), 4);
+        match &blocks[1] {
+            Block::Activity { id, lines } => {
+                assert_eq!(*id, "b");
+                assert_eq!(lines.len(), 2);
+            }
+            b => panic!("{b:?}"),
+        }
+        assert_eq!(activity_summary(2), "2 steps");
+        assert_eq!(activity_summary(1), "1 step");
+    }
+}

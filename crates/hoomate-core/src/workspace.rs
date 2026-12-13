@@ -187,15 +187,24 @@ impl Workspace {
         feed
     }
 
-    /// How many things wait on the person in a channel: its tasks' asks and the channel
+    /// How many asks wait on the person in a channel: its tasks that need you, and the channel
     /// agent's own question.
     pub fn needs_you_in_channel(&self, channel_id: &str) -> usize {
-        let agent = self.channel(channel_id).is_some_and(|c| c.ask.is_some()) as usize;
-        agent
-            + self
-                .tasks_in(channel_id)
-                .filter(|t| t.state == TaskState::NeedsYou)
-                .count()
+        let agent = self.channel(channel_id).is_some_and(|c| c.ask.is_some());
+        self.tasks_in(channel_id)
+            .filter(|t| t.state == TaskState::NeedsYou && !t.closed)
+            .count()
+            + usize::from(agent)
+    }
+
+    /// A channel's tasks still on the person's list (not closed), newest first.
+    pub fn open_tasks_in<'a>(&'a self, channel_id: &'a str) -> impl Iterator<Item = &'a Task> + 'a {
+        self.tasks_in(channel_id).filter(|t| !t.closed)
+    }
+
+    /// Every task still on the person's list.
+    pub fn open_tasks(&self) -> usize {
+        self.tasks.iter().filter(|t| !t.closed).count()
     }
 
     /// How many tasks wait on the person in a group's channels.
@@ -205,14 +214,22 @@ impl Workspace {
             .sum()
     }
 
-    /// How many things wait on the person anywhere.
+    /// How many asks wait on the person anywhere (tasks and channel agents).
     pub fn needs_you(&self) -> usize {
-        self.channels.iter().filter(|c| c.ask.is_some()).count()
-            + self
-                .tasks
-                .iter()
-                .filter(|t| t.state == TaskState::NeedsYou)
-                .count()
+        self.channels
+            .iter()
+            .map(|c| self.needs_you_in_channel(&c.id))
+            .sum()
+    }
+
+    /// A channel's emoji, or 📁 when the person has not picked one.
+    pub fn channel_emoji(c: &Channel) -> &str {
+        if c.emoji.is_empty() { "📁" } else { &c.emoji }
+    }
+
+    /// A group's emoji, or 🗂️ when the person has not picked one.
+    pub fn group_emoji(g: &Group) -> &str {
+        if g.emoji.is_empty() { "🗂️" } else { &g.emoji }
     }
 }
 
@@ -282,6 +299,7 @@ pub(crate) mod tests {
                     Group {
                         id: "code".into(),
                         name: "Code".into(),
+                        emoji: "💻".into(),
                         ..Default::default()
                     },
                 ],

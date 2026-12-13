@@ -3,7 +3,10 @@
 //!
 //! - [`Workspace`]: what a client knows, built from the host's snapshot and kept current by
 //!   applying its changes in order.
-//! - [`tree`]: the sidebar as rows (workstation > group > channel > task), with folding, the
+//! - [`sidebar`]: the v2 sidebar (desktop): Home, Needs you, groups, channels and open tasks
+//!   with their emoji and counts, and the keyboard moves over them.
+//! - [`feed`]: feed items resolved for the channel, Home, Needs you and the task view.
+//! - [`tree`]: the v1 sidebar as rows, still drawn by the iPhone app (workstation > group > channel > task), with folding, the
 //!   "needs you" filter and the counts a folded branch shows.
 //! - [`nav`]: the keyboard moves over those rows.
 //! - [`palette`]: the command palette's rows for what you type.
@@ -11,8 +14,10 @@
 //!
 //! Nothing here touches a window, a socket, a disk or a clock: times are passed in.
 
+pub mod feed;
 pub mod nav;
 pub mod palette;
+pub mod sidebar;
 pub mod time;
 pub mod tree;
 mod workspace;
