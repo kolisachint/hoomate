@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
 use hoomate_protocol::{
-    Change, Channel, Group, Message, Place, Snapshot, Task, TaskState, Workstation,
+    Change, Channel, Group, Message, ModelChoice, Place, Settings, Snapshot, Task, TaskState,
+    Workstation,
 };
 
 /// A change came out of order: the client missed one and must ask for a fresh snapshot
@@ -29,6 +30,10 @@ pub struct Workspace {
     pub channels: Vec<Channel>,
     tasks: Vec<Task>,
     messages: HashMap<Place, Vec<Message>>,
+    /// The host's settings.
+    pub settings: Settings,
+    /// The models hoocode offers.
+    pub models: Vec<ModelChoice>,
 }
 
 impl Workspace {
@@ -40,6 +45,8 @@ impl Workspace {
             channels: s.channels,
             tasks: s.tasks,
             messages: s.messages.into_iter().collect(),
+            settings: s.settings,
+            models: s.models,
         };
         ws.sort_tasks();
         ws
@@ -59,6 +66,8 @@ impl Workspace {
             channels: self.channels.clone(),
             tasks: self.tasks.clone(),
             messages,
+            settings: self.settings.clone(),
+            models: self.models.clone(),
         }
     }
 
@@ -99,6 +108,8 @@ impl Workspace {
                     None => list.push(message),
                 }
             }
+            Change::Settings { settings } => self.settings = settings,
+            Change::Models { models } => self.models = models,
         }
     }
 
@@ -130,11 +141,16 @@ impl Workspace {
     }
 
     /// The channels of a group, in the order the host keeps them (the home channel is shown on
-    /// its own, above the groups, and left out here).
+    /// its own, above the groups, and left out here, and so are archived channels).
     pub fn channels_in<'a>(&'a self, group_id: &'a str) -> impl Iterator<Item = &'a Channel> + 'a {
         self.channels
             .iter()
-            .filter(move |c| c.group_id == group_id && !c.home)
+            .filter(move |c| c.group_id == group_id && !c.home && !c.archived)
+    }
+
+    /// The groups the sidebar shows: all but the archived ones.
+    pub fn live_groups(&self) -> impl Iterator<Item = &Group> {
+        self.groups.iter().filter(|g| !g.archived)
     }
 
     /// The tasks of a channel, newest first.
@@ -248,6 +264,7 @@ pub(crate) mod tests {
             home,
             session: None,
             ask: None,
+            ..Default::default()
         };
         Workspace::from_snapshot(
             0,
@@ -260,10 +277,12 @@ pub(crate) mod tests {
                     Group {
                         id: "personal".into(),
                         name: "Personal".into(),
+                        ..Default::default()
                     },
                     Group {
                         id: "code".into(),
                         name: "Code".into(),
+                        ..Default::default()
                     },
                 ],
                 channels: vec![
@@ -279,6 +298,7 @@ pub(crate) mod tests {
                     task("t4", "hoomate", TaskState::NeedsYou, 30),
                 ],
                 messages: vec![],
+                ..Default::default()
             },
         )
     }
@@ -311,6 +331,7 @@ pub(crate) mod tests {
                     group: Group {
                         id: "x".into(),
                         name: "X".into(),
+                        ..Default::default()
                     },
                 },
             )

@@ -13,9 +13,11 @@
 
 pub mod frame;
 mod model;
+mod settings;
 mod wire;
 
 pub use model::*;
+pub use settings::*;
 pub use wire::*;
 
 /// Bumped when a message changes in a way an older peer cannot read.

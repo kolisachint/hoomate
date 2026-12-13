@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::{Channel, Group, Message, Place, Snapshot, Task, Workstation};
+use crate::settings::{ModelChoice, Settings};
 
 /// Client to host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +72,35 @@ pub enum ClientMessage {
         #[serde(default)]
         folder: Option<String>,
     },
+    /// Replace the host's settings (Settings > Agents, Approvals, phone alerts).
+    SetSettings {
+        settings: Settings,
+    },
+    /// Add an empty group.
+    AddGroup {
+        name: String,
+    },
+    /// Rename a group, change its emoji, or archive or restore it. The host takes `name`,
+    /// `emoji` and `archived`.
+    EditGroup {
+        group: Group,
+    },
+    /// Change a channel from Settings. The host takes `name`, `group_id`, `emoji`, `folder`,
+    /// `model`, `effort`, `approvals` and `archived`, and keeps the rest. Archiving is refused
+    /// while one of its tasks is working.
+    EditChannel {
+        channel: Channel,
+    },
+    /// Read the channel's standing instructions (its folder's AGENTS.md). The host answers this
+    /// client alone with [`HostMessage::Instructions`].
+    ReadInstructions {
+        channel_id: String,
+    },
+    /// Write the channel's AGENTS.md.
+    WriteInstructions {
+        channel_id: String,
+        text: String,
+    },
     Ping,
 }
 
@@ -112,6 +142,13 @@ pub enum HostMessage {
     Refused {
         reason: String,
     },
+    /// A channel's standing instructions, for the client that asked.
+    Instructions {
+        channel_id: String,
+        /// The file they are in.
+        path: String,
+        text: String,
+    },
     Pong,
 }
 
@@ -124,6 +161,8 @@ pub enum Change {
     Channel { channel: Channel },
     Task { task: Task },
     Message { place: Place, message: Message },
+    Settings { settings: Settings },
+    Models { models: Vec<ModelChoice> },
 }
 
 #[cfg(test)]

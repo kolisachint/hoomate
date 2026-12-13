@@ -11,6 +11,8 @@ repository.workspace = true
 hoomate-core.workspace = true
 hoomate-engine.workspace = true
 hoomate-protocol.workspace = true
+# Local time for quiet hours.
+jiff = "0.2.46"
 serde.workspace = true
 serde_json.workspace = true
 

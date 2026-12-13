@@ -25,7 +25,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use hoomate_protocol::{Ask, AskKind, AskOption, Document, OptionStyle, SessionRef};
+use hoomate_protocol::{Ask, AskKind, AskOption, Document, ModelChoice, OptionStyle, SessionRef};
 use serde_json::{Value, json};
 
 use crate::appserver::{Connection, Incoming};
@@ -440,14 +440,22 @@ impl HoocodeEngine {
         let conn = self.server(&brief.folder)?;
         // A channel agent reads and calls hoomate's tools; it never changes the folder. Its tools
         // and limits live in hoocode's memory only, so they go again with every resume.
-        let limits = match brief.role {
-            Role::Worker => json!({}),
-            Role::Coordinator => json!({
-                "dynamicTools": channel_tools(),
-                "sandbox": "read-only",
-                "approvalPolicy": "on-request",
-            }),
-        };
+        // Model, effort and (for a task) the approvals from Settings go the same way.
+        let mut limits = session_params(brief);
+        if brief.role == Role::Coordinator
+            && let Some(o) = limits.as_object_mut()
+        {
+            o.extend(
+                json!({
+                    "dynamicTools": channel_tools(),
+                    "sandbox": "read-only",
+                    "approvalPolicy": "on-request",
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            );
+        }
         let with = |mut v: Value| {
             if let (Some(o), Some(l)) = (v.as_object_mut(), limits.as_object()) {
                 o.extend(l.clone());
@@ -510,7 +518,74 @@ impl HoocodeEngine {
 }
 
 /// The standing instructions of a new session.
+/// What Settings say a session runs with, as `thread/start` and `thread/resume` take it. A
+/// worker gets the approval policy and the sandbox; a channel's coordinator keeps hoocode's own
+/// (the host declines its approvals). hoocode keeps the policy in memory only, so it is sent
+/// again on every resume.
+fn session_params(brief: &TaskBrief) -> Value {
+    let s = &brief.settings;
+    let mut p = json!({});
+    if let Some(m) = s.model.as_deref().filter(|m| !m.is_empty()) {
+        p["model"] = json!(m);
+    }
+    if let Some(e) = s.effort.as_deref().filter(|e| !e.is_empty()) {
+        p["effort"] = json!(e);
+    }
+    if brief.role == Role::Worker {
+        p["approvalPolicy"] = json!(s.approvals.ask.approval_policy());
+        p["sandbox"] = json!(s.approvals.files.sandbox());
+    }
+    p
+}
+
 fn instructions(brief: &TaskBrief) -> String {
+    let base = role_instructions(brief);
+    match brief.settings.approvals.always_ask.instruction() {
+        Some(line) if brief.role == Role::Worker => format!("{base} {line}"),
+        _ => base,
+    }
+}
+
+/// The menu entries in a `model/list` answer.
+fn models_from(r: &Value) -> Vec<ModelChoice> {
+    let Some(data) = r.get("data").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    data.iter()
+        .filter(|m| !m.get("hidden").and_then(Value::as_bool).unwrap_or(false))
+        .filter_map(|m| {
+            let id = m.get("id").and_then(Value::as_str)?.to_string();
+            let name = m
+                .get("displayName")
+                .and_then(Value::as_str)
+                .filter(|n| !n.is_empty())
+                .unwrap_or(&id)
+                .to_string();
+            let efforts = m
+                .get("supportedReasoningEfforts")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|e| e.get("reasoningEffort").and_then(Value::as_str))
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let default_effort = m
+                .get("defaultReasoningEffort")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            Some(ModelChoice {
+                id,
+                name,
+                efforts,
+                default_effort,
+            })
+        })
+        .collect()
+}
+
+fn role_instructions(brief: &TaskBrief) -> String {
     match brief.role {
         Role::Worker => format!(
             "You are the worker for one hoomate task, \"{}\". Work in this folder. \
@@ -535,6 +610,19 @@ fn instructions(brief: &TaskBrief) -> String {
 }
 
 impl Engine for HoocodeEngine {
+    fn set_idle_after(&mut self, idle: Duration) {
+        self.idle_after = idle;
+    }
+
+    fn models(&mut self, folder: &str) -> Vec<ModelChoice> {
+        let Ok(conn) = self.server(folder) else {
+            return Vec::new();
+        };
+        conn.request("model/list", json!({}))
+            .map(|r| models_from(&r))
+            .unwrap_or_default()
+    }
+
     fn send(&mut self, brief: TaskBrief) -> Result<(), EngineError> {
         let known = lock(&self.book).threads.contains_key(&brief.task_id);
         if !known {
@@ -1284,6 +1372,7 @@ mod tests {
             prompt: "hi".into(),
             role: Role::Coordinator,
             resume: Some("gone".into()),
+            ..Default::default()
         };
         let sender = thread::spawn(move || eng.send(brief));
         let mut s = servers.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1423,6 +1512,92 @@ mod tests {
         assert_eq!(resp["id"], 12);
         assert_eq!(resp["result"]["answers"]["q0"]["answers"][0], "Tomatoes");
         assert_eq!(resp["result"]["answers"]["q1"]["answers"][0], "The balcony");
+    }
+
+    #[test]
+    fn a_worker_starts_and_resumes_with_its_settings() {
+        use hoomate_protocol::{Approvals, AskWhen, FileAccess, Resolved};
+        let (mut eng, _events, servers) = engine();
+        let mut approvals = Approvals {
+            ask: AskWhen::Always,
+            files: FileAccess::ReadOnly,
+            ..Approvals::default()
+        };
+        approvals.always_ask.set(0, false);
+        let brief = TaskBrief {
+            task_id: "t1".into(),
+            title: "Prune".into(),
+            folder: "/w".into(),
+            prompt: "go".into(),
+            role: Role::Worker,
+            resume: Some("old".into()),
+            settings: Resolved {
+                model: Some("m-1".into()),
+                effort: Some("high".into()),
+                approvals,
+            },
+        };
+        let sender = thread::spawn(move || eng.send(brief));
+        let mut s = servers.recv_timeout(Duration::from_secs(5)).unwrap();
+        let init = s.next();
+        s.send(json!({"jsonrpc":"2.0","id":init["id"],"result":{}}));
+        assert_eq!(s.next()["method"], "initialized");
+        let resume = s.next();
+        assert_eq!(resume["method"], "thread/resume");
+        let p = &resume["params"];
+        assert_eq!(
+            (
+                p["threadId"].as_str(),
+                p["model"].as_str(),
+                p["effort"].as_str()
+            ),
+            (Some("old"), Some("m-1"), Some("high"))
+        );
+        assert_eq!(
+            (p["approvalPolicy"].as_str(), p["sandbox"].as_str()),
+            (Some("untrusted"), Some("read-only"))
+        );
+        s.send(json!({"jsonrpc":"2.0","id":resume["id"],"error":{"code":-32600,"message":"gone"}}));
+        let start = s.next();
+        assert_eq!(start["method"], "thread/start");
+        let p = &start["params"];
+        assert_eq!(p["sandbox"], "read-only");
+        assert_eq!(p["model"], "m-1");
+        let said = p["developerInstructions"].as_str().unwrap();
+        assert!(said.contains("Always ask the person first"), "{said}");
+        assert!(!said.contains("git push") && said.contains("deleting files"));
+        s.send(json!({"jsonrpc":"2.0","id":start["id"],"result":{"thread":{"id":"th2"}}}));
+        let turn = s.next();
+        s.send(json!({"jsonrpc":"2.0","id":turn["id"],"result":{"turn":{"id":"u1"}}}));
+        sender.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_coordinator_gets_no_policy_and_no_always_ask_line() {
+        let brief = TaskBrief {
+            role: Role::Coordinator,
+            title: "Home".into(),
+            ..Default::default()
+        };
+        let p = session_params(&brief);
+        assert!(p.get("approvalPolicy").is_none() && p.get("sandbox").is_none());
+        assert!(!instructions(&brief).contains("Always ask"));
+    }
+
+    #[test]
+    fn model_list_becomes_menu_entries() {
+        let r = json!({"data":[
+            {"id":"a","model":"a","displayName":"Model A","description":"","hidden":false,"isDefault":true,
+             "defaultReasoningEffort":"medium","supportedReasoningEfforts":[
+                {"reasoningEffort":"low","description":""},{"reasoningEffort":"medium","description":""}]},
+            {"id":"b","model":"b","displayName":"","description":"","hidden":true,"isDefault":false,
+             "defaultReasoningEffort":"low","supportedReasoningEfforts":[]}
+        ]});
+        let m = models_from(&r);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].name, "Model A");
+        assert_eq!(m[0].efforts, ["low", "medium"]);
+        assert_eq!(m[0].default_effort.as_deref(), Some("medium"));
     }
 
     #[test]

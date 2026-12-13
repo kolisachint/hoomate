@@ -2615,6 +2615,7 @@ dependencies = [
  "hoomate-core",
  "hoomate-engine",
  "hoomate-protocol",
+ "jiff",
  "serde",
  "serde_json",
 ]

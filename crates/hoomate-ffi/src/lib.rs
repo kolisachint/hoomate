@@ -278,6 +278,8 @@ impl HoomateClient {
                 Event::Status(s) => listener.on_state(s.into()),
                 Event::Changed => listener.on_changed(),
                 Event::Refused(r) => listener.on_refused(r),
+                // Channel instructions are a Settings screen; the iPhone has none yet.
+                Event::Instructions { .. } => {}
             }),
         );
         Ok(Arc::new(HoomateClient { client }))
@@ -613,6 +615,7 @@ mod tests {
             home,
             session: None,
             ask: None,
+            ..Default::default()
         };
         let task = |id: &str, channel: &str, state: TaskState| model::Task {
             id: id.into(),
@@ -632,6 +635,7 @@ mod tests {
         let group = |id: &str| model::Group {
             id: id.into(),
             name: id.into(),
+            ..Default::default()
         };
         Workspace::from_snapshot(
             0,
@@ -649,6 +653,7 @@ mod tests {
                     task("t4", "hoomate", TaskState::NeedsYou),
                 ],
                 messages: vec![],
+                ..Default::default()
             },
         )
     }

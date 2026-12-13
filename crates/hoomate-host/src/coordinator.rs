@@ -32,7 +32,7 @@ use hoomate_engine::{
 };
 use hoomate_protocol::{
     Ask, AskKind, AskMode, Author, Change, Channel, ClientMessage, Document, FeedItem, Group,
-    ItemKind, Message, Place, Task, TaskState, Workstation,
+    HostMessage, ItemKind, Message, Place, Task, TaskState, Workstation,
 };
 use serde_json::Value;
 
@@ -69,6 +69,13 @@ pub enum EngineCmd {
     Forget {
         task_id: String,
     },
+    /// Close idle sessions after this long (Settings > Agents).
+    IdleAfter(std::time::Duration),
+    /// Ask hoocode for its models, running in `folder`; the answer comes back as
+    /// `Input::Models`.
+    ListModels {
+        folder: String,
+    },
 }
 
 /// The host's settings (config.json).
@@ -101,13 +108,13 @@ const STARTING: &str = "Starting.";
 
 pub struct Host {
     pub store: Store,
-    engine: Sender<EngineCmd>,
+    pub(crate) engine: Sender<EngineCmd>,
     alerts: Box<dyn Alerts>,
     clock: Box<dyn Fn() -> i64 + Send>,
     /// Where channels made without a folder get one, and where the task mirror goes.
     channels_dir: Option<PathBuf>,
     tasks_dir: Option<PathBuf>,
-    settings: Settings,
+    pub(crate) settings: Settings,
     /// Worker turns waiting for a place, oldest first.
     queue: VecDeque<TaskBrief>,
     /// channel id -> tasks the agent started or messaged in its running turn, with the line
@@ -116,6 +123,10 @@ pub struct Host {
     /// task id -> files it made since its last result: the ones hoocode named as results, else
     /// the ones it wrote.
     written: HashMap<String, Made>,
+    /// Where Settings are kept (`settings.json`), and the old `ntfy` from config.json to copy
+    /// into them once.
+    pub(crate) settings_file: Option<PathBuf>,
+    pub(crate) legacy_ntfy: Option<crate::config::Ntfy>,
 }
 
 impl Host {
@@ -136,6 +147,8 @@ impl Host {
             queue: VecDeque::new(),
             cards: HashMap::new(),
             written: HashMap::new(),
+            settings_file: None,
+            legacy_ntfy: None,
         }
     }
 
@@ -161,6 +174,7 @@ impl Host {
     /// question was lost are marked stopped (a reply reopens the same session and goes on),
     /// tasks that waited in line wait again, and state from before v0.2 is brought up to date.
     pub fn boot(&mut self, name: &str) {
+        self.load_settings();
         if self.store.ws.workstation.is_none() {
             self.store.commit(Change::Workstation {
                 workstation: Workstation {
@@ -181,6 +195,7 @@ impl Host {
                     home: true,
                     session: None,
                     ask: None,
+                    ..Default::default()
                 },
             });
             self.say(
@@ -244,7 +259,7 @@ impl Host {
         self.pump();
     }
 
-    fn folder_for(&self, name: &str) -> String {
+    pub(crate) fn folder_for(&self, name: &str) -> String {
         let Some(dir) = &self.channels_dir else {
             return format!("/tmp/hoomate/{}", slug(name));
         };
@@ -357,7 +372,7 @@ impl Host {
         }
     }
 
-    fn engine(&self, cmd: EngineCmd) {
+    pub(crate) fn engine(&self, cmd: EngineCmd) {
         let _ = self.engine.send(cmd);
     }
 
@@ -402,7 +417,7 @@ impl Host {
     }
 
     /// Starts tasks from the line while there is room.
-    fn pump(&mut self) {
+    pub(crate) fn pump(&mut self) {
         while self.running() < self.settings.max_running {
             let Some(brief) = self.queue.pop_front() else {
                 return;
@@ -450,7 +465,9 @@ impl Host {
 
     // ---- from clients -------------------------------------------------------------------
 
-    pub fn client(&mut self, m: ClientMessage) {
+    /// Handles one request. The answer, if any, is for the client that sent it alone (a
+    /// refusal, or what it asked to read).
+    pub fn client(&mut self, m: ClientMessage) -> Option<HostMessage> {
         match m {
             ClientMessage::Ask {
                 channel_id,
@@ -501,8 +518,15 @@ impl Host {
                 name,
                 folder,
             } => self.add_channel(&group, &name, folder.as_deref()),
+            m @ (ClientMessage::SetSettings { .. }
+            | ClientMessage::AddGroup { .. }
+            | ClientMessage::EditGroup { .. }
+            | ClientMessage::EditChannel { .. }
+            | ClientMessage::ReadInstructions { .. }
+            | ClientMessage::WriteInstructions { .. }) => return self.settings_message(m),
             ClientMessage::Hello { .. } | ClientMessage::Ping => {}
         }
+        None
     }
 
     fn ask(&mut self, channel_id: &str, text: &str, mode: AskMode) {
@@ -582,6 +606,7 @@ impl Host {
             prompt,
             role: Role::Coordinator,
             resume: channel.session.as_ref().map(|s| s.thread.clone()),
+            settings: self.store.ws.settings.for_channel(&channel),
         }));
     }
 
@@ -665,6 +690,7 @@ impl Host {
             prompt: prompt.to_string(),
             role: Role::Worker,
             resume: None,
+            settings: self.store.ws.settings.for_channel(channel),
         });
         task_id
     }
@@ -713,6 +739,12 @@ impl Host {
         t.state = TaskState::Working;
         t.closed = false;
         t.failure = None;
+        let settings = self
+            .store
+            .ws
+            .channel(&t.channel_id)
+            .map(|c| self.store.ws.settings.for_channel(c))
+            .unwrap_or_default();
         let brief = TaskBrief {
             task_id: t.id.clone(),
             title: t.title.clone(),
@@ -724,6 +756,7 @@ impl Host {
                 .as_ref()
                 .map(|s| s.thread.clone())
                 .filter(|th| !th.is_empty()),
+            settings,
         };
         self.put(t);
         if was == TaskState::Working {
@@ -882,6 +915,7 @@ impl Host {
                     group: Group {
                         id: id.clone(),
                         name: group.into(),
+                        ..Default::default()
                     },
                 });
                 id
@@ -913,6 +947,7 @@ impl Host {
                 home: false,
                 session: None,
                 ask: None,
+                ..Default::default()
             },
         });
         self.say(
@@ -1330,7 +1365,8 @@ impl Host {
 
     fn waits(&mut self, mut t: Task, ask: Ask) {
         let text = format!("{} needs you: {}", t.title, ask.question);
-        self.alerts.needs_you(&t.title, &ask.question);
+        self.alerts
+            .needs_you(&self.store.ws.settings.alerts, &t.title, &ask.question);
         let ask_id = ask.id.clone();
         t.ask = Some(ask);
         t.state = TaskState::NeedsYou;

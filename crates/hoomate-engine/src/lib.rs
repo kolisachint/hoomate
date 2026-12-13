@@ -99,6 +99,9 @@ pub struct TaskBrief {
     pub role: Role,
     /// The app-server thread to reopen when the engine does not hold it (after a restart).
     pub resume: Option<String>,
+    /// Model, effort and approvals from Settings (the channel's own, else the host's). They
+    /// apply when the session starts or reopens.
+    pub settings: hoomate_protocol::Resolved,
 }
 
 /// The conversation key of a channel's coordinator.
@@ -146,6 +149,14 @@ pub trait Engine: Send {
     /// Closes sessions that have sat idle for a while, to free memory and processes. The next
     /// `send` with `resume` reopens one. Called now and then, and after each command.
     fn close_idle(&mut self) {}
+    /// How long a session may sit idle before [`Engine::close_idle`] closes it (Settings >
+    /// Agents).
+    fn set_idle_after(&mut self, _idle: std::time::Duration) {}
+    /// The models hoocode offers, asked of the server that runs in `folder`. Empty when it
+    /// cannot say.
+    fn models(&mut self, _folder: &str) -> Vec<hoomate_protocol::ModelChoice> {
+        Vec::new()
+    }
 }
 
 /// The answer buttons of an approval: the same three everywhere.

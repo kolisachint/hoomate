@@ -10,7 +10,7 @@ use hoomate_core::tree::{self, RowKind, TreeState};
 use hoomate_engine::Engine;
 use hoomate_engine::hoocode::HoocodeEngine;
 use hoomate_engine::scripted::ScriptedEngine;
-use hoomate_host::alert::{Alerts, NtfyAlerts, Silent};
+use hoomate_host::alert::{Alerts, NtfyAlerts};
 use hoomate_host::store::Store;
 use hoomate_host::{Host, Listen, Paths, Workers, config, now_ms, token};
 use hoomate_protocol::{ClientMessage, TaskState};
@@ -135,12 +135,11 @@ fn host(args: &[String]) -> Result<(), String> {
     } else {
         Box::new(HoocodeEngine::new(&cfg.hoocode, ev_tx))
     };
-    let alerts: Box<dyn Alerts> = match cfg.ntfy.clone() {
-        Some(n) => Box::new(NtfyAlerts(n)),
-        None => Box::new(Silent),
-    };
+    // The ntfy server and topic are in Settings (config.json's old `ntfy` moves there once).
+    let alerts: Box<dyn Alerts> = Box::new(NtfyAlerts);
     let mut host = Host::new(store, cmd_tx, alerts, Box::new(now_ms))
-        .with_dirs(paths.channels(), paths.tasks());
+        .with_dirs(paths.channels(), paths.tasks())
+        .with_settings_file(paths.settings(), cfg.ntfy.clone());
     host.boot(&name);
 
     let demo = a.has("--demo");
