@@ -21,7 +21,7 @@ hoomate: one person and a swarm of agents, on your own laptop.
 Usage:
   hoomate host [--demo] [--listen ADDR]   run the host (keep it running; see `hoomate service`)
   hoomate pair [--rotate]                 print the line that pairs a device
-  hoomate channel add GROUP/NAME [--folder PATH]
+  hoomate channel add GROUP/NAME [--folder PATH] [--emoji E] [--description TEXT] [--group-emoji E]
                                           add a channel (the group is made when missing)
   hoomate ask [--channel NAME] TEXT...    ask in Home or a channel; a task starts for it
   hoomate tree                            print the sidebar tree
@@ -53,7 +53,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         "pair" => pair(rest),
         "channel" => match rest.split_first() {
             Some((sub, rest)) if sub == "add" => channel_add(rest),
-            _ => Err("usage: hoomate channel add GROUP/NAME [--folder PATH]".into()),
+            _ => Err("usage: hoomate channel add GROUP/NAME [--folder PATH] [--emoji E] [--description TEXT] [--group-emoji E]".into()),
         },
         "ask" => ask(rest),
         "tree" => tree_cmd(false),
@@ -261,9 +261,13 @@ fn send_and_close(client: Client, m: ClientMessage) -> Result<(), String> {
 }
 
 fn channel_add(args: &[String]) -> Result<(), String> {
-    let a = parse(args, &["--folder"], &[])?;
+    let a = parse(
+        args,
+        &["--folder", "--emoji", "--description", "--group-emoji"],
+        &[],
+    )?;
     let [path] = a.words.as_slice() else {
-        return Err("usage: hoomate channel add GROUP/NAME [--folder PATH]".into());
+        return Err("usage: hoomate channel add GROUP/NAME [--folder PATH] [--emoji E] [--description TEXT] [--group-emoji E]".into());
     };
     let Some((group, name)) = path.split_once('/') else {
         return Err("name the group too, like Personal/Garden plan".into());
@@ -287,6 +291,9 @@ fn channel_add(args: &[String]) -> Result<(), String> {
             group: group.trim().into(),
             name: name.trim().into(),
             folder,
+            emoji: a.get("--emoji").unwrap_or_default().trim().into(),
+            description: a.get("--description").unwrap_or_default().trim().into(),
+            group_emoji: a.get("--group-emoji").unwrap_or_default().trim().into(),
         },
     )?;
     println!("Added {}/{}.", group.trim(), name.trim());

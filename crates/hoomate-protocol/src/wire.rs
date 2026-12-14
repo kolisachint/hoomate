@@ -71,6 +71,15 @@ pub enum ClientMessage {
         /// The worker's folder. None: the host makes one under `~/.hoomate/channels`.
         #[serde(default)]
         folder: Option<String>,
+        /// The channel's emoji; empty draws 📁.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        emoji: String,
+        /// One line under the channel's name.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        description: String,
+        /// The group's emoji, used when the group is made for this channel; empty draws 🗂️.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        group_emoji: String,
     },
     /// Replace the host's settings (Settings > Agents, Approvals, phone alerts).
     SetSettings {
@@ -87,9 +96,9 @@ pub enum ClientMessage {
     EditGroup {
         group: Group,
     },
-    /// Change a channel from Settings. The host takes `name`, `group_id`, `emoji`, `folder`,
-    /// `model`, `effort`, `approvals` and `archived`, and keeps the rest. Archiving is refused
-    /// while one of its tasks is working.
+    /// Change a channel from Settings. The host takes `name`, `group_id`, `emoji`,
+    /// `description`, `folder`, `model`, `effort`, `approvals` and `archived`, and keeps the
+    /// rest. Archiving is refused while one of its tasks is working.
     EditChannel {
         channel: Box<Channel>,
     },

@@ -10,10 +10,10 @@ use gpui::{
     prelude::*, px,
 };
 use hoomate_core::palette::{self, Command, Item, Pick};
-use hoomate_core::tree::NodeId;
+use hoomate_core::sidebar::{NodeId, Open};
 
 use super::{
-    CloseTask, FocusComposer, FocusReply, FocusTree, Hoomate, ToggleChannel, ToggleFilter,
+    CloseTask, FocusComposer, FocusReply, FocusTree, Hoomate, ToggleChannel, ToggleNeedsYou,
     ToggleSidebar, ToggleTaskPane, mono,
 };
 use crate::field::FieldEvent;
@@ -36,7 +36,7 @@ fn commands() -> Vec<(Command, Box<dyn Action>)> {
     vec![
         (
             c("needs-you", "Show what needs you", key("⌘J", "Ctrl+J")),
-            Box::new(ToggleFilter),
+            Box::new(ToggleNeedsYou),
         ),
         (
             c("sidebar", "Toggle sidebar", key("⌘\\", "Ctrl+\\")),
@@ -179,14 +179,13 @@ impl Hoomate {
         self.palette_close(window, cx);
         match item.pick {
             Pick::Channel(id) => {
-                self.tree.selected = Some(NodeId::Channel(id.clone()));
-                self.opened(super::Open::Channel(id), cx);
+                self.side.selected = Some(NodeId::Channel(id.clone()));
+                self.opened(Open::Channel(id), cx);
             }
             Pick::Task(id) => {
-                if let Some(t) = self.ws.task(&id) {
-                    let channel = t.channel_id.clone();
+                if self.ws.task(&id).is_some() {
                     self.show_channel = true;
-                    self.open_task(channel, id);
+                    self.open_task(id, true);
                     cx.notify();
                 }
             }

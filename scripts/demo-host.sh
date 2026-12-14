@@ -23,9 +23,12 @@ for _ in $(seq 1 100); do
 done
 "$bin" tree >/dev/null || { cat "$log" >&2; kill "$pid" 2>/dev/null; exit 1; }
 
-"$bin" channel add "Personal/Garden plan" >/dev/null
-"$bin" channel add "Personal/Paperwork" >/dev/null
-"$bin" channel add "Code/hoomate" >/dev/null
+"$bin" channel add "Personal/Garden plan" --emoji "🌱" --group-emoji "🏡" \
+    --description "Beds, seeds and the spring plan" >/dev/null
+"$bin" channel add "Personal/Paperwork" --emoji "🗂️" --description "Forms, bills and renewals" \
+    >/dev/null
+"$bin" channel add "Code/hoomate" --emoji "🦉" --group-emoji "💻" \
+    --description "This app: host, apps, releases" >/dev/null
 "$bin" ask --channel "Garden plan" "Plan a small vegetable garden for the spring" >/dev/null
 "$bin" ask --channel "hoomate" "Write the release notes for v0.1" >/dev/null
 "$bin" ask "Find a dentist open on Saturdays" >/dev/null

@@ -113,6 +113,20 @@ GPUI 0.3.0 (Zed's official `gpui`, the same pin as Inkuno), one window: the tree
 the right. Cmd/Ctrl \ hides the tree, Cmd/Ctrl ] hides the channel so the task takes its place,
 and every pane has keys. The text field and line editing are adapted from Inkuno.
 
+v2 screens (`tree_view.rs`, `feed_view.rs`, `task_view.rs`; their rows and items come from
+`hoomate_core::sidebar` and `hoomate_core::feed`):
+
+- **Tree**: the workstation, Search (Cmd/Ctrl K), 🏠 Home, 🙋 Needs you, then groups and channels
+  with their emoji and open tasks with a state emoji (🔄 🙋 ⏸️ ✅) and thin guide lines. Closed
+  tasks leave it behind an "N closed" row. The footer has ⚙️ Settings and the connection dot.
+- **Channel**: a header with the emoji, name, description and ⓘ; the feed of agent lines, task
+  rows and items (🙋 an ask with its options, the recommended one first; ✅ a result with its
+  documents and Close; ⏸️ a stop with Resume and Restart), each settling to one line once
+  answered; the Active tray; the composer with Let the agent decide, Just answer and Start a
+  task. 1, 2 and 3 answer the open task's ask, else the oldest waiting one.
+- **Task**: a state card, the checklist (✓ ◉ ○ ⊗), the conversation with folded activity, a
+  reply that goes straight to the session, and the session line.
+
 ### iPhone app (`ios/`, `hoomate-ffi`)
 
 SwiftUI on iOS 17, drilled down: the tree (channels folded, with counts) → a channel (Chat and
@@ -145,6 +159,9 @@ setup.
 | 2026-12-14 | "Always ask before" goes into each task's instructions, and Settings says hoocode doesn't enforce it; File access maps to hoocode's sandbox, which doesn't limit shell commands | Owner picked it; hoocode has no per-action approval list, so the app says plainly what is only asked |
 | 2026-12-14 | Channel instructions are the folder's `AGENTS.md`; archiving a channel keeps its folder, tasks and history, closes its sessions, and is refused while a task runs | Owner picked it; hoocode reads AGENTS.md already, and nothing is lost by archiving |
 | 2026-12-14 | Desktop notifications come from the app (notify-rust) and follow its toggles and quiet hours; ntfy for the iPhone stays on the host | Owner picked it; the Mac shows its own alerts, the phone gets them while the Mac app is closed |
+| 2026-12-14 | Groups and channels carry an emoji, and channels a one-line description; both are set when a channel is added (`AddChannel`) or edited in Settings; with none, the apps show 📁 for a channel and 🗂️ for a group | The v2 tree and header lead with them; Home gets 🏠 and its own line |
+| 2026-12-14 | A task not yet started (new, or past the 4 that run) shows 🔄 with the line "Queued" | The tree keeps four states; the line says why it isn't moving |
+| 2026-12-14 | Home's feed is `Workspace::home_feed`: Home's own lines plus every other channel's asks, results and stops; `feed::home` gives the same list with each entry's channel | One rule for the desktop and the iPhone |
 | 2026-12-13 | Move from `gpui-pre` 0.3.14 to Zed's official `gpui` 0.3.0 (Rust 1.100), in step with Inkuno | Owner: v2 shares Inkuno's Markdown viewer, which needs the very same gpui; the official crate replaces a weekly community snapshot |
 
 ## Deferred

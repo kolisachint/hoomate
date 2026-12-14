@@ -8,7 +8,8 @@ use std::{cell::Cell, ops::Range, rc::Rc};
 
 use gpui::{
     App, Bounds, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, Pixels, Point, TextLayout, UTF16Selection, Window, canvas, div, prelude::*,
+    Focusable, Pixels, Point, SharedString, TextLayout, UTF16Selection, Window, canvas, div,
+    prelude::*,
 };
 
 use crate::{
@@ -45,7 +46,7 @@ pub struct Field {
     /// How far it has scrolled, set after drawing.
     scroll: Rc<Cell<Pixels>>,
     /// Shown in grey while the field is empty.
-    placeholder: &'static str,
+    placeholder: SharedString,
 }
 
 impl EventEmitter<FieldEvent> for Field {}
@@ -59,13 +60,22 @@ impl Field {
             layout: None,
             scrolls: false,
             scroll: Rc::default(),
-            placeholder: "",
+            placeholder: SharedString::default(),
         }
     }
 
     pub fn placeholder(mut self, text: &'static str) -> Self {
-        self.placeholder = text;
+        self.placeholder = text.into();
         self
+    }
+
+    /// Changes the grey hint, such as "Message Garden plan…" when the channel changes.
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let text = text.into();
+        if text != self.placeholder {
+            self.placeholder = text;
+            cx.notify();
+        }
     }
 
     /// Takes the text out, leaving the field empty (after sending it).
@@ -253,7 +263,7 @@ impl Render for Field {
                 .left_0()
                 .top_0()
                 .text_color(t.muted)
-                .child(self.placeholder);
+                .child(self.placeholder.clone());
             return field.relative().child(shown).child(hint);
         }
         if !self.scrolls {

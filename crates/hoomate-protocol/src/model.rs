@@ -29,6 +29,9 @@ pub struct Channel {
     pub id: String,
     pub group_id: String,
     pub name: String,
+    /// One line on what the channel is for, under its name in the header.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     /// The folder the channel's hoocode sessions work in (its AGENTS.md is the channel's
     /// standing instructions).
     pub folder: String,

@@ -534,6 +534,9 @@ impl SettingsView {
             group,
             name,
             folder: None,
+            emoji: String::new(),
+            description: String::new(),
+            group_emoji: String::new(),
         }) {
             self.new_channel.update(cx, |f, cx| f.set_text("", cx));
             self.adding_to = None;

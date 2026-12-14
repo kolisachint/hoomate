@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed: v2 desktop screens (2026-12-14)
+- The sidebar is an emoji tree: 🏠 Home, 🙋 Needs you, groups and channels with their emoji, and
+  each open task with its state (🔄 🙋 ⏸️ ✅) under thin guide lines. Closed tasks fold into an
+  "N closed" row. ⚙️ Settings in the footer opens Settings.
+- A channel opens with its emoji, name and description. Its feed shows each task as a row, and
+  asks, results and stops as items with their buttons; an item settles to one line once
+  answered. Live tasks sit in an Active tray above the composer, whose menu picks Let the agent
+  decide, Just answer or Start a task.
+- The task view shows a state card (Needs you, Stopped with Resume or Restart, Done with Close),
+  the checklist, the conversation with folded activity, and the session line.
+- `hoomate channel add` takes `--emoji`, `--description` and `--group-emoji`, and Settings can
+  edit a channel's description. The demo seed uses them.
+- Settings › Appearance (emoji or dots for states, tasks in the sidebar, density, text size,
+  theme) applies to the new tree.
+
 ### Added: Settings on the desktop (2026-12-14)
 - **⌘,** (Ctrl+, on Linux) or **hoomate › Settings…** opens a Settings window with
   🗂️ Channels, 🤖 Agents, 🛡️ Approvals, 🔔 Notifications, 🎨 Appearance and About.
