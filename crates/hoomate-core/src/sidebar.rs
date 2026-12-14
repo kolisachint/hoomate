@@ -168,7 +168,7 @@ pub fn rows(ws: &Workspace, st: &SidebarState) -> Vec<Row> {
         if g_folded {
             continue;
         }
-        for c in ws.channels_in(&g.id) {
+        for c in ws.channels_in(&g.id).filter(|c| ws.is_live(&c.id)) {
             let cid = NodeId::Channel(c.id.clone());
             let has_tasks = !st.hide_tasks && ws.tasks_in(&c.id).next().is_some();
             let c_folded = st.folded.contains(&cid);
