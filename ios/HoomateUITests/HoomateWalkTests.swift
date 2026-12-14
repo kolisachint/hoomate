@@ -49,12 +49,14 @@ final class HoomateWalkTests: XCTestCase {
         openFirstWaitingTask(app)
         shot(app, "03-task-ask-light")
 
-        // 04 Approve: the worker finishes and the task waits for a look-over.
+        // 04 Approve: the worker finishes, the task is Done with its result, and Close folds it away.
         app.buttons["Approve"].tap()
-        expect(app.buttons["Mark done"], "the review ask", timeout: 20)
-        shot(app, "04-task-review-light")
-        app.buttons["Mark done"].tap()
-        expect(app.staticTexts["Done"], "the task is done")
+        expect(app.staticTexts["Done"], "the task is done", timeout: 20)
+        shot(app, "04-task-done-light")
+        app.buttons["Task actions"].tap()
+        expect(app.buttons["Close"], "the Close action")
+        app.buttons["Close"].tap()
+        expect(app.staticTexts["Closed"], "the task is closed")
 
         // 05 A channel's feed with its task cards.
         app.navigationBars.buttons.element(boundBy: 0).tap()

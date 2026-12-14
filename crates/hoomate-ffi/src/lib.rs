@@ -158,6 +158,8 @@ pub struct TaskInfo {
     pub title: String,
     pub state: TaskStatus,
     pub state_label: String,
+    /// A finished task the person closed: it folds away in the tree.
+    pub closed: bool,
     pub summary: String,
     pub ask: Option<AskInfo>,
     pub steps: Vec<StepInfo>,
@@ -353,6 +355,7 @@ impl HoomateClient {
             channel_id,
             text,
             task_id: None,
+            mode: model::AskMode::Auto,
         })
     }
 
@@ -375,8 +378,19 @@ impl HoomateClient {
         })
     }
 
+    /// Closes a task: a finished one folds away, an unfinished one stops first.
+    pub fn close_task(&self, task_id: String) -> Result<(), HoomateError> {
+        self.send(ClientMessage::Close { task_id })
+    }
+
+    /// Opens a closed task again.
+    pub fn reopen_task(&self, task_id: String) -> Result<(), HoomateError> {
+        self.send(ClientMessage::Reopen { task_id })
+    }
+
+    /// The old name for close_task, kept for clients built before protocol 2.
     pub fn mark_done(&self, task_id: String) -> Result<(), HoomateError> {
-        self.send(ClientMessage::MarkDone { task_id })
+        self.close_task(task_id)
     }
 
     pub fn stop_task(&self, task_id: String) -> Result<(), HoomateError> {
@@ -523,7 +537,12 @@ fn task_info(ws: &Workspace, t: &model::Task) -> TaskInfo {
             .unwrap_or_default(),
         title: t.title.clone(),
         state: t.state.into(),
-        state_label: t.state.label().to_string(),
+        state_label: if t.closed {
+            "Closed".to_string()
+        } else {
+            t.state.label().to_string()
+        },
+        closed: t.closed,
         summary: t.summary.clone(),
         ask: t.ask.as_ref().map(|a| AskInfo {
             id: a.id.clone(),
@@ -593,6 +612,7 @@ mod tests {
             folder: format!("/w/{id}"),
             home,
             session: None,
+            ask: None,
         };
         let task = |id: &str, channel: &str, state: TaskState| model::Task {
             id: id.into(),
@@ -605,6 +625,9 @@ mod tests {
             session: None,
             created_at: 0,
             updated_at: 0,
+            closed: false,
+            queued: false,
+            failure: None,
         };
         let group = |id: &str| model::Group {
             id: id.into(),
@@ -681,6 +704,7 @@ mod tests {
             text: id.into(),
             at: 0,
             task_id: task.map(Into::into),
+            item: None,
         };
         let out = messages(&[m("a", Some("t")), m("b", None), m("c", Some("t"))]);
         assert_eq!(

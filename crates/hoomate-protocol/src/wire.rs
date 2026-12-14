@@ -15,13 +15,16 @@ pub enum ClientMessage {
         /// "hoomate-desktop 0.1.0 (macOS)", for the host's log.
         client: String,
     },
-    /// Ask in a channel: the coordinator starts a task for it (or passes it to the task the
-    /// person names with `task_id`).
+    /// Say something in a channel: the channel agent answers it or starts a task. With
+    /// `task_id` the words go straight to that task (Reply on a task item).
     Ask {
         channel_id: String,
         text: String,
         #[serde(default)]
         task_id: Option<String>,
+        /// The composer's override: let the agent decide, just answer, or start a task.
+        #[serde(default, skip_serializing_if = "AskMode::is_auto")]
+        mode: AskMode,
     },
     /// Reply in a task's thread: the worker gets it as the next turn.
     Reply {
@@ -34,12 +37,30 @@ pub enum ClientMessage {
         ask_id: String,
         option_id: String,
     },
-    /// Close a task (the person's word that it is done).
-    MarkDone {
+    /// Answer the channel agent's own question.
+    AnswerChannel {
+        channel_id: String,
+        ask_id: String,
+        option_id: String,
+    },
+    /// Close a task: the person has looked it over.
+    Close {
+        task_id: String,
+    },
+    /// Put a closed task back on the list.
+    Reopen {
         task_id: String,
     },
     /// Stop a task's worker.
     Stop {
+        task_id: String,
+    },
+    /// Go on with a stopped task in the same session.
+    Resume {
+        task_id: String,
+    },
+    /// Start a stopped task over in a new session, from its first brief.
+    Restart {
         task_id: String,
     },
     /// Add a channel under a group (the group is made when missing).
@@ -51,6 +72,25 @@ pub enum ClientMessage {
         folder: Option<String>,
     },
     Ping,
+}
+
+/// What the composer asks of the channel agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskMode {
+    /// The agent answers short things and starts a task for real work.
+    #[default]
+    Auto,
+    /// Answer in the channel; start no task.
+    Answer,
+    /// Start a task for this.
+    Task,
+}
+
+impl AskMode {
+    pub fn is_auto(&self) -> bool {
+        *self == AskMode::Auto
+    }
 }
 
 /// Host to client.
@@ -111,8 +151,19 @@ mod tests {
             ClientMessage::Ask {
                 channel_id: "c".into(),
                 text: "hi".into(),
-                task_id: None
+                task_id: None,
+                mode: AskMode::Auto,
             }
         );
+        let m: ClientMessage =
+            serde_json::from_str(r#"{"type":"ask","channel_id":"c","text":"hi","mode":"task"}"#)
+                .unwrap();
+        assert!(matches!(
+            m,
+            ClientMessage::Ask {
+                mode: AskMode::Task,
+                ..
+            }
+        ));
     }
 }

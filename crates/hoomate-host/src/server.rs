@@ -136,6 +136,23 @@ fn spawn_engine(
                         let r = engine.answer(&task_id, &ask_id, &option_id);
                         (task_id, r)
                     }
+                    EngineCmd::AnswerText {
+                        task_id,
+                        ask_id,
+                        text,
+                    } => {
+                        let r = engine.answer_text(&task_id, &ask_id, &text);
+                        (task_id, r)
+                    }
+                    EngineCmd::ToolResult {
+                        task_id,
+                        call_id,
+                        text,
+                        success,
+                    } => {
+                        let r = engine.tool_result(&task_id, &call_id, &text, success);
+                        (task_id, r)
+                    }
                     EngineCmd::Stop { task_id } => {
                         let r = engine.stop(&task_id);
                         (task_id, r)

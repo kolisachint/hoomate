@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed: the channel agent runs on hoocode's client tools (2026-12-13)
+- The channel's agent now starts, adds to, stops and renames tasks, and posts in the channel,
+  through tools hoomate gives it, instead of writing `<task>` and `<reply>` text. It is
+  read-only: it can look at the channel's folder but never change it.
+- Its questions show in the channel as asks with buttons, one at a time, the recommended
+  option first.
+- The channel feed shows one item per task event: **Needs you** with its buttons, **Done** with
+  the result and the files the task made, **Stopped** with the reason. A failure reads
+  "Failed: reason"; the host can go on in the same session or start over. Items settle in place
+  once answered.
+- **Close** replaces the look-over ask and Mark done. A closed task folds away; Reopen brings
+  it back, and a reply sends a Done task back to work.
+- There is no limit per channel. At most 4 tasks run at once on the machine; the rest show
+  "Queued" and start in order.
+- An ask carries a mode: Auto (the agent decides), Answer (it answers without starting a task)
+  and Task (start a task at once). The apps send Auto until their new composer lands.
+- Protocol version 2; state files from version 1 still load.
+
 ### Changed: official GPUI 0.3.0 (2026-12-13)
 - **Desktop:** built on Zed's official `gpui` 0.3.0 instead of the `gpui-pre` snapshot, the same
   version as Inkuno. Building from source now needs Rust 1.100.

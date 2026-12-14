@@ -34,8 +34,25 @@ pub enum EngineEvent {
     Said { task_id: String, text: String },
     /// A step the worker took: a command run, files changed.
     Did { task_id: String, text: String },
+    /// Files the worker made for the person, for the task's result: hoocode's `resultFile` items,
+    /// or the files it wrote. Paths are absolute; the host makes them relative to the channel.
+    Wrote {
+        task_id: String,
+        files: Vec<hoomate_protocol::Document>,
+        /// hoocode named these as the turn's results (`resultFile`); when a task has any, its
+        /// result shows only those.
+        chosen: bool,
+    },
     /// The worker waits on the person.
     Asks { task_id: String, ask: Ask },
+    /// A channel agent called one of hoomate's own tools ([`channel_tools`]). The turn waits until
+    /// the host answers with [`Engine::tool_result`].
+    ToolCall {
+        task_id: String,
+        call_id: String,
+        tool: String,
+        arguments: serde_json::Value,
+    },
     /// The ask was settled some other way (timed out, answered elsewhere).
     AskSettled { task_id: String, ask_id: String },
     /// The worker finished its turn: `Ok` when it completed, `Err(reason)` when it failed or was
@@ -96,6 +113,12 @@ pub fn channel_of(key: &str) -> Option<&str> {
 
 const CHANNEL_PREFIX: &str = "channel:";
 
+/// The line of a channel agent's context when the person chose "Just answer".
+pub const ANSWER_ONLY: &str = "Answer this yourself: do not start a task.";
+/// The line of a channel agent's context when tasks may not start without asking.
+pub const ASK_FIRST: &str = "Before you start a task, ask the person with your question tool \
+whether to start one: offer \"Start a task\" and \"Just answer\".";
+
 /// What the engine says when the session it was asked to reopen is gone and it started a new one.
 pub const REOPEN_FAILED: &str = "Could not reopen the earlier session, so this is a new one.";
 
@@ -104,6 +127,19 @@ pub trait Engine: Send {
     /// first time, it opens the conversation's session (reopening `brief.resume` if given).
     fn send(&mut self, brief: TaskBrief) -> Result<(), EngineError>;
     fn answer(&mut self, task_id: &str, ask_id: &str, option_id: &str) -> Result<(), EngineError>;
+    /// Answers a question ask in the person's own words. Approvals take no words.
+    fn answer_text(&mut self, task_id: &str, ask_id: &str, text: &str) -> Result<(), EngineError> {
+        let _ = (task_id, ask_id, text);
+        Err(EngineError("this question takes one of its answers".into()))
+    }
+    /// Answers a [`EngineEvent::ToolCall`]: what the tool did, in words for the agent.
+    fn tool_result(
+        &mut self,
+        task_id: &str,
+        call_id: &str,
+        text: &str,
+        success: bool,
+    ) -> Result<(), EngineError>;
     fn stop(&mut self, task_id: &str) -> Result<(), EngineError>;
     /// Lets go of a conversation's session: the next `send` without `resume` starts a new one.
     fn forget(&mut self, task_id: &str);
@@ -135,5 +171,63 @@ pub fn approval_options() -> Vec<hoomate_protocol::AskOption> {
 }
 
 pub const APPROVE: &str = "approve";
+
+/// hoomate's own tools, which a channel agent calls instead of writing markup.
+pub mod tools {
+    pub const TASK_START: &str = "task_start";
+    pub const TASK_MESSAGE: &str = "task_message";
+    pub const TASK_STOP: &str = "task_stop";
+    pub const TASK_RENAME: &str = "task_rename";
+    pub const CHANNEL_POST: &str = "channel_post";
+}
+
+/// The tools a channel agent gets (`dynamicTools` on its thread), in hoocode's shape.
+pub fn channel_tools() -> serde_json::Value {
+    use serde_json::json;
+    let s = |props: serde_json::Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required, "additionalProperties": false});
+    let text = |d: &str| json!({"type": "string", "description": d});
+    json!([
+        {
+            "name": tools::TASK_START,
+            "description": "Start a task: a worker that does real work in this channel's folder \
+                (changing files, research over many steps, anything that runs a while). It answers \
+                with the new task's id. Its questions and its result reach the person in the \
+                channel, not you.",
+            "inputSchema": s(json!({
+                "title": text("A short title, a few plain words."),
+                "brief": text("Everything the worker needs to know to do it."),
+            }), &["title", "brief"]),
+        },
+        {
+            "name": tools::TASK_MESSAGE,
+            "description": "Pass something the person said on to a task that is already open, \
+                instead of starting a new one.",
+            "inputSchema": s(json!({
+                "task_id": text("The task's id."),
+                "text": text("What the worker needs to know."),
+            }), &["task_id", "text"]),
+        },
+        {
+            "name": tools::TASK_STOP,
+            "description": "Stop a running task, when the person asks.",
+            "inputSchema": s(json!({"task_id": text("The task's id.")}), &["task_id"]),
+        },
+        {
+            "name": tools::TASK_RENAME,
+            "description": "Give a task a better title.",
+            "inputSchema": s(json!({
+                "task_id": text("The task's id."),
+                "title": text("The new title."),
+            }), &["task_id", "title"]),
+        },
+        {
+            "name": tools::CHANNEL_POST,
+            "description": "Post a short note in the channel's feed while you keep working. \
+                Your final answer is posted anyway; use this only for something the person \
+                should see sooner.",
+            "inputSchema": s(json!({"text": text("The note, in a sentence or two.")}), &["text"]),
+        },
+    ])
+}
 pub const APPROVE_TASK: &str = "approve_task";
 pub const DECLINE: &str = "decline";

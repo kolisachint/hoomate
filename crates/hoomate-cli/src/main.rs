@@ -318,6 +318,7 @@ fn ask(args: &[String]) -> Result<(), String> {
             channel_id: channel,
             text,
             task_id: None,
+            mode: hoomate_protocol::AskMode::Auto,
         },
     )?;
     println!("Asked. Follow it with `hoomate watch` or in the app.");

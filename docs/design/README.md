@@ -53,12 +53,16 @@ its events come back through a channel. There is no async runtime.
   change bumps the revision and is broadcast. Writes are atomic (temp file and rename). It keeps
   the last 2000 messages per feed or thread and sends the last 200. Each task also gets a
   readable `tasks/<id>.md`, written and never read.
-- **Coordinator**: in v1 a plain router, not a model. An ask in a channel starts a task (its
-  title is the ask's first line) and posts "I started a task for this" in the feed. A reply goes
-  to the task's worker as its next turn. A finished turn becomes a look-over ask with Mark done.
-  When a task starts waiting, the feed says so and an alert goes out.
+- **Coordinator**: each channel has a read-only hoocode agent that answers or acts through
+  hoomate's client tools (`task_start`, `task_message`, `task_stop`, `task_rename`,
+  `channel_post`); see [../sessions.md](../sessions.md). A reply goes to the task's worker as its
+  next turn. Each task event is one feed item that settles in place: Needs you, Done with its
+  result and files, Stopped with the reason. Done tasks have Close; there is no look-over ask.
+  At most 4 tasks run at once per machine and the rest wait in line. When a task starts
+  waiting, an alert goes out.
 - **Restart**: a task that was Working or waiting on an approval when the host stopped is marked
-  Stopped, because its hoocode turn is gone.
+  Stopped, because its hoocode turn is gone. Tasks waiting in line stay in line. State files
+  from protocol 1 load: a Done task opens as closed, and a look-over ask becomes Done.
 - **Security**: the host listens on 127.0.0.1:7466 by default. A client must send the 32-hex
   token from `~/.hoomate/token` (mode 600) in its first message; the check is constant time.
   Other devices reach the host over Tailscale (set `listen` to the laptop's Tailscale address).
@@ -133,6 +137,10 @@ setup.
 | 2026-12-12 | Phone alerts through ntfy, opt-in | No Apple push setup or paid account for v1 |
 | 2026-12-12 | Sessions are shown as a TUI command, not opened in the apps | Owner: defer session integration |
 | 2026-12-12 | macOS and iPhone CI run with the `ci:macos` label, as in hoocode | The repo is private and macOS minutes cost ten times as much |
+| 2026-12-13 | The channel agent acts through hoocode client tools, not `<task>`/`<reply>` text | Structured calls are checked and answered; the agent's questions come as asks with buttons |
+| 2026-12-13 | Four task states; a failure shows as Stopped with "Failed: reason"; Done has Close (a flag), replacing the look-over ask and Mark done | Owner picked these; one item per task event in the feed, settled in place |
+| 2026-12-13 | No limit per channel; 4 running tasks per machine, the rest wait in line as Working with "Queued"; only running tasks take a slot; needs hoocode 1.0.12 or newer | Owner: "I would not limit it for just three"; a waiting or stopped task holds nothing |
+| 2026-12-13 | The channel agent starts tasks without asking by default; when off, it offers "Start a task" or "Just answer" | Owner picked it; asking only when there are options |
 | 2026-12-13 | Move from `gpui-pre` 0.3.14 to Zed's official `gpui` 0.3.0 (Rust 1.100), in step with Inkuno | Owner: v2 shares Inkuno's Markdown viewer, which needs the very same gpui; the official crate replaces a weekly community snapshot |
 
 ## Deferred
