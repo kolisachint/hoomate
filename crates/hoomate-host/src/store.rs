@@ -167,6 +167,7 @@ mod tests {
             group: Group {
                 id: gid.clone(),
                 name: "Personal".into(),
+                ..Default::default()
             },
         });
         let out = s.drain();

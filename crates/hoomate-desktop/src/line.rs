@@ -63,7 +63,7 @@ pub struct Line {
     /// What an input method is composing (pre-edit), shown underlined until it is committed.
     marked: Option<Range<usize>>,
     /// The text keeps its newlines (the label of a diagram); otherwise they become spaces.
-    multiline: bool,
+    pub multiline: bool,
 }
 
 impl Line {
@@ -81,7 +81,6 @@ impl Line {
 
     /// A text of several lines, cursor at the end: Enter and pasting keep their newlines,
     /// Home and End stop at the line's ends.
-    #[cfg(test)]
     pub fn multiline(text: impl Into<String>) -> Self {
         Self {
             multiline: true,

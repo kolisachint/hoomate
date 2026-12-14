@@ -3,7 +3,8 @@
 //! Everything lives in one folder, `~/.hoomate` (or `$HOOMATE_HOME`):
 //!
 //! ```text
-//! config.json      settings (written with defaults on first run)
+//! config.json      how the host runs: address, hoocode, name (written with defaults)
+//! settings.json    what Settings in the apps change (agents, approvals, phone alerts)
 //! token            the pairing secret (mode 600)
 //! state.json       the workspace (the source of truth)
 //! tasks/<id>.md    a readable copy of each task (written, never read)
@@ -25,7 +26,8 @@ pub struct Config {
     pub hoocode: String,
     /// The workstation's name in clients (defaults to the host name).
     pub name: Option<String>,
-    /// Phone alerts through ntfy when a task needs you. Off unless set.
+    /// Phone alerts through ntfy. Kept for older files: the host copies it into Settings
+    /// (settings.json) once, and Settings > Notifications changes it from then on.
     pub ntfy: Option<Ntfy>,
 }
 
@@ -74,6 +76,9 @@ impl Paths {
 
     pub fn config(&self) -> PathBuf {
         self.home.join("config.json")
+    }
+    pub fn settings(&self) -> PathBuf {
+        self.home.join("settings.json")
     }
     pub fn token(&self) -> PathBuf {
         self.home.join("token")

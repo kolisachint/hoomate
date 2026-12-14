@@ -5,9 +5,12 @@
 
 mod app;
 mod chrome;
+mod device;
 mod field;
 mod line;
+mod notify;
 mod pairing;
+mod settings;
 mod theme;
 
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
@@ -55,10 +58,16 @@ fn main() {
             let mut keys = line::bindings();
             keys.extend(field::bindings());
             keys.extend(app::bindings());
+            keys.extend(settings::bindings());
             cx.bind_keys(keys);
+            cx.set_global(device::DeviceSettings::load());
             cx.on_action(|_: &app::Quit, cx| cx.quit());
-            cx.set_menus([gpui::Menu::new("hoomate")
-                .items([gpui::MenuItem::action("Quit hoomate", app::Quit)])]);
+            cx.on_action(|_: &settings::OpenSettings, cx| settings::open(cx));
+            cx.set_menus([gpui::Menu::new("hoomate").items([
+                gpui::MenuItem::action("Settings…", settings::OpenSettings),
+                gpui::MenuItem::separator(),
+                gpui::MenuItem::action("Quit hoomate", app::Quit),
+            ])]);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -103,7 +112,8 @@ mod tests {
         // KeyBinding::new panics on keys it cannot read: build them all once.
         let n = super::line::bindings().len()
             + super::field::bindings().len()
-            + super::app::bindings().len();
+            + super::app::bindings().len()
+            + super::settings::bindings().len();
         assert!(n > 30);
     }
 }

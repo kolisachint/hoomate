@@ -2586,6 +2586,10 @@ dependencies = [
  "hoomate-client",
  "hoomate-core",
  "hoomate-protocol",
+ "jiff",
+ "notify-rust",
+ "serde",
+ "serde_json",
  "unicode-segmentation",
 ]
 
@@ -2615,6 +2619,7 @@ dependencies = [
  "hoomate-core",
  "hoomate-engine",
  "hoomate-protocol",
+ "jiff",
  "serde",
  "serde_json",
 ]

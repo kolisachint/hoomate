@@ -1,7 +1,9 @@
 //! Colours and sizes. One accent (indigo) for selection and the main action, one warning colour
 //! (amber) for what waits on you, red only for what stops or declines. Spacing on a 4 px grid.
 
-use gpui::{Hsla, Pixels, WindowAppearance, px, rgb};
+use gpui::{App, Hsla, Pixels, Window, WindowAppearance, px, rgb};
+
+use crate::device::{DeviceSettings, ThemeChoice};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
@@ -89,4 +91,17 @@ impl Theme {
     pub fn px(&self, v: f32) -> Pixels {
         px(v)
     }
+}
+
+/// The theme for `window`: this machine's choice in Settings › Appearance, else the system's.
+/// `HOOMATE_THEME` still wins, for screenshots.
+pub fn current(window: &Window, cx: &App) -> Theme {
+    if std::env::var("HOOMATE_THEME").is_err() {
+        match cx.try_global::<DeviceSettings>().map(|d| d.theme) {
+            Some(ThemeChoice::Light) => return Theme::light(),
+            Some(ThemeChoice::Dark) => return Theme::dark(),
+            _ => {}
+        }
+    }
+    Theme::for_appearance(window.appearance())
 }

@@ -12,13 +12,19 @@ pub struct Workstation {
     pub name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Group {
     pub id: String,
     pub name: String,
+    /// Shown before the name in the sidebar. Empty: none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub emoji: String,
+    /// Archived groups leave the sidebar; Settings lists them to restore.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Channel {
     pub id: String,
     pub group_id: String,
@@ -39,6 +45,20 @@ pub struct Channel {
     /// channel).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<Ask>,
+    /// Shown before the name in the sidebar. Empty: none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub emoji: String,
+    /// Archived channels leave the sidebar and their sessions close; folder, tasks and history
+    /// stay. Settings lists them to restore.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
+    /// The channel's own model, effort and approvals. `None`: the host's (Settings).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approvals: Option<crate::Approvals>,
 }
 
 /// Where a task stands: exactly four states. A Done task the person closed keeps `Done` and
@@ -278,6 +298,12 @@ pub struct Snapshot {
     pub tasks: Vec<Task>,
     /// Channel feeds and task threads, oldest first. The host sends the latest 200 of each.
     pub messages: Vec<(Place, Vec<Message>)>,
+    /// The host's settings.
+    #[serde(default)]
+    pub settings: crate::Settings,
+    /// The models hoocode offers (empty until the host has asked it).
+    #[serde(default)]
+    pub models: Vec<crate::ModelChoice>,
 }
 
 #[cfg(test)]

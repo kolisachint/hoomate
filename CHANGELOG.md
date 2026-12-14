@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: Settings on the desktop (2026-12-14)
+- **⌘,** (Ctrl+, on Linux) or **hoomate › Settings…** opens a Settings window with
+  🗂️ Channels, 🤖 Agents, 🛡️ Approvals, 🔔 Notifications, 🎨 Appearance and About.
+- **Channels:** add, rename and archive groups; give groups and channels an emoji; move a channel
+  to another group; set its folder, its standing instructions (the folder's `AGENTS.md`), its
+  model, reasoning effort and approvals, or leave them on the defaults. Archived groups and
+  channels leave the sidebar and can be restored here; a channel with a running task can't be
+  archived.
+- **Agents:** start tasks without asking, what the channel agent posts, the default model (from
+  hoocode's list) and effort, how many tasks run at once on the machine (4; no limit per
+  channel), and when idle sessions close.
+- **Approvals:** when to ask before commands and file changes, a list of steps the agent is told
+  to ask about first, and file access. Settings says plainly that hoocode doesn't enforce the
+  list and that file access doesn't limit shell commands.
+- **Notifications:** desktop notifications for Needs you, Done, Stopped and Started, with quiet
+  hours; the iPhone's ntfy server, topic and quiet hours.
+- **Appearance:** theme, emoji or dots for task states, tasks in the sidebar, density and text
+  size.
+- The host keeps its settings in `~/.hoomate/settings.json`; the old `ntfy` setting in
+  `config.json` moves there once.
+
 ### Changed: the channel agent runs on hoocode's client tools (2026-12-13)
 - The channel's agent now starts, adds to, stops and renames tasks, and posts in the channel,
   through tools hoomate gives it, instead of writing `<task>` and `<reply>` text. It is

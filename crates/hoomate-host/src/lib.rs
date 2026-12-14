@@ -18,6 +18,7 @@ pub mod config;
 pub mod coordinator;
 pub mod mirror;
 pub mod server;
+pub mod settings;
 pub mod store;
 pub mod token;
 

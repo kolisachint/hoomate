@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use hoomate_engine::{Engine, EngineEvent};
-use hoomate_protocol::{ClientMessage, HostMessage, PROTOCOL_VERSION, frame};
+use hoomate_protocol::{ClientMessage, HostMessage, ModelChoice, PROTOCOL_VERSION, frame};
 
 use crate::coordinator::{EngineCmd, Host};
 
@@ -19,7 +19,10 @@ pub enum Input {
         client: String,
         out: Sender<HostMessage>,
     },
-    Client(ClientMessage),
+    /// A request, and where its answer goes (a refusal, or what it asked to read).
+    Client(ClientMessage, Option<Sender<HostMessage>>),
+    /// hoocode's models, from the engine thread.
+    Models(Vec<ModelChoice>),
     Engine(EngineEvent),
     EngineFailed {
         task_id: String,
@@ -157,6 +160,16 @@ fn spawn_engine(
                         let r = engine.stop(&task_id);
                         (task_id, r)
                     }
+                    EngineCmd::IdleAfter(idle) => {
+                        engine.set_idle_after(idle);
+                        continue;
+                    }
+                    EngineCmd::ListModels { folder } => {
+                        if out.send(Input::Models(engine.models(&folder))).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
                 };
                 if let Err(e) = result
                     && out
@@ -193,6 +206,8 @@ fn core(mut host: Host, rx: Receiver<Input>, name: String) {
     if let Err(e) = host.store.save() {
         log(&format!("could not save: {e}"));
     }
+    // The model menu in Settings comes from hoocode.
+    host.list_models();
     for input in rx {
         match input {
             Input::Join { client, out } => {
@@ -207,7 +222,12 @@ fn core(mut host: Host, rx: Receiver<Input>, name: String) {
                     clients.push(out);
                 }
             }
-            Input::Client(m) => host.client(m),
+            Input::Client(m, reply) => {
+                if let (Some(answer), Some(reply)) = (host.client(m), reply) {
+                    let _ = reply.send(answer);
+                }
+            }
+            Input::Models(models) => host.set_models(models),
             Input::Engine(e) => host.engine_event(e),
             Input::EngineFailed { task_id, error } => host.engine_failed(&task_id, &error),
             Input::Quit => break,
@@ -294,7 +314,7 @@ fn serve(stream: TcpStream, token: &str, core: &Sender<Input>) -> io::Result<()>
             }
             Ok(Some(ClientMessage::Hello { .. })) => {}
             Ok(Some(m)) => {
-                if core.send(Input::Client(m)).is_err() {
+                if core.send(Input::Client(m, Some(pong_tx.clone()))).is_err() {
                     break;
                 }
             }

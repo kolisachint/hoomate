@@ -45,6 +45,9 @@ pub struct TreeState {
     /// Channels whose finished tasks are shown.
     pub show_done: HashSet<String>,
     pub selected: Option<NodeId>,
+    /// Settings > Appearance "Show tasks in sidebar" off: channels list no tasks (the
+    /// needs-you filter still does).
+    pub hide_tasks: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +72,8 @@ pub struct Row {
     /// on a channel whose tasks are listed only when the count is not shown on them already.
     pub badge: usize,
     pub selected: bool,
+    /// The group's or channel's emoji, shown before the label. Empty: none.
+    pub emoji: String,
 }
 
 impl Row {
@@ -92,7 +97,7 @@ pub fn rows(ws: &Workspace, st: &TreeState) -> Vec<Row> {
     if let Some(home) = ws.home() {
         let id = NodeId::Home;
         // Home folds like a channel; its tasks sit right under it.
-        let has_tasks = ws.tasks_in(&home.id).next().is_some();
+        let has_tasks = !st.hide_tasks && ws.tasks_in(&home.id).next().is_some();
         let folded = !needs && st.folded.contains(&id);
         out.push(Row {
             selected: sel(&id),
@@ -101,18 +106,19 @@ pub fn rows(ws: &Workspace, st: &TreeState) -> Vec<Row> {
             label: "Home".to_string(),
             depth: 0,
             fold: (!needs && has_tasks).then_some(folded),
-            badge: if folded {
+            badge: if folded || (st.hide_tasks && !needs) {
                 ws.needs_you_in_channel(&home.id)
             } else {
                 0
             },
+            emoji: home.emoji.clone(),
         });
-        if !folded {
+        if !folded && (needs || !st.hide_tasks) {
             push_tasks(ws, st, &home.id, needs, 1, &mut out);
         }
     }
 
-    for g in &ws.groups {
+    for g in ws.live_groups() {
         let gid = NodeId::Group(g.id.clone());
         let channels: Vec<_> = ws.channels_in(&g.id).collect();
         let g_needs = ws.needs_you_in_group(&g.id);
@@ -128,6 +134,7 @@ pub fn rows(ws: &Workspace, st: &TreeState) -> Vec<Row> {
             depth: 0,
             fold: (!needs).then_some(g_folded),
             badge: if g_folded { g_needs } else { 0 },
+            emoji: g.emoji.clone(),
         });
         if g_folded {
             continue;
@@ -138,7 +145,7 @@ pub fn rows(ws: &Workspace, st: &TreeState) -> Vec<Row> {
                 continue;
             }
             let cid = NodeId::Channel(c.id.clone());
-            let has_tasks = ws.tasks_in(&c.id).next().is_some();
+            let has_tasks = !st.hide_tasks && ws.tasks_in(&c.id).next().is_some();
             let c_folded = !needs && st.folded.contains(&cid);
             out.push(Row {
                 selected: sel(&cid),
@@ -147,9 +154,14 @@ pub fn rows(ws: &Workspace, st: &TreeState) -> Vec<Row> {
                 label: c.name.clone(),
                 depth: 1,
                 fold: (!needs && has_tasks).then_some(c_folded),
-                badge: if c_folded { c_needs } else { 0 },
+                badge: if c_folded || (st.hide_tasks && !needs) {
+                    c_needs
+                } else {
+                    0
+                },
+                emoji: c.emoji.clone(),
             });
-            if !c_folded {
+            if !c_folded && (needs || !st.hide_tasks) {
                 push_tasks(ws, st, &c.id, needs, 2, &mut out);
             }
         }
@@ -186,6 +198,7 @@ fn push_tasks(
             depth,
             fold: None,
             badge: 0,
+            emoji: String::new(),
         });
     }
     if done > 0 && !needs_only {
@@ -202,6 +215,7 @@ fn push_tasks(
             depth,
             fold: None,
             badge: 0,
+            emoji: String::new(),
         });
     }
 }
@@ -239,6 +253,34 @@ mod tests {
         // paperwork has no tasks: nothing to fold.
         assert_eq!(r[6].fold, None);
         assert_eq!(r[2].fold, Some(false));
+    }
+
+    #[test]
+    fn archived_groups_and_channels_leave_the_tree() {
+        let mut ws = sample();
+        let garden = ws.channels.iter().position(|c| c.name == "garden").unwrap();
+        ws.channels[garden].archived = true;
+        let code = ws.groups.iter().position(|g| g.name == "Code").unwrap();
+        ws.groups[code].archived = true;
+        let l = labels(&rows(&ws, &TreeState::default()));
+        assert_eq!(l, ["Home", "Personal", "  paperwork"]);
+    }
+
+    #[test]
+    fn hidden_tasks_leave_counts_on_channels() {
+        let ws = sample();
+        let st = TreeState {
+            hide_tasks: true,
+            ..TreeState::default()
+        };
+        let r = rows(&ws, &st);
+        assert!(r.iter().all(|r| !matches!(r.kind, RowKind::Task(_))));
+        assert!(
+            r.iter()
+                .all(|r| r.fold.is_none() || r.kind == RowKind::Group)
+        );
+        let needs: usize = r.iter().map(|r| r.badge).sum();
+        assert_eq!(needs, ws.needs_you());
     }
 
     #[test]

@@ -55,6 +55,13 @@ pub enum Event {
     Changed,
     /// The host refused one request; the text says why in plain words.
     Refused(String),
+    /// A channel's standing instructions (its folder's AGENTS.md), as asked for with
+    /// `ReadInstructions` or just saved.
+    Instructions {
+        channel_id: String,
+        path: String,
+        text: String,
+    },
 }
 
 pub type Listener = Box<dyn Fn(Event) + Send + Sync>;
@@ -320,6 +327,15 @@ fn session(s: &Shared) -> io::Result<Ended> {
                 }
                 (s.listener)(Event::Refused(reason));
             }
+            HostMessage::Instructions {
+                channel_id,
+                path,
+                text,
+            } => (s.listener)(Event::Instructions {
+                channel_id,
+                path,
+                text,
+            }),
             HostMessage::Pong => {}
         }
     }
