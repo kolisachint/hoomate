@@ -105,6 +105,7 @@ private struct ChannelsPage: View {
     @State private var adding: NewItem?
     @State private var name = ""
     @State private var renaming: GroupEdit?
+    @State private var emojiFor: EmojiTarget?
 
     var body: some View {
         let groups = store.groupEdits
@@ -138,21 +139,13 @@ private struct ChannelsPage: View {
                         Text("\(group.emoji.isEmpty ? "🗂️" : group.emoji) \(group.name)")
                         Spacer()
                         Menu {
-                            Button("Rename") { name = group.name; renaming = group }
-                            Menu("Emoji") {
-                                ForEach(emojiChoices(), id: \.self) { e in
-                                    Button(e) {
-                                        var g = group
-                                        g.emoji = e
-                                        store.save(g)
-                                    }
-                                }
-                            }
-                            if channels.isEmpty {
-                                Button("Archive group", role: .destructive) {
-                                    var g = group
-                                    g.archived = true
-                                    store.save(g)
+                            RowMenuItems(key: "group:\(group.id)") { entry in
+                                switch entry.action {
+                                case .rename: name = group.name; renaming = group
+                                case .changeEmoji:
+                                    emojiFor = EmojiTarget(key: "group:\(group.id)", current: group.emoji)
+                                case .newChannel: adding = .channel(groupId: group.id)
+                                default: break
                                 }
                             }
                         } label: {
@@ -162,7 +155,7 @@ private struct ChannelsPage: View {
                         .accessibilityIdentifier("settings.group:\(group.id)")
                     }
                 } footer: {
-                    if channels.isEmpty { Text("No channels. A group with none can be archived.") }
+                    if channels.isEmpty { Text("No channels. A group with none can be removed.") }
                 }
             }
             let archivedGroups = groups.filter(\.archived)
@@ -202,6 +195,7 @@ private struct ChannelsPage: View {
             }
         }
         .sheet(item: $adding) { NewItemSheet(item: $0) }
+        .sheet(item: $emojiFor) { EmojiSheet(key: $0.key, current: $0.current) }
         .alert("Rename group", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $name)
             Button("Save") {
@@ -466,7 +460,7 @@ struct ChannelSettingsScreen: View {
                     }
                     Picker("Emoji", selection: binding(edit, \.emoji)) {
                         Text("📁 None").tag("")
-                        ForEach(emojiChoices(), id: \.self) { Text($0).tag($0) }
+                        ForEach(emojiGrid(), id: \.self) { Text($0).tag($0) }
                     }
                     Picker("Group", selection: binding(edit, \.groupId)) {
                         ForEach(store.groupEdits.filter { !$0.archived }, id: \.id) { g in

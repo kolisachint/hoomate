@@ -11,6 +11,8 @@ struct TaskScreen: View {
     @Binding var path: [Route]
     /// Activity blocks the person unfolded.
     @State private var unfolded: Set<String> = []
+    @State private var renaming = false
+    @State private var newTitle = ""
 
     var body: some View {
         if let task = store.task(taskId) {
@@ -80,6 +82,11 @@ struct TaskScreen: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) { menu(task) }
+        }
+        .alert("Rename task", isPresented: $renaming) {
+            TextField("Name", text: $newTitle)
+            Button("Save") { store.rename(row: "task:\(task.id)", to: newTitle) }
+            Button("Cancel", role: .cancel) {}
         }
     }
 
@@ -186,22 +193,19 @@ struct TaskScreen: View {
         }
     }
 
+    /// The task's menu from the shared rules: Rename, Stop, Restart, Copy session line, Close
+    /// or Reopen, as on the Mac.
     private func menu(_ task: TaskInfo) -> some View {
         Menu {
-            if task.state == .working {
-                Button("Stop", role: .destructive) { store.stop(task.id) }
-            }
-            if task.state == .stopped {
-                Button("Restart") { store.restart(task.id) }
-            }
-            if let command = task.sessionCommand {
-                Button("Copy session line") { UIPasteboard.general.string = command }
-            }
-            if task.state == .done && !task.closed {
-                Button("Close task") { store.close(task.id) }
-            }
-            if task.closed {
-                Button("Reopen") { store.reopen(task.id) }
+            RowMenuItems(key: "task:\(task.id)") { entry in
+                switch entry.action {
+                case .rename:
+                    newTitle = task.title
+                    renaming = true
+                case .copySession:
+                    if let command = task.sessionCommand { UIPasteboard.general.string = command }
+                default: break
+                }
             }
         } label: {
             Image(systemName: "ellipsis.circle")

@@ -48,7 +48,7 @@ pub struct FeedEntry {
 
 /// A group of the iPhone workspace list, with its channels in order.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct GroupInfo {
+pub struct WorkspaceGroup {
     pub id: String,
     pub name: String,
     /// The group's emoji, or 🗂️ when the person picked none.
@@ -103,11 +103,11 @@ impl HoomateClient {
 
     /// The workspace list: each group with its channels (Home left out; it has its own row).
     /// `emoji` is the person's "Use emoji for states" setting, for the line under each channel.
-    pub fn groups(&self, emoji: bool) -> Vec<GroupInfo> {
+    pub fn workspace_groups(&self, emoji: bool) -> Vec<WorkspaceGroup> {
         self.with(|ws| {
             ws.groups
                 .iter()
-                .map(|g| GroupInfo {
+                .map(|g| WorkspaceGroup {
                     id: g.id.clone(),
                     name: g.name.clone(),
                     emoji: Workspace::group_emoji(g).to_string(),
@@ -275,6 +275,7 @@ mod tests {
             channel_id: "garden".into(),
             title: id.into(),
             state,
+            named_by_you: false,
             summary: String::new(),
             ask: ask.map(|a| Ask {
                 id: a.into(),

@@ -112,12 +112,6 @@ pub fn idle_choices() -> Vec<IdleChoice> {
         .collect()
 }
 
-/// The emoji the picker offers for groups and channels.
-#[uniffi::export]
-pub fn emoji_choices() -> Vec<String> {
-    choices::EMOJI.iter().map(|e| e.to_string()).collect()
-}
-
 #[uniffi::export]
 impl HoomateClient {
     /// The host's settings, as the host last sent them.
@@ -206,14 +200,6 @@ impl HoomateClient {
         })
     }
 
-    /// Adds an empty group.
-    pub fn add_group(&self, name: String, emoji: String) -> Result<(), HoomateError> {
-        self.send(ClientMessage::AddGroup {
-            name: name.trim().to_string(),
-            emoji,
-        })
-    }
-
     /// Renames a group, changes its emoji, or archives or restores it.
     pub fn edit_group(&self, edit: GroupEdit) -> Result<(), HoomateError> {
         let group = self
@@ -229,27 +215,6 @@ impl HoomateClient {
                 archived: edit.archived,
                 ..group
             },
-        })
-    }
-
-    /// Adds a channel under a group, with its own folder made by the host.
-    pub fn add_channel(
-        &self,
-        group_id: String,
-        name: String,
-        emoji: String,
-    ) -> Result<(), HoomateError> {
-        let group = self
-            .client
-            .with_workspace(|ws| ws.group(&group_id).map(|g| g.name.clone()))
-            .unwrap_or(group_id);
-        self.send(ClientMessage::AddChannel {
-            group,
-            name: name.trim().to_string(),
-            folder: None,
-            emoji: emoji.trim().to_string(),
-            description: String::new(),
-            group_emoji: String::new(),
         })
     }
 

@@ -1,13 +1,7 @@
-//! The choices the Settings screens offer, the same on the Mac and the iPhone: emoji, idle
+//! The choices the Settings screens offer, the same on the Mac and the iPhone: idle
 //! times, and the reasoning efforts a model takes.
 
 use hoomate_protocol::ModelChoice;
-
-/// The emoji the picker offers for groups and channels.
-pub const EMOJI: [&str; 24] = [
-    "🏠", "💼", "🏡", "🌱", "📚", "🧪", "🛠️", "💡", "🎨", "🎵", "✈️", "🧾", "💰", "❤️", "📦", "🗂️",
-    "🤖", "📝", "🚀", "🔒", "🧠", "📈", "🎮", "🍳",
-];
 
 /// "Close idle sessions after": minutes and words (0: never).
 pub const IDLE: [(u32, &str); 4] = [

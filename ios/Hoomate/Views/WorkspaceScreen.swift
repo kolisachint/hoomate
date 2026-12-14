@@ -10,14 +10,11 @@ struct WorkspaceScreen: View {
     @AppStorage("foldedGroups") private var foldedRaw = ""
     /// Edit: ⋯ menus on groups and channels, and the New buttons.
     @State private var editing = false
-    @State private var renaming: Renaming?
+    /// The row key being renamed.
+    @State private var renaming: String?
+    @State private var emojiFor: EmojiTarget?
     @State private var adding: NewItem?
     @State private var name = ""
-
-    enum Renaming: Equatable {
-        case group(String)
-        case channel(String)
-    }
 
     var body: some View {
         let needs = store.needsYouFeed
@@ -66,17 +63,17 @@ struct WorkspaceScreen: View {
                                 }
                                 .accessibilityIdentifier("row.channel:\(channel.id)")
                                 if editing {
-                                    Menu { channelMenu(channel.id) } label: {
+                                    Menu { menu("channel:\(channel.id)", channel.name, channel.emoji) } label: {
                                         Image(systemName: "ellipsis.circle").font(.title3)
                                     }
                                     .accessibilityLabel("Channel actions")
                                     .accessibilityIdentifier("edit.channel:\(channel.id)")
                                 }
                             }
-                            .contextMenu { channelMenu(channel.id) }
+                            .contextMenu { menu("channel:\(channel.id)", channel.name, channel.emoji) }
                             .swipeActions(edge: .trailing) {
                                 Button("Archive", role: .destructive) { archive(channel.id) }
-                                Button("Rename") { rename(.channel(channel.id), channel.name) }
+                                Button("Rename") { rename("channel:\(channel.id)", channel.name) }
                                     .tint(Palette.accent)
                             }
                         }
@@ -105,7 +102,7 @@ struct WorkspaceScreen: View {
                         .accessibilityLabel(shut ? "\(group.name), folded" : group.name)
                         Spacer()
                         if editing {
-                            Menu { groupMenu(group.id, empty: group.channels.isEmpty) } label: {
+                            Menu { menu("group:\(group.id)", group.name, group.emoji) } label: {
                                 Image(systemName: "ellipsis.circle")
                             }
                             .accessibilityLabel("Group actions")
@@ -132,6 +129,7 @@ struct WorkspaceScreen: View {
             Button("Cancel", role: .cancel) { renaming = nil }
         }
         .sheet(item: $adding) { NewItemSheet(item: $0) }
+        .sheet(item: $emojiFor) { EmojiSheet(key: $0.key, current: $0.current) }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button(editing ? "Done" : "Edit") { withAnimation { editing.toggle() } }
@@ -145,84 +143,34 @@ struct WorkspaceScreen: View {
         }
     }
 
-    /// Rename, emoji, move to another group, settings and archive for a channel.
-    @ViewBuilder private func channelMenu(_ id: String) -> some View {
-        if let edit = store.channelEdit(id) {
-            Button("Rename") { rename(.channel(id), edit.name) }
-            Menu("Emoji") {
-                ForEach(emojiChoices(), id: \.self) { e in
-                    Button(e) {
-                        var c = edit
-                        c.emoji = e
-                        store.save(c)
-                    }
-                }
-            }
-            Menu("Move to") {
-                ForEach(store.groupEdits.filter { !$0.archived && $0.id != edit.groupId }, id: \.id) { g in
-                    Button("\(g.emoji.isEmpty ? "🗂️" : g.emoji) \(g.name)") {
-                        var c = edit
-                        c.groupId = g.id
-                        store.save(c)
-                    }
-                }
-            }
-            Button("Channel settings") { path.append(.channelSettings(id)) }
-            Button("Archive", role: .destructive) { archive(id) }
-        }
-    }
-
-    /// Rename, emoji, and archive (only when it has no channels) for a group.
-    @ViewBuilder private func groupMenu(_ id: String, empty: Bool) -> some View {
-        if let edit = store.groupEdits.first(where: { $0.id == id }) {
-            Button("Rename") { rename(.group(id), edit.name) }
-            Button("New channel here") { adding = .channel(groupId: id) }
-            Menu("Emoji") {
-                ForEach(emojiChoices(), id: \.self) { e in
-                    Button(e) {
-                        var g = edit
-                        g.emoji = e
-                        store.save(g)
-                    }
-                }
-            }
-            if empty {
-                Button("Archive group", role: .destructive) {
-                    var g = edit
-                    g.archived = true
-                    store.save(g)
-                }
+    /// The row's menu from the shared rules; the lines the app opens itself land here.
+    private func menu(_ key: String, _ name: String, _ emoji: String) -> some View {
+        RowMenuItems(key: key) { entry in
+            switch entry.action {
+            case .rename: rename(key, name)
+            case .changeEmoji: emojiFor = EmojiTarget(key: key, current: emoji)
+            case .newChannel: adding = .channel(groupId: rowId(key))
+            case .settings: path.append(.channelSettings(rowId(key)))
+            default: break
             }
         }
     }
 
-    private func rename(_ what: Renaming, _ current: String) {
+    private func rename(_ key: String, _ current: String) {
         name = current
-        renaming = what
+        renaming = key
     }
 
     private func finishRename() {
-        switch renaming {
-        case .group(let id):
-            if var g = store.groupEdits.first(where: { $0.id == id }) {
-                g.name = name
-                store.save(g)
-            }
-        case .channel(let id):
-            if var c = store.channelEdit(id) {
-                c.name = name
-                store.save(c)
-            }
-        case nil: break
-        }
+        if let key = renaming { store.rename(row: key, to: name) }
         renaming = nil
     }
 
     /// Archives a channel. The laptop refuses while one of its tasks runs, and says so.
     private func archive(_ id: String) {
-        guard var c = store.channelEdit(id) else { return }
-        c.archived = true
-        if store.save(c) { store.notice = "Archived. Restore it in Settings › Channels." }
+        let key = "channel:\(id)"
+        guard let entry = store.rowMenu(key).first(where: { $0.action == .archive }) else { return }
+        if store.run(entry, on: key) { store.notice = "Archived. Restore it in Settings › Channels." }
     }
 
     private var folded: Set<String> {

@@ -129,9 +129,9 @@ final class Store {
     }
 
     /// The workspace list: each group with its channels and their count lines.
-    var groups: [GroupInfo] {
+    var groups: [WorkspaceGroup] {
         _ = revision
-        return client?.groups(emoji: useEmoji) ?? []
+        return client?.workspaceGroups(emoji: useEmoji) ?? []
     }
 
     /// The line under the 🏠 Home row.
@@ -319,7 +319,31 @@ final class Store {
 
     @discardableResult
     func addChannel(group: String, name: String, emoji: String = "") -> Bool {
-        run { try $0.addChannel(groupId: group, name: name, emoji: emoji) }
+        run { try $0.addChannel(groupId: group, name: name, emoji: emoji, description: "") }
+    }
+
+    // MARK: Row menus (the same lines as the Mac's, from the shared reorganise rules)
+
+    /// The menu for a row key: "group:<id>", "channel:<id>" or "task:<id>".
+    func rowMenu(_ key: String) -> [MenuEntry] {
+        _ = revision
+        return client?.rowMenu(rowKey: key) ?? []
+    }
+
+    /// Runs a line that acts at once (move, archive, stop, close and so on).
+    @discardableResult
+    func run(_ entry: MenuEntry, on key: String) -> Bool {
+        run { try $0.runMenuEntry(rowKey: key, entry: entry) }
+    }
+
+    @discardableResult
+    func rename(row key: String, to name: String) -> Bool {
+        run { try $0.renameRow(rowKey: key, name: name) }
+    }
+
+    @discardableResult
+    func setEmoji(row key: String, to emoji: String) -> Bool {
+        run { try $0.setRowEmoji(rowKey: key, emoji: emoji) }
     }
 
     /// Asks the host for the channel's AGENTS.md; it lands in `instructions`.

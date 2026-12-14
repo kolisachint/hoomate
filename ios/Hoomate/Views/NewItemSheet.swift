@@ -35,7 +35,7 @@ struct NewItemSheet: View {
                 }
                 Section("Emoji") {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 8), spacing: 8) {
-                        ForEach(Array(emojiChoices().prefix(16)), id: \.self) { e in
+                        ForEach(Array(emojiGrid().prefix(16)), id: \.self) { e in
                             Button { emoji = emoji == e ? "" : e } label: {
                                 Text(e)
                                     .font(.title2)

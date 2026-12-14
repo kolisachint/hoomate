@@ -227,6 +227,7 @@ pub struct ChannelInfo {
     pub name: String,
     /// The channel's emoji, or 📁 when the person picked none (🏠 for Home).
     pub emoji: String,
+    /// One line under the channel's name; may be empty.
     pub description: String,
     pub folder: String,
     pub group_id: String,
@@ -234,11 +235,6 @@ pub struct ChannelInfo {
     /// The line under its row in the workspace list (filled by `groups`).
     pub line: String,
     pub home: bool,
-    /// Empty: the app's default.
-    pub emoji: String,
-    /// One line under the channel's name; may be empty.
-    pub description: String,
-    pub group_id: String,
     /// Archived channels leave the tree; Settings › Channels lists them to restore.
     pub archived: bool,
     pub needs_you: u32,
@@ -587,9 +583,6 @@ pub(crate) fn channel_info(ws: &Workspace, c: &model::Channel) -> ChannelInfo {
             .unwrap_or_default(),
         line: c.description.clone(),
         home: c.home,
-        emoji: c.emoji.clone(),
-        description: c.description.clone(),
-        group_id: c.group_id.clone(),
         archived: c.archived,
         needs_you: count(ws.needs_you_in_channel(&c.id)),
         session_command: c.session.as_ref().map(|s| s.open_command()),
