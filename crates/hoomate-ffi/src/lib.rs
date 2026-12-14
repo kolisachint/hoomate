@@ -203,8 +203,8 @@ pub struct TaskInfo {
     pub queued: bool,
     /// Why a Stopped task failed (`None` when the person stopped it).
     pub failure: Option<String>,
-    /// The files on the task's newest result, by name (titles where hoocode gave them).
-    pub documents: Vec<String>,
+    /// The files on the task's newest result, each a chip that opens the document viewer.
+    pub documents: Vec<DocumentInfo>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -670,7 +670,7 @@ pub(crate) fn task_info(ws: &Workspace, t: &model::Task) -> TaskInfo {
 }
 
 /// The documents on the newest result the task posted in its channel.
-fn task_documents(ws: &Workspace, t: &model::Task) -> Vec<String> {
+fn task_documents(ws: &Workspace, t: &model::Task) -> Vec<DocumentInfo> {
     ws.messages(&model::Place::Channel(t.channel_id.clone()))
         .iter()
         .rev()
@@ -680,16 +680,19 @@ fn task_documents(ws: &Workspace, t: &model::Task) -> Vec<String> {
                 .as_ref()
                 .filter(|i| i.kind == model::ItemKind::Result)
         })
-        .map(|i| i.documents.iter().map(document_name).collect())
+        .map(|i| i.documents.iter().map(document_info).collect())
         .unwrap_or_default()
 }
 
-/// A document's name for a chip: hoocode's title, else its path.
-pub(crate) fn document_name(d: &model::Document) -> String {
-    if d.title.is_empty() {
-        d.path.clone()
-    } else {
-        d.title.clone()
+/// A document for a chip: its path, and hoocode's title, else the file name.
+pub(crate) fn document_info(d: &model::Document) -> DocumentInfo {
+    DocumentInfo {
+        path: d.path.clone(),
+        title: if d.title.is_empty() {
+            hoomate_core::document::file_name(&d.path)
+        } else {
+            d.title.clone()
+        },
     }
 }
 
@@ -868,7 +871,7 @@ mod tests {
     }
 
     #[test]
-    fn a_result_carries_its_documents() {
+    fn a_document_chip_shows_its_title_or_file_name() {
         let doc = |path: &str, title: &str| model::Document {
             path: path.into(),
             kind: "markdown".into(),
@@ -887,9 +890,9 @@ mod tests {
                 settled: None,
             }),
         };
-        let out = messages(&[m]);
+        let item = m.item.unwrap();
         assert_eq!(
-            out[0].documents,
+            item.documents.iter().map(document_info).collect::<Vec<_>>(),
             vec![
                 DocumentInfo {
                     path: "notes/plan.md".into(),

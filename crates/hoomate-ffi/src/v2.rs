@@ -28,8 +28,8 @@ pub struct ItemInfo {
     pub kind: ItemType,
     /// For an ask: the question and its buttons, while it still waits.
     pub ask: Option<AskInfo>,
-    /// For a result: files the task changed, relative to the channel folder.
-    pub documents: Vec<String>,
+    /// For a result: files the task changed, each a chip that opens the document viewer.
+    pub documents: Vec<crate::DocumentInfo>,
     /// The one line that stays once the person acted, such as "✓ You approved".
     pub settled: Option<String>,
     /// The item still has its buttons: nobody acted, and the task still stands where the item
@@ -255,7 +255,7 @@ pub(crate) fn item_info(ws: &Workspace, channel_id: &str, m: &model::Message) ->
             ItemKind::Stop => ItemType::Stop,
         },
         ask: item.ask.map(ask_info),
-        documents: item.documents.iter().map(crate::document_name).collect(),
+        documents: item.documents.iter().map(crate::document_info).collect(),
         settled: item.settled,
         live: item.live,
     })
@@ -268,6 +268,10 @@ mod tests {
         Ask, AskKind, AskOption, Author, Change, Channel, FeedItem, Group, OptionStyle, Place,
         Snapshot, Task, TaskState,
     };
+
+    fn titles(documents: &[crate::DocumentInfo]) -> Vec<&str> {
+        documents.iter().map(|d| d.title.as_str()).collect()
+    }
 
     fn task(id: &str, state: TaskState, ask: Option<&str>) -> Task {
         Task {
@@ -370,9 +374,9 @@ mod tests {
             vec![first, newest, other],
         )]);
         let done = ws.task("done").unwrap();
-        assert_eq!(crate::task_info(&ws, done).documents, ["plan.md"]);
+        assert_eq!(titles(&crate::task_info(&ws, done).documents), ["plan.md"]);
         let waits = ws.task("waits").unwrap();
-        assert_eq!(crate::task_info(&ws, waits).documents, ["plan.md"]);
+        assert_eq!(titles(&crate::task_info(&ws, waits).documents), ["plan.md"]);
         let stopped = ws.task("stopped").unwrap();
         assert!(crate::task_info(&ws, stopped).documents.is_empty());
     }
@@ -415,7 +419,7 @@ mod tests {
         )
         .unwrap();
         assert!(r.live);
-        assert_eq!(r.documents, ["plan.md"]);
+        assert_eq!(titles(&r.documents), ["plan.md"]);
         let s = item_info(
             &ws,
             "garden",

@@ -94,29 +94,3 @@ struct DocumentScreen: View {
         }
     }
 }
-
-/// A result's files, one chip each (📄 and the title); a tap opens it.
-struct DocumentChips: View {
-    let documents: [DocumentInfo]
-    let open: (DocumentInfo) -> Void
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(documents, id: \.path) { doc in
-                    Button { open(doc) } label: {
-                        Text("📄 " + doc.title)
-                            .font(.footnote)
-                            .lineLimit(1)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8).fill(Color(.secondarySystemBackground)))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("document.chip.\(doc.path)")
-                }
-            }
-        }
-    }
-}

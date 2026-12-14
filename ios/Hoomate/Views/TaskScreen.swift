@@ -113,7 +113,7 @@ struct TaskScreen: View {
         case .done:
             Card(title: task.closed ? "✅ Closed" : "✅ Done · ready to review", color: Palette.done) {
                 if !task.documents.isEmpty {
-                    DocumentChips(names: task.documents)
+                    DocumentChips(documents: task.documents) { open($0, of: task) }
                 }
                 if task.closed {
                     Button("Reopen") { store.reopen(task.id) }
@@ -133,10 +133,15 @@ struct TaskScreen: View {
                     Text("Documents so far")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    DocumentChips(names: task.documents)
+                    DocumentChips(documents: task.documents) { open($0, of: task) }
                 }
             }
         }
+    }
+
+    /// Opens a result file in the viewer; it lives in the task's channel folder.
+    private func open(_ document: DocumentInfo, of task: TaskInfo) {
+        path.append(.document(channel: task.channelId, path: document.path))
     }
 
     private func progress(_ task: TaskInfo) -> some View {
