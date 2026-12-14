@@ -195,6 +195,8 @@ pub struct TaskInfo {
     pub queued: bool,
     /// Why a Stopped task failed (`None` when the person stopped it).
     pub failure: Option<String>,
+    /// The files on the task's newest result, by name (titles where hoocode gave them).
+    pub documents: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -621,6 +623,31 @@ pub(crate) fn task_info(ws: &Workspace, t: &model::Task) -> TaskInfo {
         closed: t.closed,
         queued: t.queued,
         failure: t.failure.clone(),
+        documents: task_documents(ws, t),
+    }
+}
+
+/// The documents on the newest result the task posted in its channel.
+fn task_documents(ws: &Workspace, t: &model::Task) -> Vec<String> {
+    ws.messages(&model::Place::Channel(t.channel_id.clone()))
+        .iter()
+        .rev()
+        .filter(|m| m.task_id.as_deref() == Some(t.id.as_str()))
+        .find_map(|m| {
+            m.item
+                .as_ref()
+                .filter(|i| i.kind == model::ItemKind::Result)
+        })
+        .map(|i| i.documents.iter().map(document_name).collect())
+        .unwrap_or_default()
+}
+
+/// A document's name for a chip: hoocode's title, else its path.
+pub(crate) fn document_name(d: &model::Document) -> String {
+    if d.title.is_empty() {
+        d.path.clone()
+    } else {
+        d.title.clone()
     }
 }
 

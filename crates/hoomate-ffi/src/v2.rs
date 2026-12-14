@@ -255,17 +255,7 @@ pub(crate) fn item_info(ws: &Workspace, channel_id: &str, m: &model::Message) ->
             ItemKind::Stop => ItemType::Stop,
         },
         ask: item.ask.map(ask_info),
-        documents: item
-            .documents
-            .iter()
-            .map(|d| {
-                if d.title.is_empty() {
-                    d.path.clone()
-                } else {
-                    d.title.clone()
-                }
-            })
-            .collect(),
+        documents: item.documents.iter().map(crate::document_name).collect(),
         settled: item.settled,
         live: item.live,
     })
@@ -334,6 +324,10 @@ mod tests {
     }
 
     fn ws() -> Workspace {
+        ws_with(vec![])
+    }
+
+    fn ws_with(messages: Vec<(model::Place, Vec<model::Message>)>) -> Workspace {
         let ch = |id: &str, home: bool| Channel {
             id: id.into(),
             group_id: "g".into(),
@@ -358,10 +352,28 @@ mod tests {
                     task("done", TaskState::Done, None),
                     task("stopped", TaskState::Working, None),
                 ],
-                messages: vec![],
+                messages,
                 ..Default::default()
             },
         )
+    }
+
+    #[test]
+    fn a_task_lists_the_files_on_its_newest_result() {
+        let mut first = msg("r1", "done", ItemKind::Result, None, false);
+        first.item.as_mut().unwrap().documents[0].title = "Old plan".into();
+        let newest = msg("r2", "done", ItemKind::Result, None, false);
+        let other = msg("r3", "waits", ItemKind::Result, None, false);
+        let ws = ws_with(vec![(
+            model::Place::Channel("garden".into()),
+            vec![first, newest, other],
+        )]);
+        let done = ws.task("done").unwrap();
+        assert_eq!(crate::task_info(&ws, done).documents, ["plan.md"]);
+        let waits = ws.task("waits").unwrap();
+        assert_eq!(crate::task_info(&ws, waits).documents, ["plan.md"]);
+        let stopped = ws.task("stopped").unwrap();
+        assert!(crate::task_info(&ws, stopped).documents.is_empty());
     }
 
     #[test]

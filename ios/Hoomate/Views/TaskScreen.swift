@@ -105,6 +105,9 @@ struct TaskScreen: View {
             .accessibilityIdentifier("task.stopped")
         case .done:
             Card(title: task.closed ? "✅ Closed" : "✅ Done · ready to review", color: Palette.done) {
+                if !task.documents.isEmpty {
+                    DocumentChips(names: task.documents)
+                }
                 if task.closed {
                     Button("Reopen") { store.reopen(task.id) }
                         .buttonStyle(.bordered)
@@ -115,8 +118,17 @@ struct TaskScreen: View {
                         .accessibilityIdentifier("task.close")
                 }
             }
-        default:
+        case .stopped:
             EmptyView()
+        default:
+            if !task.documents.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Documents so far")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    DocumentChips(names: task.documents)
+                }
+            }
         }
     }
 
