@@ -201,6 +201,9 @@ pub struct Task {
     /// Stopped because the work failed: hoocode's reason. `None` when the person stopped it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
+    /// The person renamed the task. Names you set win: the agent never renames it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub named_by_you: bool,
 }
 
 impl Task {

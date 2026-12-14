@@ -37,6 +37,16 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// The groups and channels alone, without tasks or messages: enough for the tree's drop
+    /// rules (`reorganise::drop_on`), and cheap to share with every row.
+    pub fn shape(&self) -> Workspace {
+        Workspace {
+            groups: self.groups.clone(),
+            channels: self.channels.clone(),
+            ..Workspace::default()
+        }
+    }
+
     pub fn from_snapshot(rev: u64, s: Snapshot) -> Self {
         let mut ws = Workspace {
             rev,
@@ -110,6 +120,10 @@ impl Workspace {
             }
             Change::Settings { settings } => self.settings = settings,
             Change::Models { models } => self.models = models,
+            Change::Order { groups, channels } => {
+                reorder(&mut self.groups, &groups, |g| &g.id);
+                reorder(&mut self.channels, &channels, |c| &c.id);
+            }
         }
     }
 
@@ -154,6 +168,14 @@ impl Workspace {
     }
 
     /// The tasks of a channel, newest first.
+    /// A channel the sidebar shows: it exists, is not archived, and its group is not archived.
+    /// Home is always live.
+    pub fn is_live(&self, channel_id: &str) -> bool {
+        self.channel(channel_id).is_some_and(|c| {
+            c.home || (!c.archived && self.group(&c.group_id).is_none_or(|g| !g.archived))
+        })
+    }
+
     pub fn tasks_in<'a>(&'a self, channel_id: &'a str) -> impl Iterator<Item = &'a Task> + 'a {
         self.tasks
             .iter()
@@ -175,7 +197,11 @@ impl Workspace {
             .messages(&Place::Channel(home.id.clone()))
             .iter()
             .collect();
-        for c in self.channels.iter().filter(|c| !c.home) {
+        for c in self
+            .channels
+            .iter()
+            .filter(|c| !c.home && self.is_live(&c.id))
+        {
             feed.extend(
                 self.messages(&Place::Channel(c.id.clone()))
                     .iter()
@@ -218,6 +244,7 @@ impl Workspace {
     pub fn needs_you(&self) -> usize {
         self.channels
             .iter()
+            .filter(|c| self.is_live(&c.id))
             .map(|c| self.needs_you_in_channel(&c.id))
             .sum()
     }
@@ -242,6 +269,15 @@ fn place_key(p: &Place) -> (u8, &str) {
         Place::Channel(id) => (0, id),
         Place::Task(id) => (1, id),
     }
+}
+
+/// Sorts `list` by the place of each id in `order`. A stable sort keeps the ids `order` leaves
+/// out in their old order, after the listed ones.
+fn reorder<T>(list: &mut [T], order: &[String], id: impl Fn(&T) -> &String) {
+    if order.is_empty() {
+        return;
+    }
+    list.sort_by_key(|x| order.iter().position(|o| o == id(x)).unwrap_or(order.len()));
 }
 
 fn upsert<T>(list: &mut Vec<T>, item: T, id: impl Fn(&T) -> &String) {
@@ -272,6 +308,7 @@ pub(crate) mod tests {
             closed: state == TaskState::Done,
             queued: false,
             failure: None,
+            named_by_you: false,
         }
     }
 

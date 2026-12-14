@@ -264,6 +264,10 @@ mod tests {
         ws.groups[code].archived = true;
         let l = labels(&rows(&ws, &TreeState::default()));
         assert_eq!(l, ["Home", "Personal", "  paperwork"]);
+        // Their asks no longer count, and search leaves them out.
+        assert_eq!(ws.needs_you(), 0);
+        let found = crate::palette::items(&ws, "garden", &[]);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]

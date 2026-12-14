@@ -45,6 +45,10 @@ pub fn bindings() -> Vec<KeyBinding> {
 static CLIENT: Mutex<Option<Client>> = Mutex::new(None);
 /// Answers meant for the Settings window: refusals and channel instructions.
 static INBOX: Mutex<Vec<Event>> = Mutex::new(Vec::new());
+/// Refusals for the main window, which shows one after its own sidebar requests.
+static REFUSALS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// The channel the next Settings window (or the open one) shows in Channels.
+static WANT_CHANNEL: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn set_client(c: Option<Client>) {
     if let Ok(mut slot) = CLIENT.lock() {
@@ -59,6 +63,14 @@ fn client() -> Option<Client> {
 /// The client's listener: keeps what the Settings window needs (the last few).
 pub fn listener() -> hoomate_client::Listener {
     Box::new(|e| {
+        if let Event::Refused(reason) = &e
+            && let Ok(mut r) = REFUSALS.lock()
+        {
+            if r.len() >= 4 {
+                r.remove(0);
+            }
+            r.push(reason.clone());
+        }
         if matches!(e, Event::Refused(_) | Event::Instructions { .. })
             && let Ok(mut inbox) = INBOX.lock()
         {
@@ -68,6 +80,22 @@ pub fn listener() -> hoomate_client::Listener {
             inbox.push(e);
         }
     })
+}
+
+/// What the host refused since the last look, for the main window.
+pub fn take_refusals() -> Vec<String> {
+    REFUSALS
+        .lock()
+        .map(|mut r| std::mem::take(&mut *r))
+        .unwrap_or_default()
+}
+
+/// Opens Settings › Channels on a channel (the sidebar's "Channel settings").
+pub fn open_channel(cx: &mut App, channel_id: String) {
+    if let Ok(mut w) = WANT_CHANNEL.lock() {
+        *w = Some(channel_id);
+    }
+    open(cx);
 }
 
 fn take_inbox() -> Vec<Event> {
@@ -374,6 +402,13 @@ impl SettingsView {
                 }
             }
         }
+        if self.connected
+            && let Some(id) = WANT_CHANNEL.lock().ok().and_then(|mut w| w.take())
+        {
+            self.section = Section::Channels;
+            self.open_channel(&id, cx);
+            changed = true;
+        }
         for e in take_inbox() {
             match e {
                 Event::Refused(reason) => self.notice = Some((false, reason)),
@@ -537,6 +572,7 @@ impl SettingsView {
             emoji: String::new(),
             description: String::new(),
             group_emoji: String::new(),
+            group_id: None,
         }) {
             self.new_channel.update(cx, |f, cx| f.set_text("", cx));
             self.adding_to = None;

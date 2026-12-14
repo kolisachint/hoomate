@@ -10,6 +10,7 @@
 //!   "needs you" filter and the counts a folded branch shows.
 //! - [`nav`]: the keyboard moves over those rows.
 //! - [`palette`]: the command palette's rows for what you type.
+//! - [`reorganise`]: rename, move and remove rows: their menus, drag and drop, and the rules.
 //! - [`time`]: short relative times ("now", "5m", "2h", "3d").
 //!
 //! Nothing here touches a window, a socket, a disk or a clock: times are passed in.
@@ -17,6 +18,7 @@
 pub mod feed;
 pub mod nav;
 pub mod palette;
+pub mod reorganise;
 pub mod sidebar;
 pub mod time;
 pub mod tree;

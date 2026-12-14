@@ -294,6 +294,7 @@ fn channel_add(args: &[String]) -> Result<(), String> {
             emoji: a.get("--emoji").unwrap_or_default().trim().into(),
             description: a.get("--description").unwrap_or_default().trim().into(),
             group_emoji: a.get("--group-emoji").unwrap_or_default().trim().into(),
+            group_id: None,
         },
     )?;
     println!("Added {}/{}.", group.trim(), name.trim());

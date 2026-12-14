@@ -31,8 +31,8 @@ use hoomate_engine::{
     channel_of, tools,
 };
 use hoomate_protocol::{
-    Ask, AskKind, AskMode, Author, Change, Channel, ClientMessage, Document, FeedItem, Group,
-    HostMessage, ItemKind, Message, Place, Task, TaskState, Workstation,
+    Ask, AskKind, AskMode, Author, Change, Channel, ClientMessage, Document, FeedItem, HostMessage,
+    ItemKind, Message, Place, Task, TaskState, Workstation,
 };
 use serde_json::Value;
 
@@ -261,13 +261,21 @@ impl Host {
         self.pump();
     }
 
+    /// Where a channel called `name` keeps its folder, made if missing.
     pub(crate) fn folder_for(&self, name: &str) -> String {
-        let Some(dir) = &self.channels_dir else {
-            return format!("/tmp/hoomate/{}", slug(name));
-        };
-        let path = dir.join(slug(name));
-        let _ = std::fs::create_dir_all(&path);
-        path.to_string_lossy().into_owned()
+        let path = self.folder_path(name);
+        if self.channels_dir.is_some() {
+            let _ = std::fs::create_dir_all(&path);
+        }
+        path
+    }
+
+    /// Where a channel called `name` would keep its folder.
+    fn folder_path(&self, name: &str) -> String {
+        match &self.channels_dir {
+            Some(dir) => dir.join(slug(name)).to_string_lossy().into_owned(),
+            None => format!("/tmp/hoomate/{}", slug(name)),
+        }
     }
 
     // ---- writes -------------------------------------------------------------------------
@@ -357,6 +365,11 @@ impl Host {
 
     fn put(&mut self, mut task: Task) {
         task.updated_at = self.now();
+        self.put_as_is(task);
+    }
+
+    /// Like `put`, but the task keeps its time, so it keeps its place in the list.
+    fn put_as_is(&mut self, task: Task) {
         self.store.commit(Change::Task { task: task.clone() });
         if let Some(dir) = &self.tasks_dir {
             let channel = self
@@ -480,6 +493,9 @@ impl Host {
     /// Handles one request. The answer, if any, is for the client that sent it alone (a
     /// refusal, or what it asked to read).
     pub fn client(&mut self, m: ClientMessage) -> Option<HostMessage> {
+        if let Some(reason) = self.archived_target(&m) {
+            return Some(HostMessage::Refused { reason });
+        }
         match m {
             ClientMessage::Ask {
                 channel_id,
@@ -525,23 +541,14 @@ impl Host {
                 }
             }
             ClientMessage::Restart { task_id } => self.restart(&task_id),
-            ClientMessage::AddChannel {
-                group,
-                name,
-                folder,
-                emoji,
-                description,
-                group_emoji,
-            } => self.add_channel(
-                &group,
-                &name,
-                folder.as_deref(),
-                Looks {
-                    emoji,
-                    description,
-                    group_emoji,
-                },
-            ),
+            m @ (ClientMessage::AddChannel { .. }
+            | ClientMessage::MoveGroup { .. }
+            | ClientMessage::MoveChannel { .. }
+            | ClientMessage::RenameTask { .. }) => {
+                return self
+                    .reorganise(m)
+                    .map(|reason| HostMessage::Refused { reason });
+            }
             m @ (ClientMessage::SetSettings { .. }
             | ClientMessage::AddGroup { .. }
             | ClientMessage::EditGroup { .. }
@@ -704,6 +711,7 @@ impl Host {
             closed: false,
             queued: false,
             failure: None,
+            named_by_you: false,
         };
         self.say(Place::Task(task_id.clone()), author, prompt, None);
         self.put(task);
@@ -913,71 +921,6 @@ impl Host {
         self.activity(task_id, "You started this task over in a new session.");
         self.put(t);
         self.worker_turn(brief);
-    }
-
-    fn add_channel(&mut self, group: &str, name: &str, folder: Option<&str>, looks: Looks) {
-        let (group, name) = (group.trim(), name.trim());
-        if group.is_empty() || name.is_empty() {
-            return;
-        }
-        let group_id = match self
-            .store
-            .ws
-            .groups
-            .iter()
-            .find(|g| g.name.eq_ignore_ascii_case(group))
-        {
-            Some(g) => g.id.clone(),
-            None => {
-                let id = self.store.id("g");
-                self.store.commit(Change::Group {
-                    group: Group {
-                        id: id.clone(),
-                        name: group.into(),
-                        emoji: looks.group_emoji,
-                        ..Default::default()
-                    },
-                });
-                id
-            }
-        };
-        if self
-            .store
-            .ws
-            .channels_in(&group_id)
-            .any(|c| c.name.eq_ignore_ascii_case(name))
-        {
-            return;
-        }
-        let folder = match folder.map(str::trim).filter(|f| !f.is_empty()) {
-            Some(f) => {
-                let path = crate::config::expand_home(f);
-                let _ = std::fs::create_dir_all(&path);
-                path.to_string_lossy().into_owned()
-            }
-            None => self.folder_for(&format!("{group}-{name}")),
-        };
-        let id = self.store.id("c");
-        self.store.commit(Change::Channel {
-            channel: Channel {
-                id: id.clone(),
-                group_id,
-                name: name.into(),
-                folder: folder.clone(),
-                home: false,
-                session: None,
-                emoji: looks.emoji,
-                description: looks.description,
-                ask: None,
-                ..Default::default()
-            },
-        });
-        self.say(
-            Place::Channel(id),
-            Author::Coordinator,
-            &format!("This channel works in {folder}. Tell me what you want done here."),
-            None,
-        );
     }
 
     // ---- from workers -------------------------------------------------------------------
@@ -1339,6 +1282,12 @@ impl Host {
                 if title.is_empty() {
                     return ("task_rename needs a title.".into(), false);
                 }
+                if t.named_by_you {
+                    return (
+                        "This task was named by the person; leave its name.".into(),
+                        false,
+                    );
+                }
                 t.title = cut(&title, 60);
                 let msg = format!("Renamed {} to {}.", t.id, t.title);
                 self.put(t);
@@ -1480,13 +1429,7 @@ pub fn slug(name: &str) -> String {
     if s.is_empty() { "channel".into() } else { s }
 }
 
+mod reorganise;
+
 #[cfg(test)]
 mod tests;
-
-/// How a new channel (and the group made for it) looks in the apps.
-#[derive(Debug, Default)]
-struct Looks {
-    emoji: String,
-    description: String,
-    group_emoji: String,
-}

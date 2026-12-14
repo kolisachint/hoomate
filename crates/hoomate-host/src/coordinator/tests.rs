@@ -862,6 +862,7 @@ fn channels_join_groups_by_name() {
         emoji: String::new(),
         description: String::new(),
         group_emoji: String::new(),
+        group_id: None,
     });
     h.client(ClientMessage::AddChannel {
         group: "personal".into(),
@@ -870,6 +871,7 @@ fn channels_join_groups_by_name() {
         emoji: String::new(),
         description: String::new(),
         group_emoji: String::new(),
+        group_id: None,
     });
     h.client(ClientMessage::AddChannel {
         group: "Personal".into(),
@@ -878,6 +880,7 @@ fn channels_join_groups_by_name() {
         emoji: String::new(),
         description: String::new(),
         group_emoji: String::new(),
+        group_id: None,
     });
     assert_eq!(h.store.ws.groups.len(), 1);
     assert_eq!(h.store.ws.channels.len(), 3);
@@ -898,4 +901,234 @@ fn titles_and_slugs() {
     assert!(t.chars().count() <= 61 && t.ends_with('…'), "{t}");
     assert_eq!(slug("Work / Inkuno!"), "work-inkuno");
     assert_eq!(slug("!!"), "channel");
+}
+
+fn refusal(m: Option<HostMessage>) -> String {
+    match m {
+        Some(HostMessage::Refused { reason }) => reason,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+fn add(h: &mut Host, group: &str, name: &str) -> Option<HostMessage> {
+    h.client(ClientMessage::AddChannel {
+        group: group.into(),
+        name: name.into(),
+        folder: None,
+        group_id: None,
+        emoji: String::new(),
+        description: String::new(),
+        group_emoji: String::new(),
+    })
+}
+
+fn names_in(h: &Host, group_id: &str) -> Vec<String> {
+    h.store
+        .ws
+        .channels_in(group_id)
+        .map(|c| c.name.clone())
+        .collect()
+}
+
+#[test]
+fn channels_move_within_and_between_groups() {
+    let (mut h, _) = host();
+    for (g, n) in [
+        ("Personal", "Garden plan"),
+        ("Personal", "Paperwork"),
+        ("Code", "Inkuno"),
+    ] {
+        assert_eq!(add(&mut h, g, n), None);
+    }
+    let personal = h.store.ws.groups[0].id.clone();
+    let code = h.store.ws.groups[1].id.clone();
+    let id = |h: &Host, name: &str| {
+        h.store
+            .ws
+            .channels
+            .iter()
+            .find(|c| c.name == name)
+            .unwrap()
+            .id
+            .clone()
+    };
+    // Up and down in a group.
+    let paperwork = id(&h, "Paperwork");
+    assert_eq!(
+        h.client(ClientMessage::MoveChannel {
+            channel_id: paperwork.clone(),
+            group_id: personal.clone(),
+            to_index: 0,
+        }),
+        None
+    );
+    assert_eq!(names_in(&h, &personal), ["Paperwork", "Garden plan"]);
+    // Into another group, between its channels.
+    h.client(ClientMessage::MoveChannel {
+        channel_id: paperwork.clone(),
+        group_id: code.clone(),
+        to_index: 0,
+    });
+    assert_eq!(names_in(&h, &personal), ["Garden plan"]);
+    assert_eq!(names_in(&h, &code), ["Paperwork", "Inkuno"]);
+    // A name the group has already is refused; Home stays where it is.
+    add(&mut h, "Personal", "Inkuno");
+    let reason = refusal(h.client(ClientMessage::MoveChannel {
+        channel_id: id(&h, "Inkuno"),
+        group_id: personal.clone(),
+        to_index: 0,
+    }));
+    assert_eq!(reason, "Personal has a channel called Inkuno already.");
+    assert_eq!(
+        refusal(h.client(ClientMessage::MoveChannel {
+            channel_id: home(&h),
+            group_id: code.clone(),
+            to_index: 0,
+        })),
+        "Home stays where it is."
+    );
+    // Groups move too.
+    h.client(ClientMessage::MoveGroup {
+        group_id: code.clone(),
+        to_index: 0,
+    });
+    assert_eq!(h.store.ws.groups[0].id, code);
+}
+
+#[test]
+fn channels_are_added_by_group_id_and_get_a_free_folder() {
+    let dir = std::env::temp_dir().join(format!("hoomate-reorganise-{}", std::process::id()));
+    let (tx, _rx) = mpsc::channel();
+    let mut h = Host::new(Store::in_memory(), tx, Box::new(Silent), Box::new(|| 1000))
+        .with_dirs(dir.join("channels"), dir.join("tasks"));
+    h.boot("laptop");
+    add(&mut h, "Personal", "Garden plan");
+    let personal = h.store.ws.groups[0].id.clone();
+    let garden = h.store.ws.channels.last().unwrap().clone();
+    // Its old folder is taken: a channel renamed away from "Garden plan" keeps it.
+    let mut renamed = garden.clone();
+    renamed.name = "Yard".into();
+    h.store.commit(Change::Channel { channel: renamed });
+    assert_eq!(
+        h.client(ClientMessage::AddChannel {
+            group: String::new(),
+            name: " Garden   plan ".into(),
+            folder: None,
+            group_id: Some(personal.clone()),
+            emoji: String::new(),
+            description: String::new(),
+            group_emoji: String::new(),
+        }),
+        None
+    );
+    let new = h.store.ws.channels.last().unwrap().clone();
+    assert_eq!(new.name, "Garden plan");
+    assert!(
+        new.folder.ends_with("personal-garden-plan-2"),
+        "{}",
+        new.folder
+    );
+    assert!(std::path::Path::new(&new.folder).is_dir());
+    assert_eq!(
+        refusal(h.client(ClientMessage::AddChannel {
+            group: String::new(),
+            name: "x".into(),
+            folder: None,
+            group_id: Some("g999".into()),
+            emoji: String::new(),
+            description: String::new(),
+            group_emoji: String::new(),
+        })),
+        "That group is gone. It may have changed on another device."
+    );
+    assert_eq!(
+        refusal(add(&mut h, "Personal", "  ")),
+        "A channel needs a name."
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn names_you_set_win() {
+    let (mut h, eng) = host();
+    let c = home(&h);
+    ask(&mut h, &c, "/task Pick seed kits");
+    ask(&mut h, &c, "/task Book the plumber");
+    let t = ids_of(&h, &["Pick seed kits"])[0].clone();
+    let order: Vec<String> = h.store.ws.tasks().iter().map(|t| t.id.clone()).collect();
+    assert_eq!(
+        h.client(ClientMessage::RenameTask {
+            task_id: t.clone(),
+            title: "Seed kits".into(),
+        }),
+        None
+    );
+    let renamed = h.store.ws.task(&t).unwrap();
+    assert_eq!(
+        (renamed.title.as_str(), renamed.named_by_you),
+        ("Seed kits", true)
+    );
+    // It keeps its place in the list.
+    let after: Vec<String> = h.store.ws.tasks().iter().map(|t| t.id.clone()).collect();
+    assert_eq!(order, after);
+    // The agent may not rename it now.
+    while eng.try_recv().is_ok() {}
+    let (text, ok) = call(
+        &mut h,
+        &eng,
+        &c,
+        tools::TASK_RENAME,
+        json!({"task_id": t, "title": "Spring seeds"}),
+    );
+    assert!(!ok && text.contains("named by the person"), "{text}");
+    assert_eq!(h.store.ws.task(&t).unwrap().title, "Seed kits");
+    assert_eq!(
+        refusal(h.client(ClientMessage::RenameTask {
+            task_id: t,
+            title: " ".into(),
+        })),
+        "A task needs a name."
+    );
+}
+
+#[test]
+fn archived_channels_take_no_new_work() {
+    let (mut h, _) = host();
+    add(&mut h, "Personal", "Garden plan");
+    let mut garden = h.store.ws.channels.last().unwrap().clone();
+    ask(&mut h, &garden.id, "/task Pick seed kits");
+    let t = ids_of(&h, &["Pick seed kits"])[0].clone();
+    garden.archived = true;
+    h.store.commit(Change::Channel {
+        channel: garden.clone(),
+    });
+    let said = "Garden plan is archived. Restore it in Settings › Channels first.";
+    assert_eq!(
+        refusal(h.client(ClientMessage::Reply {
+            task_id: t.clone(),
+            text: "go on".into(),
+        })),
+        said
+    );
+    let before = h.store.ws.tasks().len();
+    assert_eq!(
+        refusal(h.client(ClientMessage::Ask {
+            channel_id: garden.id.clone(),
+            text: "/task Water".into(),
+            task_id: None,
+            mode: Default::default(),
+        })),
+        said
+    );
+    assert_eq!(h.store.ws.tasks().len(), before);
+    // Home and live channels still take work.
+    assert_eq!(
+        h.client(ClientMessage::Ask {
+            channel_id: home(&h),
+            text: "hello".into(),
+            task_id: None,
+            mode: Default::default(),
+        }),
+        None
+    );
 }

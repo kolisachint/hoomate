@@ -427,6 +427,7 @@ mod tests {
             emoji: String::new(),
             description: String::new(),
             group_emoji: String::new(),
+            group_id: None,
         });
         assert_eq!(
             h.client(ClientMessage::AddGroup {
@@ -512,6 +513,7 @@ mod tests {
                 id: "t9".into(),
                 channel_id: now.id.clone(),
                 title: "Plant".into(),
+                named_by_you: false,
                 state: TaskState::Working,
                 summary: String::new(),
                 ask: None,

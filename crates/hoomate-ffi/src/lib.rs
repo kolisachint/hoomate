@@ -18,6 +18,9 @@ use hoomate_protocol::{self as model, Author, ClientMessage, OptionStyle, Place,
 
 uniffi::setup_scaffolding!();
 
+mod organise;
+pub use organise::{GroupInfo, MenuEntry, OrganiseAction};
+
 /// Why a call failed, in words the app can show as is.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
 pub enum HoomateError {
@@ -25,12 +28,16 @@ pub enum HoomateError {
     Pairing { reason: String },
     /// Not connected, or the request could not be sent; nothing happened on the host.
     Send { reason: String },
+    /// The request breaks a rule (an empty name, a group with channels); nothing was sent.
+    Refused { reason: String },
 }
 
 impl std::fmt::Display for HoomateError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            HoomateError::Pairing { reason } | HoomateError::Send { reason } => f.write_str(reason),
+            HoomateError::Pairing { reason }
+            | HoomateError::Send { reason }
+            | HoomateError::Refused { reason } => f.write_str(reason),
         }
     }
 }
@@ -195,6 +202,13 @@ pub struct ChannelInfo {
     pub name: String,
     pub group_name: String,
     pub home: bool,
+    /// Empty: the app's default.
+    pub emoji: String,
+    /// One line under the channel's name; may be empty.
+    pub description: String,
+    pub group_id: String,
+    /// Archived channels leave the tree; Settings › Channels lists them to restore.
+    pub archived: bool,
     pub needs_you: u32,
     /// The line that opens the channel coordinator's hoocode session in the TUI, once it has one.
     pub session_command: Option<String>,
@@ -524,6 +538,10 @@ fn channel_info(ws: &Workspace, c: &model::Channel) -> ChannelInfo {
             .map(|g| g.name.clone())
             .unwrap_or_default(),
         home: c.home,
+        emoji: c.emoji.clone(),
+        description: c.description.clone(),
+        group_id: c.group_id.clone(),
+        archived: c.archived,
         needs_you: count(ws.needs_you_in_channel(&c.id)),
         session_command: c.session.as_ref().map(|s| s.open_command()),
     }
@@ -631,6 +649,7 @@ mod tests {
             closed: false,
             queued: false,
             failure: None,
+            named_by_you: false,
         };
         let group = |id: &str| model::Group {
             id: id.into(),
