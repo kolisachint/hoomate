@@ -555,7 +555,10 @@ impl Host {
             | ClientMessage::EditChannel { .. }
             | ClientMessage::ReadInstructions { .. }
             | ClientMessage::WriteInstructions { .. }) => return self.settings_message(m),
-            ClientMessage::Hello { .. } | ClientMessage::Ping => {}
+            // The connection answers these itself (a document goes to one client only).
+            ClientMessage::Hello { .. }
+            | ClientMessage::Ping
+            | ClientMessage::OpenDocument { .. } => {}
         }
         None
     }

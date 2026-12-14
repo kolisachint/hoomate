@@ -18,8 +18,10 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::theme::Theme;
 
+// Not `line`: Inkuno's own copy (in inkuno-ui, under the document viewer) registers that name,
+// and gpui allows one action per name.
 actions!(
-    line,
+    hoomate_line,
     [
         Left,
         Right,

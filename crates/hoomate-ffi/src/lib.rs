@@ -24,6 +24,10 @@ pub use v2::*;
 mod settings;
 pub use settings::*;
 
+// Inkuno's core, linked into this library for Inkuno's Swift package (the document viewer), which
+// calls it through its own bindings. Nothing here uses it, so name it to keep it linked.
+use inkuno_ffi as _;
+
 uniffi::setup_scaffolding!();
 
 mod organise;
@@ -90,6 +94,10 @@ pub trait ClientListener: Send + Sync {
     fn on_refused(&self, reason: String);
     /// A channel's standing instructions (its folder's AGENTS.md), as read or just saved.
     fn on_instructions(&self, channel_id: String, path: String, text: String);
+    /// The text of a document this app opened with `open_document`.
+    fn on_document(&self, channel_id: String, path: String, text: String);
+    /// A document this app opened could not be read; the reason is in plain words.
+    fn on_document_refused(&self, channel_id: String, path: String, reason: String);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -195,8 +203,8 @@ pub struct TaskInfo {
     pub queued: bool,
     /// Why a Stopped task failed (`None` when the person stopped it).
     pub failure: Option<String>,
-    /// The files on the task's newest result, by name (titles where hoocode gave them).
-    pub documents: Vec<String>,
+    /// The files on the task's newest result, each a chip that opens the document viewer.
+    pub documents: Vec<DocumentInfo>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -219,6 +227,15 @@ pub struct MessageInfo {
     pub card: bool,
     /// A task event drawn as an item with its actions (an ask, a result, a stop).
     pub item: Option<ItemInfo>,
+}
+
+/// A result file: where it is in the channel folder, and the words on its chip.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DocumentInfo {
+    /// Relative to the channel folder.
+    pub path: String,
+    /// hoocode's title, else the file name.
+    pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -300,6 +317,18 @@ pub struct HoomateClient {
     client: Client,
 }
 
+/// The viewer's title for a document: its file name.
+#[uniffi::export]
+pub fn document_name(path: String) -> String {
+    hoomate_core::document::file_name(&path)
+}
+
+/// True for a file the Markdown viewer draws (`.md`, `.markdown`, `.mdx`).
+#[uniffi::export]
+pub fn document_is_markdown(path: String) -> bool {
+    hoomate_core::document::is_markdown(&path)
+}
+
 #[uniffi::export]
 impl HoomateClient {
     /// Starts connecting in the background. `client_name` is for the host's log.
@@ -325,6 +354,16 @@ impl HoomateClient {
                     path,
                     text,
                 } => listener.on_instructions(channel_id, path, text),
+                Event::Document {
+                    channel_id,
+                    path,
+                    text,
+                } => listener.on_document(channel_id, path, text),
+                Event::DocumentRefused {
+                    channel_id,
+                    path,
+                    reason,
+                } => listener.on_document_refused(channel_id, path, reason),
             }),
         );
         Ok(Arc::new(HoomateClient { client }))
@@ -332,6 +371,16 @@ impl HoomateClient {
 
     pub fn state(&self) -> ConnState {
         self.client.status().into()
+    }
+
+    /// Asks the host for a document in a channel's folder (`path` relative to it). The text comes
+    /// to the listener's `on_document`, or the reason to `on_document_refused`.
+    pub fn open_document(&self, channel_id: String, path: String) -> Result<(), HoomateError> {
+        self.client
+            .open_document(&channel_id, &path)
+            .map_err(|e| HoomateError::Send {
+                reason: e.to_string(),
+            })
     }
 
     pub fn host_name(&self) -> String {
@@ -621,7 +670,7 @@ pub(crate) fn task_info(ws: &Workspace, t: &model::Task) -> TaskInfo {
 }
 
 /// The documents on the newest result the task posted in its channel.
-fn task_documents(ws: &Workspace, t: &model::Task) -> Vec<String> {
+fn task_documents(ws: &Workspace, t: &model::Task) -> Vec<DocumentInfo> {
     ws.messages(&model::Place::Channel(t.channel_id.clone()))
         .iter()
         .rev()
@@ -631,16 +680,19 @@ fn task_documents(ws: &Workspace, t: &model::Task) -> Vec<String> {
                 .as_ref()
                 .filter(|i| i.kind == model::ItemKind::Result)
         })
-        .map(|i| i.documents.iter().map(document_name).collect())
+        .map(|i| i.documents.iter().map(document_info).collect())
         .unwrap_or_default()
 }
 
-/// A document's name for a chip: hoocode's title, else its path.
-pub(crate) fn document_name(d: &model::Document) -> String {
-    if d.title.is_empty() {
-        d.path.clone()
-    } else {
-        d.title.clone()
+/// A document for a chip: its path, and hoocode's title, else the file name.
+pub(crate) fn document_info(d: &model::Document) -> DocumentInfo {
+    DocumentInfo {
+        path: d.path.clone(),
+        title: if d.title.is_empty() {
+            hoomate_core::document::file_name(&d.path)
+        } else {
+            d.title.clone()
+        },
     }
 }
 
@@ -815,6 +867,42 @@ mod tests {
         assert_eq!(
             out.iter().map(|m| m.card).collect::<Vec<_>>(),
             vec![false, false, true]
+        );
+    }
+
+    #[test]
+    fn a_document_chip_shows_its_title_or_file_name() {
+        let doc = |path: &str, title: &str| model::Document {
+            path: path.into(),
+            kind: "markdown".into(),
+            title: title.into(),
+        };
+        let m = model::Message {
+            id: "r".into(),
+            author: Author::Coordinator,
+            text: "Done".into(),
+            at: 0,
+            task_id: Some("t".into()),
+            item: Some(model::FeedItem {
+                kind: model::ItemKind::Result,
+                ask_id: None,
+                documents: vec![doc("notes/plan.md", "Plan"), doc("out/list.csv", "")],
+                settled: None,
+            }),
+        };
+        let item = m.item.unwrap();
+        assert_eq!(
+            item.documents.iter().map(document_info).collect::<Vec<_>>(),
+            vec![
+                DocumentInfo {
+                    path: "notes/plan.md".into(),
+                    title: "Plan".into()
+                },
+                DocumentInfo {
+                    path: "out/list.csv".into(),
+                    title: "list.csv".into()
+                },
+            ]
         );
     }
 

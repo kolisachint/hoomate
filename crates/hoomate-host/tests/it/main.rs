@@ -157,3 +157,85 @@ fn a_wrong_token_is_refused() {
     }
     client.stop();
 }
+
+#[test]
+fn open_a_document_in_a_channel_folder() {
+    use hoomate_client::Event;
+
+    let folder = std::env::temp_dir().join(format!("hoomate-it-docs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(folder.join("notes")).unwrap();
+    std::fs::write(folder.join("notes/plan.md"), "# Garden plan\n").unwrap();
+
+    let addr = start_host("secret");
+    let pairing = Pairing::parse(&format!("hoomate://{addr}?token=secret")).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+    let client = Client::start(
+        pairing,
+        "test",
+        Box::new(move |e| {
+            if matches!(e, Event::Document { .. } | Event::DocumentRefused { .. }) {
+                let _ = tx.lock().unwrap().send(e);
+            }
+        }),
+    );
+    wait_for(&client, "the welcome", |ws| ws.home().is_some());
+    let start = Instant::now();
+    while !client.status().is_connected() {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            client.status()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    client
+        .send(&ClientMessage::AddChannel {
+            group: "Personal".into(),
+            name: "Garden".into(),
+            folder: Some(folder.to_string_lossy().into_owned()),
+            emoji: String::new(),
+            description: String::new(),
+            group_emoji: String::new(),
+            group_id: None,
+        })
+        .unwrap();
+    let ws = wait_for(&client, "the channel", |ws| {
+        ws.channels.iter().any(|c| c.name == "Garden")
+    });
+    let channel = ws
+        .channels
+        .iter()
+        .find(|c| c.name == "Garden")
+        .unwrap()
+        .id
+        .clone();
+
+    client.open_document(&channel, "notes/plan.md").unwrap();
+    let got = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(
+        got,
+        Event::Document {
+            channel_id: channel.clone(),
+            path: "notes/plan.md".into(),
+            text: "# Garden plan\n".into(),
+        }
+    );
+
+    client.open_document(&channel, "../outside.md").unwrap();
+    match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+        Event::DocumentRefused { path, reason, .. } => {
+            assert_eq!(path, "../outside.md");
+            assert!(reason.contains("channel folder"), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
+
+    client.open_document("no-such-channel", "plan.md").unwrap();
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Event::DocumentRefused { .. }
+    ));
+    let _ = std::fs::remove_dir_all(&folder);
+}

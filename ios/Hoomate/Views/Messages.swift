@@ -6,6 +6,8 @@ import UIKit
 struct FeedActions {
     var openTask: (String) -> Void
     var replyTo: (String) -> Void
+    /// Opens a result file in the viewer: the channel whose folder holds it, and the file.
+    var openDocument: (String, DocumentInfo) -> Void
 }
 
 /// One feed message, as the v2 prototype draws it: the channel agent's messages and items on the
@@ -151,7 +153,10 @@ private struct ItemBody: View {
                 }
             case .result:
                 Text(message.text).textSelection(.enabled)
-                DocumentChips(names: item.documents)
+                // In Home and Needs you the item is another channel's: its files are there.
+                DocumentChips(documents: item.documents) {
+                    actions.openDocument(task?.channelId ?? channelId, $0)
+                }
                 if item.live, let id = message.taskId {
                     Button("✅ Close task") { store.close(id) }
                         .buttonStyle(.bordered)
@@ -274,20 +279,27 @@ struct AskBlock: View {
     }
 }
 
-/// The files a task changed, by name only (the viewer comes with the Inkuno viewer work).
+/// A result's files, one chip each (📄 and the title); a tap opens it in the viewer.
 struct DocumentChips: View {
-    let names: [String]
+    let documents: [DocumentInfo]
+    let open: (DocumentInfo) -> Void
 
     var body: some View {
-        if !names.isEmpty {
+        if !documents.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    ForEach(names, id: \.self) { name in
-                        Text("📄 \(name)")
-                            .font(.footnote)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Capsule().strokeBorder(Color(.separator)))
+                    ForEach(documents, id: \.path) { doc in
+                        Button { open(doc) } label: {
+                            Text("📄 \(doc.title)")
+                                .font(.footnote)
+                                .lineLimit(1)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Capsule().strokeBorder(Color(.separator)))
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("document.chip.\(doc.path)")
                     }
                 }
             }

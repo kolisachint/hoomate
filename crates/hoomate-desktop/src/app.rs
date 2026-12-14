@@ -18,8 +18,9 @@
 //! buttons where they belong (`chrome`). The sidebar's band and the channel's header carry the
 //! two toggles: the left one shows or hides the sidebar (Cmd-\), the right one the task pane
 //! (Cmd-Shift-\, which reopens the task shown last). Cmd-] hides the channel (the task moves
-//! left), Cmd-W or Esc closes the task, Cmd-J shows Needs you and goes back. Every pane scrolls on
-//! its own, with a thumb while it overflows.
+//! left), Cmd-W or Esc closes the task, Cmd-J shows Needs you and goes back. A 📄 chip on a result
+//! opens the file in Inkuno's reader in the task pane's place (`document.rs`); Esc goes back to the
+//! task. Every pane scrolls on its own, with a thumb while it overflows.
 //!
 //! The pieces are drawn in their own files: `tree_view.rs` (the sidebar), `feed_view.rs` (the
 //! channel, Home and Needs you, with their items, the Active tray and the composer) and
@@ -27,20 +28,23 @@
 //! `hoomate_core::feed`, which the iPhone app can use too.
 
 use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
     App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, KeyBinding, ScrollHandle,
     SharedString, Stateful, Window, actions, div, prelude::*, px,
 };
-use hoomate_client::{Client, Pairing, Status};
+use hoomate_client::{Client, Event, Pairing, Status};
 use hoomate_core::Workspace;
+use hoomate_core::document::{DocState, OpenDocument};
 use hoomate_core::feed::{self, AskOwner};
 use hoomate_core::sidebar::{self, Move, NodeId, Open, SidebarState};
 use hoomate_protocol::{AskMode, ClientMessage, OptionStyle, Place};
 
 use crate::chrome::{self, BAND, LIGHTS_ROOM, PILL_ROOM};
 use crate::device::DeviceSettings;
+use crate::document::{self, DocumentEvent, DocumentView};
 use crate::field::{Field, FieldEvent};
 use crate::theme::Theme;
 
@@ -142,6 +146,10 @@ pub struct Hoomate {
     /// The view Cmd-J goes back to from Needs you.
     back: Option<View>,
     task: Option<String>,
+    /// A result file open in the viewer, in the task pane's place.
+    document: Option<Entity<DocumentView>>,
+    /// Answers to documents this window opened, from the client's thread, for `poll`.
+    inbox: Arc<Mutex<Vec<Event>>>,
     show_sidebar: bool,
     show_channel: bool,
     focus: FocusHandle,
@@ -268,6 +276,8 @@ impl Hoomate {
             view: View::Home,
             back: None,
             task: None,
+            document: None,
+            inbox: Arc::default(),
             show_sidebar: true,
             show_channel: true,
             focus: cx.focus_handle(),
@@ -326,6 +336,9 @@ impl Hoomate {
         ] {
             f.update(cx, |f, cx| f.set_theme(theme, cx));
         }
+        if let Some(view) = &self.document {
+            view.update(cx, |v, cx| v.set_theme(theme, cx));
+        }
         cx.notify();
     }
 
@@ -338,10 +351,22 @@ impl Hoomate {
         } else {
             "Linux"
         };
+        let inbox = self.inbox.clone();
+        let settings = crate::settings::listener();
         self.client = Some(Client::start(
             p,
             format!("hoomate-desktop {} ({os})", env!("CARGO_PKG_VERSION")),
-            crate::settings::listener(),
+            Box::new(move |e| {
+                // Answers to a document this window opened wait here for `poll`; the Settings
+                // window keeps what it needs of the rest.
+                if matches!(e, Event::Document { .. } | Event::DocumentRefused { .. }) {
+                    if let Ok(mut inbox) = inbox.lock() {
+                        inbox.push(e);
+                    }
+                } else {
+                    settings(e);
+                }
+            }),
         ));
         crate::settings::set_client(self.client.clone());
         self.status = Status::Connecting;
@@ -365,6 +390,7 @@ impl Hoomate {
     }
 
     fn poll(&mut self, cx: &mut Context<Self>) {
+        self.answer_documents(cx);
         let Some(client) = &self.client else {
             return;
         };
@@ -550,6 +576,7 @@ impl Hoomate {
             if let Some(open) = self.task.take() {
                 self.last_task = Some(open);
             }
+            self.document = None;
             self.reply_to = None;
             self.mode_menu = false;
             self.channel_copied = false;
@@ -624,6 +651,8 @@ impl Hoomate {
             }
         }
         self.side.selected = Some(NodeId::Task(task.clone()));
+        // Another task, or the same one picked again: the viewer gives way to it.
+        self.document = None;
         self.task = Some(task);
         self.thread_scroll.scroll_to_bottom();
         self.copied = false;
@@ -647,7 +676,186 @@ impl Hoomate {
         cx.notify();
     }
 
+    /// Opens a result file in the viewer, in the task pane's place. With `task`, that task opens
+    /// under it, so Esc goes back to the task the file came from.
+    fn open_document(
+        &mut self,
+        channel: String,
+        task: Option<String>,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(task) = task {
+            // The viewer stays open (with its mode and outline) while its task opens under it.
+            let view = self.document.take();
+            self.open_task(task, false);
+            self.document = view;
+        }
+        let mut doc = OpenDocument::new(&channel, &path);
+        let sent = self
+            .client
+            .as_ref()
+            .map(|c| c.open_document(&channel, &path));
+        if !matches!(sent, Some(Ok(()))) {
+            doc.state = DocState::Refused {
+                reason: "hoomate is not connected to the host right now".into(),
+            };
+        }
+        match &self.document {
+            Some(view) => view.update(cx, |v, cx| v.open(doc, cx)),
+            None => {
+                let theme = self.theme;
+                let view = cx.new(|cx| DocumentView::new(doc, theme, cx));
+                cx.subscribe_in(
+                    &view,
+                    window,
+                    |this, _, e: &DocumentEvent, window, cx| match e {
+                        DocumentEvent::Close => this.close_document(window, cx),
+                    },
+                )
+                .detach();
+                self.document = Some(view);
+            }
+        }
+        if let Some(view) = &self.document {
+            let f = view.read(cx).text_focus(cx);
+            window.focus(&f, cx);
+        }
+        cx.notify();
+    }
+
+    fn close_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.document = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Gives the open document the host's answer (its text, or why it could not be read).
+    fn answer_documents(&mut self, cx: &mut Context<Self>) {
+        let events = match self.inbox.lock() {
+            Ok(mut inbox) => std::mem::take(&mut *inbox),
+            Err(_) => return,
+        };
+        let Some(view) = &self.document else {
+            return;
+        };
+        for e in events {
+            let (channel_id, path, state) = match e {
+                Event::Document {
+                    channel_id,
+                    path,
+                    text,
+                } => (channel_id, path, DocState::Ready { text }),
+                Event::DocumentRefused {
+                    channel_id,
+                    path,
+                    reason,
+                } => (channel_id, path, DocState::Refused { reason }),
+                _ => continue,
+            };
+            view.update(cx, |v, cx| {
+                if v.doc.is(&channel_id, &path) {
+                    v.answer(state, cx);
+                }
+            });
+        }
+    }
+
+    /// The viewer in the task pane's place: 📄 and the file name, Read · Live · Source, the
+    /// outline, Copy Markdown and Back (Esc), as in the v2 prototype.
+    fn render_document(
+        &self,
+        view: Entity<DocumentView>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = self.theme;
+        let (name, outline, copied, ready) = {
+            let v = view.read(cx);
+            (
+                v.doc.name(),
+                v.outline,
+                v.copied,
+                matches!(v.doc.state, DocState::Ready { .. }),
+            )
+        };
+        let wide = !self.show_channel;
+        let (outline_view, copy_view, close_view) = (view.clone(), view.clone(), view.clone());
+        div()
+            .when(wide, |d| d.flex_1())
+            // The task pane's width: the viewer takes its place.
+            .when(!wide, |d| d.w(px(440.)).flex_none())
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(t.bg)
+            .border_l_1()
+            .border_color(t.border)
+            .child(
+                div()
+                    .id("document-band")
+                    .h(px(BAND))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .pl(self.band_left(Pane::Task, 14.))
+                    .pr(self.band_right(Pane::Task, 10.))
+                    .border_b_1()
+                    .border_color(t.border)
+                    .map(chrome::drag_window)
+                    .when(self.left_pane == Pane::Task, |d| {
+                        d.child(self.sidebar_toggle(cx))
+                    })
+                    .child(div().flex_none().child("📄"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name),
+                    )
+                    .when(ready, |d| d.child(document::modes(&view, t, cx)))
+                    .child(
+                        chrome::icon_button(
+                            "doc-outline",
+                            "sidebar-left.svg",
+                            outline,
+                            "Outline",
+                            t,
+                        )
+                        .on_click(move |_, _, cx| {
+                            outline_view.update(cx, |v, cx| v.toggle_outline(cx));
+                        }),
+                    )
+                    .child(
+                        chrome::icon_button(
+                            "doc-copy",
+                            if copied { "check.svg" } else { "copy.svg" },
+                            false,
+                            "Copy Markdown",
+                            t,
+                        )
+                        .on_click(move |_, _, cx| {
+                            copy_view.update(cx, |v, cx| {
+                                v.copy(cx);
+                            });
+                        }),
+                    )
+                    .child(
+                        chrome::icon_button("doc-close", "close.svg", false, "Back (Esc)", t)
+                            .on_click(move |_, _, cx| {
+                                close_view.update(cx, |_, cx| cx.emit(DocumentEvent::Close));
+                            }),
+                    ),
+            )
+            .child(view)
+    }
+
     fn close_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.document = None;
         if let Some(open) = self.task.take() {
             self.last_task = Some(open);
         }
@@ -656,13 +864,15 @@ impl Hoomate {
         cx.notify();
     }
 
-    /// Esc: a menu or sheet first, then the task.
+    /// Esc: a menu or sheet first, then the document, then the task.
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.org.is_open() {
             self.organise_close(window, cx);
         } else if self.mode_menu {
             self.mode_menu = false;
             cx.notify();
+        } else if self.document.is_some() {
+            self.close_document(window, cx);
         } else {
             self.close_task(window, cx);
         }
@@ -897,7 +1107,8 @@ impl Render for Hoomate {
         }
         let (own_buttons, floating) = chrome::decorations(window);
         self.own_buttons = own_buttons;
-        let show_channel = self.show_channel || task.is_none();
+        let document = self.document.clone();
+        let show_channel = self.show_channel || (task.is_none() && document.is_none());
         self.left_pane = if self.show_sidebar {
             Pane::Sidebar
         } else if show_channel {
@@ -905,7 +1116,7 @@ impl Render for Hoomate {
         } else {
             Pane::Task
         };
-        self.right_pane = if task.is_some() {
+        self.right_pane = if task.is_some() || document.is_some() {
             Pane::Task
         } else {
             Pane::Channel
@@ -1024,7 +1235,11 @@ impl Render for Hoomate {
         let organise = self.render_organise(window, cx);
         root.when(self.show_sidebar, |d| d.child(self.render_sidebar(cx)))
             .when(show_channel, |d| d.child(self.render_view(cx)))
-            .when_some(task, |d, task| d.child(self.render_task(&task, cx)))
+            .map(|d| match (document, task) {
+                (Some(view), _) => d.child(self.render_document(view, cx)),
+                (None, Some(task)) => d.child(self.render_task(&task, cx)),
+                (None, None) => d,
+            })
             .when(own_buttons, |d| d.child(chrome::window_controls(window, t)))
             .when_some(organise, |d, o| d.child(o))
             .when(palette_open, |d| d.child(self.render_palette(cx)))

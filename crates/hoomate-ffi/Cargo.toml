@@ -25,6 +25,9 @@ bindgen = ["uniffi/bindgen"]
 hoomate-client.workspace = true
 hoomate-core.workspace = true
 hoomate-protocol.workspace = true
+# Linked only: Inkuno's Swift package InkunoMarkdown (the iPhone document viewer) calls its symbols,
+# and the app links one Rust library, this one.
+inkuno-ffi.workspace = true
 # Proc-macro mode: no build script, no UDL file. `default-features = false` drops `cargo-metadata`.
 uniffi = { version = "=0.31.2", default-features = false }
 

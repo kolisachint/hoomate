@@ -6,6 +6,7 @@
 mod app;
 mod chrome;
 mod device;
+mod document;
 mod field;
 mod line;
 mod notify;
@@ -55,10 +56,13 @@ fn main() {
     gpui_platform::application()
         .with_assets(chrome::Assets)
         .run(move |cx: &mut App| {
+            // The document viewer draws with Inkuno's fonts.
+            inkuno_ui::assets::init_fonts(cx);
             let mut keys = line::bindings();
             keys.extend(field::bindings());
             keys.extend(app::bindings());
             keys.extend(settings::bindings());
+            keys.extend(document::bindings());
             cx.bind_keys(keys);
             cx.set_global(device::DeviceSettings::load());
             cx.on_action(|_: &app::Quit, cx| cx.quit());

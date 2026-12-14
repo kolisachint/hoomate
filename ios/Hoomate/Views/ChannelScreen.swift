@@ -25,7 +25,8 @@ struct ChannelScreen: View {
         let rows = rows(channel)
         let actions = FeedActions(
             openTask: { path.append(.task($0)) },
-            replyTo: { replyTo = $0 })
+            replyTo: { replyTo = $0 },
+            openDocument: { path.append(.document(channel: $0, path: $1.path)) })
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {

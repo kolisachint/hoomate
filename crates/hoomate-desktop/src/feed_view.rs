@@ -556,7 +556,13 @@ impl Hoomate {
                 boxed = boxed
                     .bg(t.panel)
                     .child(div().line_clamp(2).child(m.text.clone()))
-                    .children(self.document_chips(i, e.channel, item.documents, cx));
+                    .children(self.document_chips(
+                        i,
+                        e.channel,
+                        e.task.map(|t| t.id.as_str()),
+                        item.documents,
+                        cx,
+                    ));
                 if item.live
                     && let Some(task) = e.task
                 {
@@ -634,12 +640,13 @@ impl Hoomate {
         )
     }
 
-    /// 📄 chips for a result's documents. A click opens one on this computer when it is the
-    /// laptop that holds the channel's folder.
+    /// 📄 chips for a result's documents. A click opens one in the viewer, read through the host,
+    /// so it works on any computer; the chip of the open document has the accent border.
     pub(super) fn document_chips(
         &self,
         i: usize,
         channel: &str,
+        task: Option<&str>,
         documents: &[Document],
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
@@ -653,7 +660,14 @@ impl Hoomate {
             .map(|c| c.folder.clone())
             .unwrap_or_default();
         let mut chips = div().flex().flex_wrap().gap(px(6.));
+        let open = self.document.as_ref().map(|v| v.read(cx).doc.clone());
         for (j, doc) in documents.iter().enumerate() {
+            let shown = open.as_ref().is_some_and(|o| o.is(channel, &doc.path));
+            let (channel, task, rel) = (
+                channel.to_string(),
+                task.map(str::to_string),
+                doc.path.clone(),
+            );
             let path = std::path::Path::new(&folder).join(&doc.path);
             let tip = tilde(&path.to_string_lossy());
             let name = if doc.title.is_empty() {
@@ -673,7 +687,7 @@ impl Hoomate {
                     .gap(px(4.))
                     .rounded(px(6.))
                     .border_1()
-                    .border_color(t.border)
+                    .border_color(if shown { t.accent } else { t.border })
                     .bg(t.bg)
                     .text_xs()
                     .text_color(t.text)
@@ -685,10 +699,8 @@ impl Hoomate {
                     })
                     .child("📄")
                     .child(name)
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        if path.exists() {
-                            cx.open_with_system(&path);
-                        }
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.open_document(channel.clone(), task.clone(), rel.clone(), window, cx);
                     })),
             );
         }

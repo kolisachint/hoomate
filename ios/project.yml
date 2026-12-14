@@ -22,6 +22,14 @@ settings:
     # DEVELOPMENT_TEAM is NOT set here: it comes from the untracked ios/Local.xcconfig
     # (see Local.xcconfig.example) through Config/Base.xcconfig.
 
+# Inkuno's Markdown drawing for the document viewer, with its core's Swift bindings. SwiftPM can't take
+# it by URL (it is in a folder of the Inkuno repository), so scripts/fetch-inkuno-package.sh puts it in
+# the gitignored Vendor folder at the Inkuno commit that Cargo.toml pins. Its Rust code is in
+# HoomateCore.xcframework: hoomate-ffi links inkuno-ffi, so the app links one Rust library.
+packages:
+  InkunoMarkdown:
+    path: Vendor/InkunoMarkdown
+
 configFiles:
   Debug: Config/Base.xcconfig
   Release: Config/Base.xcconfig
@@ -33,6 +41,10 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: Hoomate
+      # The faces Inkuno's reader draws with (Inter, JetBrains Mono, Source Serif 4, SIL OFL), from
+      # Inkuno at the pinned commit (scripts/fetch-inkuno-package.sh). Each is listed under UIAppFonts.
+      - path: Vendor/Fonts
+        buildPhase: resources
     info:
       path: Config/Info.plist
       properties:
@@ -42,6 +54,20 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         # The host is on the laptop, reached over the local network or Tailscale.
         NSLocalNetworkUsageDescription: hoomate connects to the hoomate host on your laptop.
+        UIAppFonts:
+          - Inter-Regular.otf
+          - Inter-Medium.otf
+          - Inter-SemiBold.otf
+          - Inter-Bold.otf
+          - Inter-Italic.otf
+          - Inter-BoldItalic.otf
+          - Inter-MediumItalic.otf
+          - Inter-SemiBoldItalic.otf
+          - JetBrainsMono[wght].ttf
+          - JetBrainsMono-Bold.ttf
+          - JetBrainsMono-Italic[wght].ttf
+          - JetBrainsMono-BoldItalic.ttf
+          - SourceSerif4-Semibold.otf
         UILaunchScreen:
           UIColorName: LaunchBackground
         UISupportedInterfaceOrientations:
@@ -57,6 +83,11 @@ targets:
         embed: false
       - framework: Frameworks/HoomateCore.xcframework
         embed: false
+      # Inkuno's reader for result files (modules InkunoMarkdown, InkunoCore).
+      - package: InkunoMarkdown
+        product: InkunoMarkdown
+      - package: InkunoMarkdown
+        product: InkunoCore
 
   # The UniFFI Swift bindings, compiled as their own module so their types never clash with the
   # app's. scripts/build-ios-core.sh writes both inputs; both are gitignored.
@@ -72,8 +103,8 @@ targets:
     preBuildScripts:
       - name: Check the Rust core
         script: |
-          if [ ! -d "$SRCROOT/Frameworks/HoomateCore.xcframework" ] || [ ! -f "$SRCROOT/Generated/HoomateCore.swift" ]; then
-            echo "error: the Rust core is missing (ios/Frameworks/HoomateCore.xcframework, ios/Generated/HoomateCore.swift)."
+          if [ ! -d "$SRCROOT/Frameworks/HoomateCore.xcframework" ] || [ ! -f "$SRCROOT/Generated/HoomateCore.swift" ] || [ ! -f "$SRCROOT/Vendor/InkunoMarkdown/Package.swift" ]; then
+            echo "error: the Rust core or Inkuno's package is missing (ios/Frameworks/HoomateCore.xcframework, ios/Generated/HoomateCore.swift, ios/Vendor/InkunoMarkdown)."
             echo "error: run scripts/build-ios-core.sh from the repository root, then xcodegen generate."
             exit 1
           fi

@@ -11,6 +11,8 @@ enum Route: Hashable {
     case channelSettings(String)
     /// A channel's AGENTS.md.
     case instructions(String)
+    /// A result file: its channel, and its path in the channel's folder.
+    case document(channel: String, path: String)
 }
 
 struct RootView: View {
@@ -34,6 +36,8 @@ struct RootView: View {
                             case .section(let id): SettingsSectionScreen(sectionId: id, path: $path)
                             case .channelSettings(let id): ChannelSettingsScreen(channelId: id)
                             case .instructions(let id): InstructionsScreen(channelId: id)
+                            case .document(let channel, let file):
+                                DocumentScreen(channelId: channel, path: file)
                             }
                         }
                 }

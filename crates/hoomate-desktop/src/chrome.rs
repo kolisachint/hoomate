@@ -44,7 +44,8 @@ pub fn decorations(window: &Window) -> (bool, bool) {
     }
 }
 
-/// Icons embedded in the binary: 1.2 px strokes on a 16 px grid, as in Inkuno.
+/// Icons embedded in the binary: 1.2 px strokes on a 16 px grid, as in Inkuno. Any other icon
+/// (copy, check, and those the document viewer draws) comes from Inkuno's own set.
 pub struct Assets;
 
 impl AssetSource for Assets {
@@ -64,7 +65,7 @@ impl AssetSource for Assets {
             "sidebar-right.svg" => {
                 r#"<rect x="2.5" y="3.5" width="11" height="9" rx="2"/><path d="M10 3.5V12.5"/>"#
             }
-            _ => return Ok(None),
+            _ => return inkuno_ui::assets::Assets.load(path),
         };
         let svg = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">{shapes}</svg>"#
@@ -464,6 +465,8 @@ mod tests {
             "close.svg",
             "sidebar-left.svg",
             "sidebar-right.svg",
+            "copy.svg",
+            "check.svg",
         ] {
             assert!(Assets.load(name).unwrap().is_some(), "{name}");
         }

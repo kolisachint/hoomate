@@ -16,6 +16,7 @@
 pub mod alert;
 pub mod config;
 pub mod coordinator;
+pub mod documents;
 pub mod mirror;
 pub mod server;
 pub mod settings;
