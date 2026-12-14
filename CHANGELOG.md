@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: reorganise the tree (2026-12-14)
+- Right-click a sidebar row, or the ⋯ that shows on hover, for its menu. Groups: Rename, Change
+  emoji, New channel here, Move up, Move down, Remove group (only when empty). Channels: Rename,
+  Change emoji, Channel settings, Move up, Move down, Move to another group, Archive channel.
+  Tasks: Rename, Stop, Restart in a new session, Copy session line, Close task or Reopen.
+- Rename edits the row in place: Enter saves, Esc cancels. A channel keeps its folder name. A
+  task you rename keeps your name: the agent does not rename it again.
+- Change emoji opens a grid, with a field for any other emoji.
+- Drag a group or a channel to reorder it, or drop a channel on another group.
+- ＋ at the bottom of the sidebar, New channel here, ⌘⇧N (Ctrl+Shift+N on Linux) or the palette
+  open the New channel sheet (name, emoji, group) and the New group sheet. hoomate makes the
+  channel's folder; Settings › Channels changes it.
+- An archived channel, or a channel in an archived group, takes no new work and leaves Home,
+  Needs you and search until you restore it in Settings › Channels.
+- The iPhone library (`hoomate-ffi`) has the same menus and calls for the iPhone app.
+
 ### Changed: v2 desktop screens (2026-12-14)
 - The sidebar is an emoji tree: 🏠 Home, 🙋 Needs you, groups and channels with their emoji, and
   each open task with its state (🔄 🙋 ⏸️ ✅) under thin guide lines. Closed tasks fold into an
