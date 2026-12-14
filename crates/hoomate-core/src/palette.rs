@@ -74,7 +74,12 @@ pub fn items(ws: &Workspace, query: &str, commands: &[Command]) -> Vec<Item> {
     if !only_commands {
         // Open tasks first (newest first, as the workspace keeps them), then done ones only
         // when typed for.
-        let mut tasks: Vec<_> = ws.tasks().iter().collect();
+        // Archived channels and their tasks are left out: Settings › Channels lists them.
+        let mut tasks: Vec<_> = ws
+            .tasks()
+            .iter()
+            .filter(|t| ws.is_live(&t.channel_id))
+            .collect();
         tasks.sort_by_key(|t| match t.state {
             _ if t.closed => 2,
             TaskState::NeedsYou => 0,
@@ -103,7 +108,7 @@ pub fn items(ws: &Workspace, query: &str, commands: &[Command]) -> Vec<Item> {
                 },
             );
         }
-        for c in &ws.channels {
+        for c in ws.channels.iter().filter(|c| ws.is_live(&c.id)) {
             let group = ws
                 .group(&c.group_id)
                 .map(|g| g.name.clone())

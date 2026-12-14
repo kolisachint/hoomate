@@ -57,15 +57,39 @@ impl Host {
     }
 
     /// A group that takes channels: it exists and is not archived.
+    /// A refusal when `m` would start or wake work in an archived channel. An archived channel
+    /// keeps its history; Settings › Channels restores it.
+    pub(super) fn archived_target(&self, m: &ClientMessage) -> Option<String> {
+        let ws = &self.store.ws;
+        let channel_id = match m {
+            ClientMessage::Ask {
+                task_id: Some(t), ..
+            }
+            | ClientMessage::Reply { task_id: t, .. }
+            | ClientMessage::Answer { task_id: t, .. }
+            | ClientMessage::Resume { task_id: t }
+            | ClientMessage::Restart { task_id: t }
+            | ClientMessage::Reopen { task_id: t } => ws.task(t)?.channel_id.clone(),
+            ClientMessage::Ask { channel_id, .. }
+            | ClientMessage::AnswerChannel { channel_id, .. } => channel_id.clone(),
+            _ => return None,
+        };
+        let c = ws.channel(&channel_id)?;
+        (!ws.is_live(&channel_id)).then(|| {
+            format!(
+                "{} is archived. Restore it in Settings › Channels first.",
+                c.name
+            )
+        })
+    }
+
+    /// A group that takes channels: it exists and is not archived.
     fn group_or_refuse(&self, group_id: &str) -> Result<Group, String> {
         let g = self.store.ws.group(group_id).cloned().ok_or_else(|| {
             "That group is gone. It may have changed on another device.".to_string()
         })?;
         if g.archived {
-            return Err(format!(
-                "{} is archived. Restore it in Settings › Channels first.",
-                g.name
-            ));
+            return Err(format!("{} is archived. Restore it first.", g.name));
         }
         Ok(g)
     }

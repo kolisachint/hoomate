@@ -493,6 +493,9 @@ impl Host {
     /// Handles one request. The answer, if any, is for the client that sent it alone (a
     /// refusal, or what it asked to read).
     pub fn client(&mut self, m: ClientMessage) -> Option<HostMessage> {
+        if let Some(reason) = self.archived_target(&m) {
+            return Some(HostMessage::Refused { reason });
+        }
         match m {
             ClientMessage::Ask {
                 channel_id,

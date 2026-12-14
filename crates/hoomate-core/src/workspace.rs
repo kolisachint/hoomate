@@ -158,6 +158,14 @@ impl Workspace {
     }
 
     /// The tasks of a channel, newest first.
+    /// A channel the sidebar shows: it exists, is not archived, and its group is not archived.
+    /// Home is always live.
+    pub fn is_live(&self, channel_id: &str) -> bool {
+        self.channel(channel_id).is_some_and(|c| {
+            c.home || (!c.archived && self.group(&c.group_id).is_none_or(|g| !g.archived))
+        })
+    }
+
     pub fn tasks_in<'a>(&'a self, channel_id: &'a str) -> impl Iterator<Item = &'a Task> + 'a {
         self.tasks
             .iter()
@@ -179,7 +187,11 @@ impl Workspace {
             .messages(&Place::Channel(home.id.clone()))
             .iter()
             .collect();
-        for c in self.channels.iter().filter(|c| !c.home) {
+        for c in self
+            .channels
+            .iter()
+            .filter(|c| !c.home && self.is_live(&c.id))
+        {
             feed.extend(
                 self.messages(&Place::Channel(c.id.clone()))
                     .iter()
@@ -222,6 +234,7 @@ impl Workspace {
     pub fn needs_you(&self) -> usize {
         self.channels
             .iter()
+            .filter(|c| self.is_live(&c.id))
             .map(|c| self.needs_you_in_channel(&c.id))
             .sum()
     }

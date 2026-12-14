@@ -1090,3 +1090,45 @@ fn names_you_set_win() {
         "A task needs a name."
     );
 }
+
+#[test]
+fn archived_channels_take_no_new_work() {
+    let (mut h, _) = host();
+    add(&mut h, "Personal", "Garden plan");
+    let mut garden = h.store.ws.channels.last().unwrap().clone();
+    ask(&mut h, &garden.id, "/task Pick seed kits");
+    let t = ids_of(&h, &["Pick seed kits"])[0].clone();
+    garden.archived = true;
+    h.store.commit(Change::Channel {
+        channel: garden.clone(),
+    });
+    let said = "Garden plan is archived. Restore it in Settings › Channels first.";
+    assert_eq!(
+        refusal(h.client(ClientMessage::Reply {
+            task_id: t.clone(),
+            text: "go on".into(),
+        })),
+        said
+    );
+    let before = h.store.ws.tasks().len();
+    assert_eq!(
+        refusal(h.client(ClientMessage::Ask {
+            channel_id: garden.id.clone(),
+            text: "/task Water".into(),
+            task_id: None,
+            mode: Default::default(),
+        })),
+        said
+    );
+    assert_eq!(h.store.ws.tasks().len(), before);
+    // Home and live channels still take work.
+    assert_eq!(
+        h.client(ClientMessage::Ask {
+            channel_id: home(&h),
+            text: "hello".into(),
+            task_id: None,
+            mode: Default::default(),
+        }),
+        None
+    );
+}

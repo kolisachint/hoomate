@@ -199,7 +199,7 @@ final class Store {
     static func describe(_ error: Error) -> String {
         if let error = error as? HoomateError {
             switch error {
-            case .Pairing(let reason), .Send(let reason): return reason
+            case .Pairing(let reason), .Send(let reason), .Refused(let reason): return reason
             }
         }
         return error.localizedDescription
