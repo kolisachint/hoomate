@@ -194,6 +194,8 @@ impl Host {
                     folder,
                     home: true,
                     session: None,
+                    emoji: "🏠".into(),
+                    description: "What comes back from every channel".into(),
                     ask: None,
                     ..Default::default()
                 },

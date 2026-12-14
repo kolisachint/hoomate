@@ -15,7 +15,7 @@ use hoomate_core::Workspace;
 use hoomate_core::feed::{self, AskOwner, Entry};
 use hoomate_core::sidebar::{state_emoji, state_label};
 use hoomate_protocol::{
-    Ask, AskKind, AskMode, Author, ClientMessage, ItemKind, OptionStyle, Task, TaskState,
+    Ask, AskKind, AskMode, Author, ClientMessage, Document, ItemKind, OptionStyle, Task, TaskState,
 };
 
 use super::{Hoomate, Pane, View, mono, now_ms, tilde};
@@ -640,7 +640,7 @@ impl Hoomate {
         &self,
         i: usize,
         channel: &str,
-        documents: &[String],
+        documents: &[Document],
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
         if documents.is_empty() {
@@ -654,12 +654,15 @@ impl Hoomate {
             .unwrap_or_default();
         let mut chips = div().flex().flex_wrap().gap(px(6.));
         for (j, doc) in documents.iter().enumerate() {
-            let path = std::path::Path::new(&folder).join(doc);
+            let path = std::path::Path::new(&folder).join(&doc.path);
             let tip = tilde(&path.to_string_lossy());
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| doc.clone());
+            let name = if doc.title.is_empty() {
+                path.file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| doc.path.clone())
+            } else {
+                doc.title.clone()
+            };
             chips = chips.child(
                 div()
                     .id(SharedString::from(format!("doc-{i}-{j}")))

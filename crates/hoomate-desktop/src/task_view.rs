@@ -9,7 +9,8 @@ use gpui::{
 use hoomate_core::feed::{self, AskOwner, Block};
 use hoomate_core::sidebar::state_emoji;
 use hoomate_protocol::{
-    AskKind, Author, ClientMessage, ItemKind, Message, OptionStyle, Place, Task, TaskState,
+    AskKind, Author, ClientMessage, Document, ItemKind, Message, OptionStyle, Place, Task,
+    TaskState,
 };
 
 use super::{Hoomate, Pane, mono, now_ms};
@@ -26,7 +27,7 @@ pub(super) fn reply_hint(task: &Task) -> &'static str {
 
 impl Hoomate {
     /// The task's last result item in its channel's feed: its words and its documents.
-    fn result_of<'a>(&'a self, task: &Task) -> Option<(&'a str, &'a [String])> {
+    fn result_of<'a>(&'a self, task: &Task) -> Option<(&'a str, &'a [Document])> {
         self.ws
             .messages(&Place::Channel(task.channel_id.clone()))
             .iter()
