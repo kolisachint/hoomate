@@ -1,25 +1,21 @@
 import HoomateCore
+import InkunoMarkdown
 import SwiftUI
 
-/// A result file, pushed from its chip: 📄 and the file name on top, Copy, and Read or Source.
+/// A result file, pushed from its chip: 📄 and the file name on top, Copy, and Read, Live or Source.
 /// The host reads the file; the screen shows "Opening…" until the text comes, or the host's
-/// reason when it refuses. A file that is not Markdown shows as Source only.
+/// reason when it refuses.
 ///
-/// Read draws the inline Markdown (bold, italic, code, links) line by line with SwiftUI's own
-/// parser. Inkuno's viewer (figures, tables, Live) takes its place once its Swift package is
-/// released and pinned.
+/// Markdown is drawn by Inkuno's reader (its Swift package InkunoMarkdown, from ios/Vendor): the
+/// same styling, tables and figures as Inkuno, read-only. A file that is not Markdown shows as
+/// plain text, with no modes.
 struct DocumentScreen: View {
     @Environment(Store.self) private var store
     let channelId: String
     let path: String
-    @State private var mode: Mode = .read
+    @State private var mode: MarkdownReaderMode = .read
+    @State private var reader = MarkdownReaderController()
     @State private var copied = false
-
-    enum Mode: String, CaseIterable, Identifiable {
-        case read = "Read"
-        case source = "Source"
-        var id: String { rawValue }
-    }
 
     var body: some View {
         let doc = store.document.flatMap { $0.channel == channelId && $0.path == path ? $0 : nil }
@@ -32,7 +28,7 @@ struct DocumentScreen: View {
                     ConnectionBanner()
                     if markdown, doc?.text != nil {
                         Picker("Mode", selection: $mode) {
-                            ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
+                            ForEach(MarkdownReaderMode.allCases) { Text($0.title).tag($0) }
                         }
                         .pickerStyle(.segmented)
                         .padding(.horizontal, 16)
@@ -69,19 +65,20 @@ struct DocumentScreen: View {
     private func content(_ doc: OpenedDocument?, markdown: Bool) -> some View {
         switch doc?.state {
         case .ready(let text):
-            ScrollView {
-                Group {
-                    if markdown && mode == .read {
-                        Text(Self.read(text))
-                    } else {
-                        Text(text).font(.system(.footnote, design: .monospaced))
-                    }
+            if markdown {
+                MarkdownReaderView(controller: reader, text: text, mode: mode)
+                    .padding(.horizontal, 16)
+                    .accessibilityIdentifier("document.text")
+            } else {
+                ScrollView {
+                    Text(text)
+                        .font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
                 }
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
+                .accessibilityIdentifier("document.text")
             }
-            .accessibilityIdentifier("document.text")
         case .refused(let reason):
             VStack(alignment: .leading, spacing: 4) {
                 Text("Could not open \(documentName(path: path))").foregroundStyle(.red)
@@ -95,13 +92,6 @@ struct DocumentScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .padding(16)
         }
-    }
-
-    /// The text with its inline Markdown drawn; lines and blank lines stay as written.
-    private static func read(_ text: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(
-            interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
     }
 }
 

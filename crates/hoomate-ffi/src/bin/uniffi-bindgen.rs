@@ -53,7 +53,9 @@ fn run(args: Vec<String>) -> Result<(), String> {
         out_dir: out_dir.into(),
         config_override,
         format,
-        crate_filter: None,
+        // Only hoomate's bindings: the library also holds inkuno-ffi, whose bindings come with
+        // Inkuno's Swift package.
+        crate_filter: Some("hoomate_ffi".to_string()),
         metadata_no_deps: false,
     })
     .map_err(|e| e.to_string())

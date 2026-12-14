@@ -103,7 +103,7 @@ to `config.json` and subscribe to the topic in the ntfy app.
 On a Mac with Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen):
 
 ```bash
-scripts/build-ios-core.sh          # the Rust core as an xcframework, and its Swift bindings
+scripts/build-ios-core.sh          # the Rust core as an xcframework, its Swift bindings, and Inkuno's viewer package
 cd ios && xcodegen generate && open Hoomate.xcodeproj
 ```
 

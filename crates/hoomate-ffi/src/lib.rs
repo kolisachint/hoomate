@@ -24,6 +24,10 @@ pub use v2::*;
 mod settings;
 pub use settings::*;
 
+// Inkuno's core, linked into this library for Inkuno's Swift package (the document viewer), which
+// calls it through its own bindings. Nothing here uses it, so name it to keep it linked.
+use inkuno_ffi as _;
+
 uniffi::setup_scaffolding!();
 
 mod organise;

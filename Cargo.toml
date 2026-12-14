@@ -18,6 +18,14 @@ hoomate-engine = { path = "crates/hoomate-engine" }
 hoomate-host = { path = "crates/hoomate-host" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Inkuno's Markdown viewer: the desktop reader (inkuno-markdown) and, in the iPhone's Rust library,
+# the core that Inkuno's Swift package InkunoMarkdown calls (inkuno-ffi). Every Inkuno crate is pinned to
+# the same Inkuno commit or tag, and scripts/fetch-inkuno-package.sh reads the pin from inkuno-ffi's line
+# to fetch the Swift package at that same commit, so the Swift bindings match the linked Rust code.
+inkuno-markdown = { git = "https://github.com/kolisachint/inkuno", rev = "47c85f52dcbd3d8d8fc30bec6ea0e2a8fae82782" }
+inkuno-ui = { git = "https://github.com/kolisachint/inkuno", rev = "47c85f52dcbd3d8d8fc30bec6ea0e2a8fae82782" }
+inkuno-logic = { git = "https://github.com/kolisachint/inkuno", rev = "47c85f52dcbd3d8d8fc30bec6ea0e2a8fae82782" }
+inkuno-ffi = { git = "https://github.com/kolisachint/inkuno", rev = "47c85f52dcbd3d8d8fc30bec6ea0e2a8fae82782" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

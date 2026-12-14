@@ -2635,6 +2635,7 @@ dependencies = [
  "hoomate-client",
  "hoomate-core",
  "hoomate-protocol",
+ "inkuno-ffi",
  "uniffi",
 ]
 
@@ -2894,6 +2895,16 @@ dependencies = [
  "hashbrown 0.17.2",
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "inkuno-ffi"
+version = "0.0.1"
+source = "git+https://github.com/kolisachint/inkuno?rev=47c85f52dcbd3d8d8fc30bec6ea0e2a8fae82782#47c85f52dcbd3d8d8fc30bec6ea0e2a8fae82782"
+dependencies = [
+ "inkuno-figures",
+ "inkuno-logic",
+ "uniffi",
 ]
 
 [[package]]
@@ -5481,7 +5492,7 @@ version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c2499c2d826531388872b2268718aed907a39bd785ab0dcfe57fab26283f92e"
 dependencies = [
- "skrifa 0.44.0",
+ "skrifa 0.40.0",
  "yazi",
  "zeno",
 ]

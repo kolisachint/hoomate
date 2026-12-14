@@ -25,9 +25,9 @@ serde.workspace = true
 serde_json.workspace = true
 # Inkuno's Markdown drawing: the read-only document viewer (Read, Live, Source), its theme, fonts
 # and icons. Pinned to one Inkuno release; gpui above is the same =0.3.0 Inkuno pins.
-inkuno-markdown = { git = "https://github.com/kolisachint/inkuno", rev = "47c85f52dcbd3d8d8fc30bec6ea0e2a8fae82782" }
-inkuno-ui = { git = "https://github.com/kolisachint/inkuno", rev = "47c85f52dcbd3d8d8fc30bec6ea0e2a8fae82782" }
-inkuno-logic = { git = "https://github.com/kolisachint/inkuno", rev = "47c85f52dcbd3d8d8fc30bec6ea0e2a8fae82782" }
+inkuno-markdown.workspace = true
+inkuno-ui.workspace = true
+inkuno-logic.workspace = true
 unicode-segmentation = "1.13.3"
 
 [dev-dependencies]

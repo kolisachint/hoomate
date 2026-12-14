@@ -7,11 +7,15 @@
 # only the slice it runs. Outputs:
 #   ios/Generated/HoomateCore.swift     the Swift API (module HoomateCore)
 #   ios/Frameworks/HoomateCore.xcframework
+#   ios/Vendor/                         Inkuno's Swift package and fonts (scripts/fetch-inkuno-package.sh)
 # The C header and the modulemap (module HoomateCoreFFI) are in target/ios-core/headers. Run it on macOS
 # with Xcode installed. The ios/ outputs are generated: never edit them by hand.
 # Adapted from Inkuno's scripts/build-ios-core.sh (MIT, same author).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+# Inkuno's Swift package, at the commit whose inkuno-ffi this library links.
+scripts/fetch-inkuno-package.sh
 
 profile=debug
 slices=all

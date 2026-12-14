@@ -12,8 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On the desktop the viewer takes the task pane's place: 📄 and the file name, **Read**,
   **Live** and **Source**, an outline of the headings, **Copy Markdown**, and **Back** (Esc). It
   is Inkuno's own Markdown view, with its figures, tables and formulas.
-- On the iPhone the file opens as its own screen with **Read** and **Source** and **Copy**.
-  Inkuno's viewer replaces it when its Swift package is released.
+- On the iPhone the file opens as its own screen with **Read**, **Live**, **Source** and
+  **Copy**, drawn by the same Inkuno view.
 - The host reads the file for the app that asked: only files inside the channel's folder, up
   to 2 MB, as text. Paths with `..`, and links that lead out of the folder, are refused.
 - Protocol 3: the host and the apps must both be this version or newer.
