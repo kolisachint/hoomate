@@ -129,7 +129,7 @@ impl Host {
     pub(crate) fn settings_message(&mut self, m: ClientMessage) -> Option<HostMessage> {
         match m {
             ClientMessage::SetSettings { settings } => self.set_settings(settings),
-            ClientMessage::AddGroup { name } => self.add_group(&name),
+            ClientMessage::AddGroup { name, emoji } => self.add_group(&name, &emoji),
             ClientMessage::EditGroup { group } => self.edit_group(group),
             ClientMessage::EditChannel { channel } => self.edit_channel(*channel),
             ClientMessage::ReadInstructions { channel_id } => self.read_instructions(&channel_id),
@@ -155,7 +155,7 @@ impl Host {
         None
     }
 
-    fn add_group(&mut self, name: &str) -> Option<HostMessage> {
+    fn add_group(&mut self, name: &str, emoji: &str) -> Option<HostMessage> {
         let name = name.trim();
         if name.is_empty() {
             return refused("A group needs a name.");
@@ -174,6 +174,7 @@ impl Host {
             group: Group {
                 id,
                 name: name.into(),
+                emoji: emoji.trim().into(),
                 ..Group::default()
             },
         });
@@ -425,13 +426,15 @@ mod tests {
         });
         assert_eq!(
             h.client(ClientMessage::AddGroup {
-                name: "Work".into()
+                name: "Work".into(),
+                emoji: "💼".into(),
             }),
             None
         );
         assert!(
             reason(h.client(ClientMessage::AddGroup {
-                name: "work".into()
+                name: "work".into(),
+                emoji: String::new(),
             }))
             .contains("already")
         );
@@ -443,6 +446,7 @@ mod tests {
             .find(|g| g.name == "Work")
             .unwrap()
             .clone();
+        assert_eq!(work.emoji, "💼");
         let mut garden = h
             .store
             .ws

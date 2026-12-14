@@ -76,9 +76,11 @@ pub enum ClientMessage {
     SetSettings {
         settings: Settings,
     },
-    /// Add an empty group.
+    /// Add an empty group, with an emoji if given.
     AddGroup {
         name: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        emoji: String,
     },
     /// Rename a group, change its emoji, or archive or restore it. The host takes `name`,
     /// `emoji` and `archived`.

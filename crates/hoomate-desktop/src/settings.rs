@@ -510,7 +510,10 @@ impl SettingsView {
         if name.is_empty() {
             return;
         }
-        if self.send(ClientMessage::AddGroup { name }) {
+        if self.send(ClientMessage::AddGroup {
+            name,
+            emoji: String::new(),
+        }) {
             self.new_group.update(cx, |f, cx| f.set_text("", cx));
         }
         cx.notify();
