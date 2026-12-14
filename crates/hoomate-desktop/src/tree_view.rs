@@ -5,14 +5,27 @@
 use gpui::{ClickEvent, Context, FontWeight, Hsla, IntoElement, div, prelude::*, px};
 use hoomate_client::Status;
 use hoomate_core::sidebar::{self, Badge, NodeId, Row, RowKind};
+use hoomate_protocol::TaskState;
 
 use super::{Hoomate, OpenPalette, Pane, View};
 use crate::chrome::{self, BAND, Tip};
+use crate::device::DeviceSettings;
+use crate::settings::OpenSettings;
 use crate::theme::Theme;
 
-/// Row height, and the step each level of the tree goes in.
-const ROW: f32 = 28.;
+/// The step each level of the tree goes in. A row's height is in Settings › Appearance.
 const INDENT: f32 = 16.;
+
+/// A task's state as a dot, for when Settings › Appearance › Use emoji for states is off.
+fn state_dot(t: Theme, s: TaskState) -> gpui::Div {
+    let d = div().size(px(8.)).rounded_full().flex_none();
+    match s {
+        TaskState::Working => d.bg(t.accent),
+        TaskState::NeedsYou => d.bg(t.amber),
+        TaskState::Stopped => d.bg(t.red),
+        TaskState::Done => d.border_1().border_color(t.green),
+    }
+}
 
 fn count(t: Theme, n: usize, amber: bool) -> gpui::Div {
     let d = div()
@@ -186,13 +199,19 @@ impl Hoomate {
                     .border_color(t.border)
                     .child(
                         div()
+                            .id("settings")
                             .flex_1()
                             .flex()
                             .gap(px(8.))
                             .text_sm()
                             .text_color(t.muted)
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(t.text))
                             .child("⚙️")
-                            .child("Settings"),
+                            .child("Settings")
+                            .on_click(|_: &ClickEvent, window, cx| {
+                                window.dispatch_action(Box::new(OpenSettings), cx);
+                            }),
                     )
                     .child(
                         div()
@@ -258,11 +277,13 @@ impl Hoomate {
                 .w(px(1.))
                 .bg(t.border)
         });
+        let device = cx.global::<DeviceSettings>();
+        let (emoji_states, row_height) = (device.emoji_states, device.row_height());
         let r = row.clone();
         div()
             .id(("row", i))
             .relative()
-            .h(px(ROW))
+            .h(row_height)
             .flex_none()
             .pl(px(4. + INDENT * row.depth as f32))
             .pr(px(8.))
@@ -279,14 +300,18 @@ impl Hoomate {
             })
             .children(guides)
             .child(caret)
-            .when(!row.emoji.is_empty(), |d| {
-                d.child(
+            .map(|d| match row.kind {
+                RowKind::Task { state, .. } if !emoji_states => {
+                    d.child(state_dot(t, state).when(dim, |d| d.opacity(0.5)))
+                }
+                _ if row.emoji.is_empty() => d,
+                _ => d.child(
                     div()
                         .flex_none()
                         .text_sm()
                         .when(dim, |d| d.opacity(0.5))
                         .child(row.emoji.clone()),
-                )
+                ),
             })
             .child(
                 div()

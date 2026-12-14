@@ -40,6 +40,7 @@ use hoomate_core::sidebar::{self, Move, NodeId, Open, SidebarState};
 use hoomate_protocol::{AskMode, ClientMessage, OptionStyle, Place};
 
 use crate::chrome::{self, BAND, LIGHTS_ROOM, PILL_ROOM};
+use crate::device::DeviceSettings;
 use crate::field::{Field, FieldEvent};
 use crate::theme::Theme;
 
@@ -183,7 +184,7 @@ enum Pane {
 
 impl Hoomate {
     pub fn new(pairing: Option<Pairing>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let theme = Theme::for_appearance(window.appearance());
+        let theme = crate::theme::current(window, cx);
         let composer = cx.new(|cx| Field::new("", theme, cx).placeholder("Ask the channel agent…"));
         let reply = cx.new(|cx| Field::new("", theme, cx).placeholder("Reply to this task…"));
         let pair_field = cx.new(|cx| {
@@ -236,7 +237,14 @@ impl Hoomate {
         )
         .detach();
         cx.observe_window_appearance(window, |this, window, cx| {
-            this.set_theme(Theme::for_appearance(window.appearance()), cx);
+            this.set_theme(crate::theme::current(window, cx), cx);
+        })
+        .detach();
+        // Settings › Appearance: theme, text size, density, emoji, tasks in the sidebar.
+        cx.observe_global_in::<DeviceSettings>(window, |this, window, cx| {
+            this.set_theme(crate::theme::current(window, cx), cx);
+            this.side.hide_tasks = !cx.global::<DeviceSettings>().show_tasks_in_sidebar;
+            cx.notify();
         })
         .detach();
 
@@ -247,6 +255,7 @@ impl Hoomate {
             status: Status::Connecting,
             side: SidebarState {
                 selected: Some(NodeId::Home),
+                hide_tasks: !cx.global::<DeviceSettings>().show_tasks_in_sidebar,
                 ..SidebarState::default()
             },
             view: View::Home,
@@ -320,8 +329,9 @@ impl Hoomate {
         self.client = Some(Client::start(
             p,
             format!("hoomate-desktop {} ({os})", env!("CARGO_PKG_VERSION")),
-            Box::new(|_| {}),
+            crate::settings::listener(),
         ));
+        crate::settings::set_client(self.client.clone());
         self.status = Status::Connecting;
     }
 
@@ -359,6 +369,13 @@ impl Hoomate {
                     .clone()
                     .map(Place::Task)
                     .is_some_and(|p| ws.messages(&p).len() != self.ws.messages(&p).len());
+                let notify = &cx.global::<DeviceSettings>().notify;
+                crate::notify::show(crate::notify::notices(
+                    &self.ws,
+                    &ws,
+                    notify,
+                    crate::notify::local_minute(),
+                ));
                 self.ws = ws;
                 if feed {
                     self.feed_scroll.scroll_to_bottom();
@@ -832,6 +849,7 @@ impl Hoomate {
 impl Render for Hoomate {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
+        window.set_rem_size(cx.global::<DeviceSettings>().rem());
         let needs_pairing = self.client.is_none()
             || (matches!(self.status, Status::Refused { .. }) && self.ws.workstation.is_none());
         // A task that went away (or a view's channel) closes quietly.

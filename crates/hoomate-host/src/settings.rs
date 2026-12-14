@@ -224,6 +224,7 @@ impl Host {
         }
         c.name = name.into();
         c.emoji = edit.emoji.trim().to_string();
+        c.description = edit.description.trim().to_string();
         c.model = edit.model.filter(|m| !m.trim().is_empty());
         c.effort = edit.effort.filter(|e| !e.trim().is_empty());
         c.approvals = edit.approvals;
@@ -423,6 +424,9 @@ mod tests {
             group: "Personal".into(),
             name: "Garden".into(),
             folder: None,
+            emoji: String::new(),
+            description: String::new(),
+            group_emoji: String::new(),
         });
         assert_eq!(
             h.client(ClientMessage::AddGroup {

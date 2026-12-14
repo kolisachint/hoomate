@@ -91,29 +91,27 @@ pub fn channel<'a>(ws: &'a Workspace, channel_id: &'a str) -> Vec<Entry<'a>> {
         .collect()
 }
 
-/// Home: the home channel's own feed, with every other channel's asks and results mixed in by
-/// time, oldest first.
+/// Home: [`Workspace::home_feed`] (the home channel's own feed, with every other channel's
+/// asks, results and stops mixed in by time, oldest first), each entry with its channel.
 pub fn home(ws: &Workspace) -> Vec<Entry<'_>> {
-    let home = ws.home().map(|c| c.id.as_str());
-    let mut out: Vec<Entry<'_>> = Vec::new();
-    for c in &ws.channels {
-        for m in ws.messages(&Place::Channel(c.id.clone())) {
-            let own = Some(c.id.as_str()) == home;
-            let shown = own
-                || m.item
-                    .as_ref()
-                    .is_some_and(|i| matches!(i.kind, ItemKind::Ask | ItemKind::Result));
-            if shown {
-                out.push(entry(ws, &c.id, m));
-            }
-        }
+    let Some(home) = ws.home() else {
+        return Vec::new();
+    };
+    let mut out: Vec<Entry<'_>> = ws
+        .messages(&Place::Channel(home.id.clone()))
+        .iter()
+        .map(|m| entry(ws, &home.id, m))
+        .collect();
+    for c in ws.channels.iter().filter(|c| !c.home) {
+        out.extend(
+            ws.messages(&Place::Channel(c.id.clone()))
+                .iter()
+                .filter(|m| m.item.is_some())
+                .map(|m| entry(ws, &c.id, m)),
+        );
     }
-    out.sort_by(|a, b| {
-        a.message
-            .at
-            .cmp(&b.message.at)
-            .then(a.message.id.cmp(&b.message.id))
-    });
+    // The same stable sort as `home_feed`, so both list the same messages in the same order.
+    out.sort_by_key(|e| e.message.at);
     out
 }
 
@@ -402,13 +400,15 @@ mod tests {
     }
 
     #[test]
-    fn home_mixes_asks_and_results_by_time() {
+    fn home_mixes_items_by_time_like_home_feed() {
         let ws = ws();
         let ids: Vec<_> = home(&ws).iter().map(|e| e.message.id.as_str()).collect();
         // g0 is a plain line in garden: only Home's own lines and items come.
         assert_eq!(ids, ["i2", "h1", "i1"]);
         assert_eq!(home(&ws)[0].channel, "hoomate");
         assert!(home(&ws)[0].item.as_ref().unwrap().live);
+        let same: Vec<_> = ws.home_feed().iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, same);
     }
 
     #[test]

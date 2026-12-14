@@ -96,9 +96,9 @@ pub enum ClientMessage {
     EditGroup {
         group: Group,
     },
-    /// Change a channel from Settings. The host takes `name`, `group_id`, `emoji`, `folder`,
-    /// `model`, `effort`, `approvals` and `archived`, and keeps the rest. Archiving is refused
-    /// while one of its tasks is working.
+    /// Change a channel from Settings. The host takes `name`, `group_id`, `emoji`,
+    /// `description`, `folder`, `model`, `effort`, `approvals` and `archived`, and keeps the
+    /// rest. Archiving is refused while one of its tasks is working.
     EditChannel {
         channel: Box<Channel>,
     },

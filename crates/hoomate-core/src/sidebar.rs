@@ -39,6 +39,9 @@ pub struct SidebarState {
     /// Channels whose closed tasks are shown.
     pub show_closed: HashSet<String>,
     pub selected: Option<NodeId>,
+    /// Settings › Appearance › Show tasks in sidebar is off: Home and the channels list no tasks
+    /// and do not fold; their counts still show, and 🙋 Needs you still lists what waits.
+    pub hide_tasks: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,7 +109,7 @@ pub fn rows(ws: &Workspace, st: &SidebarState) -> Vec<Row> {
 
     if let Some(home) = ws.home() {
         let id = NodeId::Home;
-        let has_tasks = ws.tasks_in(&home.id).next().is_some();
+        let has_tasks = !st.hide_tasks && ws.tasks_in(&home.id).next().is_some();
         let folded = st.folded.contains(&id);
         let open = ws.open_tasks();
         out.push(Row {
@@ -123,7 +126,7 @@ pub fn rows(ws: &Workspace, st: &SidebarState) -> Vec<Row> {
                 Badge::None
             },
         });
-        if !folded {
+        if !folded && has_tasks {
             push_tasks(ws, st, &home.id, 1, &mut out);
         }
     }
@@ -144,7 +147,7 @@ pub fn rows(ws: &Workspace, st: &SidebarState) -> Vec<Row> {
         },
     });
 
-    for g in &ws.groups {
+    for g in ws.live_groups() {
         let gid = NodeId::Group(g.id.clone());
         let g_folded = st.folded.contains(&gid);
         let g_needs = ws.needs_you_in_group(&g.id);
@@ -167,7 +170,7 @@ pub fn rows(ws: &Workspace, st: &SidebarState) -> Vec<Row> {
         }
         for c in ws.channels_in(&g.id) {
             let cid = NodeId::Channel(c.id.clone());
-            let has_tasks = ws.tasks_in(&c.id).next().is_some();
+            let has_tasks = !st.hide_tasks && ws.tasks_in(&c.id).next().is_some();
             let c_folded = st.folded.contains(&cid);
             let c_needs = ws.needs_you_in_channel(&c.id);
             let c_open = ws.open_tasks_in(&c.id).count();
@@ -187,7 +190,7 @@ pub fn rows(ws: &Workspace, st: &SidebarState) -> Vec<Row> {
                     Badge::None
                 },
             });
-            if !c_folded {
+            if !c_folded && has_tasks {
                 push_tasks(ws, st, &c.id, 2, &mut out);
             }
         }
@@ -411,6 +414,38 @@ mod tests {
         t3.closed = true;
         ws.apply_unchecked(Change::Task { task: t3 });
         ws
+    }
+
+    #[test]
+    fn hidden_tasks_leave_counts_and_no_folds() {
+        let ws = sample();
+        let st = SidebarState {
+            hide_tasks: true,
+            ..SidebarState::default()
+        };
+        let r = rows(&ws, &st);
+        assert!(
+            r.iter()
+                .all(|r| !matches!(r.kind, RowKind::Task { .. } | RowKind::Closed { .. }))
+        );
+        assert!(
+            r.iter()
+                .all(|r| r.fold.is_none() || r.kind == RowKind::Group)
+        );
+        let needs = r.iter().find(|r| r.kind == RowKind::NeedsYou).unwrap();
+        assert_eq!(needs.badge, Badge::Amber(ws.needs_you()));
+    }
+
+    #[test]
+    fn archived_groups_and_channels_leave_the_sidebar() {
+        let mut ws = sample();
+        let code = ws.groups.iter().position(|g| g.id == "code").unwrap();
+        ws.groups[code].archived = true;
+        let garden = ws.channels.iter().position(|c| c.id == "garden").unwrap();
+        ws.channels[garden].archived = true;
+        let r = rows(&ws, &SidebarState::default());
+        assert!(r.iter().all(|r| r.label != "Code" && r.label != "garden"));
+        assert!(r.iter().any(|r| r.label == "paperwork"));
     }
 
     #[test]
