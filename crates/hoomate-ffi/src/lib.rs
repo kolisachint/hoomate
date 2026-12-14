@@ -21,6 +21,9 @@ use hoomate_protocol::{
 mod v2;
 pub use v2::*;
 
+mod settings;
+pub use settings::*;
+
 uniffi::setup_scaffolding!();
 
 mod organise;
@@ -85,6 +88,8 @@ pub trait ClientListener: Send + Sync {
     fn on_changed(&self);
     /// The host refused one request; the text says why.
     fn on_refused(&self, reason: String);
+    /// A channel's standing instructions (its folder's AGENTS.md), as read or just saved.
+    fn on_instructions(&self, channel_id: String, path: String, text: String);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -317,8 +322,11 @@ impl HoomateClient {
                 Event::Status(s) => listener.on_state(s.into()),
                 Event::Changed => listener.on_changed(),
                 Event::Refused(r) => listener.on_refused(r),
-                // Channel instructions are a Settings screen; the iPhone has none yet.
-                Event::Instructions { .. } => {}
+                Event::Instructions {
+                    channel_id,
+                    path,
+                    text,
+                } => listener.on_instructions(channel_id, path, text),
             }),
         );
         Ok(Arc::new(HoomateClient { client }))
