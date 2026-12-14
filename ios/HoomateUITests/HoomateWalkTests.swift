@@ -41,6 +41,12 @@ final class HoomateWalkTests: XCTestCase {
         expect(channelRow(app, "Garden plan"), "the Garden plan channel")
         shot(app, "01-workspace-light")
 
+        // 01b Edit: ⋯ menus on groups and channels, and New group.
+        app.buttons["nav.edit"].tap()
+        expect(app.buttons["edit.newgroup"], "New group in Edit")
+        shot(app, "01b-workspace-edit-light")
+        app.buttons["nav.edit"].tap()
+
         // 02 Home: its own feed, with every channel's asks and results.
         app.buttons["row.home"].tap()
         expect(app.descendants(matching: .any)["composer.field"].firstMatch, "Home's composer")

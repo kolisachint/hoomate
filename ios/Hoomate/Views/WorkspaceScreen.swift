@@ -8,6 +8,21 @@ struct WorkspaceScreen: View {
     @Binding var path: [Route]
     /// The groups folded on this phone.
     @AppStorage("foldedGroups") private var foldedRaw = ""
+    /// Edit: ⋯ menus on groups and channels, and the New buttons.
+    @State private var editing = false
+    @State private var renaming: Renaming?
+    @State private var adding: Adding?
+    @State private var name = ""
+
+    enum Renaming: Equatable {
+        case group(String)
+        case channel(String)
+    }
+
+    enum Adding: Equatable {
+        case group
+        case channel(groupId: String)
+    }
 
     var body: some View {
         let needs = store.needsYouFeed
@@ -47,45 +62,185 @@ struct WorkspaceScreen: View {
                 Section {
                     if !shut {
                         ForEach(group.channels, id: \.id) { channel in
-                            WorkspaceRow(
-                                emoji: channel.emoji, title: channel.name, line: channel.line,
-                                badge: Int(channel.needsYou)
-                            ) {
-                                path.append(.channel(channel.id))
+                            HStack {
+                                WorkspaceRow(
+                                    emoji: channel.emoji, title: channel.name, line: channel.line,
+                                    badge: Int(channel.needsYou)
+                                ) {
+                                    path.append(.channel(channel.id))
+                                }
+                                .accessibilityIdentifier("row.channel:\(channel.id)")
+                                if editing {
+                                    Menu { channelMenu(channel.id) } label: {
+                                        Image(systemName: "ellipsis.circle").font(.title3)
+                                    }
+                                    .accessibilityLabel("Channel actions")
+                                    .accessibilityIdentifier("edit.channel:\(channel.id)")
+                                }
                             }
-                            .accessibilityIdentifier("row.channel:\(channel.id)")
+                            .contextMenu { channelMenu(channel.id) }
+                            .swipeActions(edge: .trailing) {
+                                Button("Archive", role: .destructive) { archive(channel.id) }
+                                Button("Rename") { rename(.channel(channel.id), channel.name) }
+                                    .tint(Palette.accent)
+                            }
                         }
                         if group.channels.isEmpty {
                             Text("No channels").foregroundStyle(.secondary)
                         }
+                        if editing {
+                            Button("＋ New channel") { name = ""; adding = .channel(groupId: group.id) }
+                                .accessibilityIdentifier("edit.newchannel:\(group.id)")
+                        }
                     }
                 } header: {
-                    Button { toggle(group.id) } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "chevron.down")
-                                .font(.caption.weight(.semibold))
-                                .rotationEffect(.degrees(shut ? -90 : 0))
-                            Text("\(group.emoji) \(group.name)")
-                                .font(.subheadline.weight(.semibold))
-                                .textCase(nil)
+                    HStack {
+                        Button { toggle(group.id) } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "chevron.down")
+                                    .font(.caption.weight(.semibold))
+                                    .rotationEffect(.degrees(shut ? -90 : 0))
+                                Text("\(group.emoji) \(group.name)")
+                                    .font(.subheadline.weight(.semibold))
+                                    .textCase(nil)
+                            }
+                            .foregroundStyle(.secondary)
                         }
-                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("group.\(group.id)")
+                        .accessibilityLabel(shut ? "\(group.name), folded" : group.name)
+                        Spacer()
+                        if editing {
+                            Menu { groupMenu(group.id, empty: group.channels.isEmpty) } label: {
+                                Image(systemName: "ellipsis.circle")
+                            }
+                            .accessibilityLabel("Group actions")
+                            .accessibilityIdentifier("edit.group:\(group.id)")
+                        }
                     }
-                    .accessibilityIdentifier("group.\(group.id)")
-                    .accessibilityLabel(shut ? "\(group.name), folded" : group.name)
+                }
+            }
+            if editing {
+                Section {
+                    Button("＋ New group") { name = ""; adding = .group }
+                        .accessibilityIdentifier("edit.newgroup")
+                } footer: {
+                    Text("Archived channels are in Settings › Channels.")
                 }
             }
         }
         .listStyle(.insetGrouped)
         .navigationTitle("hoomate")
         .navigationBarTitleDisplayMode(.large)
+        .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Name", text: $name)
+            Button("Save", action: finishRename)
+            Button("Cancel", role: .cancel) { renaming = nil }
+        }
+        .alert(adding == .group ? "New group" : "New channel",
+               isPresented: Binding(get: { adding != nil }, set: { if !$0 { adding = nil } })) {
+            TextField("Name", text: $name)
+            Button("Add") {
+                switch adding {
+                case .group: store.addGroup(name: name, emoji: "")
+                case .channel(let g): store.addChannel(group: g, name: name)
+                case nil: break
+                }
+                adding = nil
+            }
+            Button("Cancel", role: .cancel) { adding = nil }
+        } message: {
+            if case .channel = adding { Text("It gets its own folder on your laptop.") }
+        }
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button(editing ? "Done" : "Edit") { withAnimation { editing.toggle() } }
+                    .accessibilityIdentifier("nav.edit")
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button { path.append(.settings) } label: { Text("⚙️") }
                     .accessibilityLabel("Settings")
                     .accessibilityIdentifier("nav.settings")
             }
         }
+    }
+
+    /// Rename, emoji, move to another group, settings and archive for a channel.
+    @ViewBuilder private func channelMenu(_ id: String) -> some View {
+        if let edit = store.channelEdit(id) {
+            Button("Rename") { rename(.channel(id), edit.name) }
+            Menu("Emoji") {
+                ForEach(emojiChoices(), id: \.self) { e in
+                    Button(e) {
+                        var c = edit
+                        c.emoji = e
+                        store.save(c)
+                    }
+                }
+            }
+            Menu("Move to") {
+                ForEach(store.groupEdits.filter { !$0.archived && $0.id != edit.groupId }, id: \.id) { g in
+                    Button("\(g.emoji.isEmpty ? "🗂️" : g.emoji) \(g.name)") {
+                        var c = edit
+                        c.groupId = g.id
+                        store.save(c)
+                    }
+                }
+            }
+            Button("Channel settings") { path.append(.channelSettings(id)) }
+            Button("Archive", role: .destructive) { archive(id) }
+        }
+    }
+
+    /// Rename, emoji, and archive (only when it has no channels) for a group.
+    @ViewBuilder private func groupMenu(_ id: String, empty: Bool) -> some View {
+        if let edit = store.groupEdits.first(where: { $0.id == id }) {
+            Button("Rename") { rename(.group(id), edit.name) }
+            Menu("Emoji") {
+                ForEach(emojiChoices(), id: \.self) { e in
+                    Button(e) {
+                        var g = edit
+                        g.emoji = e
+                        store.save(g)
+                    }
+                }
+            }
+            if empty {
+                Button("Archive group", role: .destructive) {
+                    var g = edit
+                    g.archived = true
+                    store.save(g)
+                }
+            }
+        }
+    }
+
+    private func rename(_ what: Renaming, _ current: String) {
+        name = current
+        renaming = what
+    }
+
+    private func finishRename() {
+        switch renaming {
+        case .group(let id):
+            if var g = store.groupEdits.first(where: { $0.id == id }) {
+                g.name = name
+                store.save(g)
+            }
+        case .channel(let id):
+            if var c = store.channelEdit(id) {
+                c.name = name
+                store.save(c)
+            }
+        case nil: break
+        }
+        renaming = nil
+    }
+
+    /// Archives a channel. The laptop refuses while one of its tasks runs, and says so.
+    private func archive(_ id: String) {
+        guard var c = store.channelEdit(id) else { return }
+        c.archived = true
+        if store.save(c) { store.notice = "Archived. Restore it in Settings › Channels." }
     }
 
     private var folded: Set<String> {
