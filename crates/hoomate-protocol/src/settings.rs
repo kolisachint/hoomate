@@ -48,7 +48,7 @@ impl Default for AgentSettings {
 impl AgentSettings {
     /// The allowed range of [`AgentSettings::max_running`].
     pub const RUNNING: std::ops::RangeInclusive<u32> = 1..=16;
-    /// The allowed range of [`AgentSettings::idle_minutes`].
+    /// The allowed range of [`AgentSettings::idle_minutes`], besides 0 (never).
     pub const IDLE: std::ops::RangeInclusive<u32> = 5..=24 * 60;
 }
 
@@ -298,9 +298,12 @@ impl Settings {
             *AgentSettings::RUNNING.start(),
             *AgentSettings::RUNNING.end(),
         );
-        a.idle_minutes = a
-            .idle_minutes
-            .clamp(*AgentSettings::IDLE.start(), *AgentSettings::IDLE.end());
+        // 0 means never.
+        if a.idle_minutes != 0 {
+            a.idle_minutes = a
+                .idle_minutes
+                .clamp(*AgentSettings::IDLE.start(), *AgentSettings::IDLE.end());
+        }
         for v in [&mut a.model, &mut a.effort] {
             if v.as_deref().is_some_and(|s| s.trim().is_empty()) {
                 *v = None;
@@ -344,6 +347,9 @@ mod tests {
         let s = s.clamped();
         assert_eq!(s.agents.max_running, 1);
         assert_eq!(s.agents.idle_minutes, 5);
+        let mut never = Settings::default();
+        never.agents.idle_minutes = 0;
+        assert_eq!(never.clamped().agents.idle_minutes, 0, "never stays never");
         assert_eq!(s.agents.model, None);
     }
 

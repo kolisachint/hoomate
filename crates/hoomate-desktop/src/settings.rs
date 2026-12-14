@@ -152,12 +152,12 @@ const EMOJI: [&str; 24] = [
     "🤖", "📝", "🚀", "🔒", "🧠", "📈", "🎮", "🍳",
 ];
 
-/// The idle choices, in minutes.
+/// The idle choices, in minutes (0: never).
 const IDLE: [(u32, &str); 4] = [
     (15, "15 min"),
     (30, "30 min"),
     (120, "2 hours"),
-    (1440, "1 day"),
+    (0, "Never"),
 ];
 
 /// What the emoji picker is for.
@@ -1160,7 +1160,7 @@ impl SettingsView {
                     .child(self.row("Always ask before", None, checks))
                     .child(self.row(
                         "File access",
-                        None,
+                        Some("Channel folder only: edits stay in the folder; reading is not limited."),
                         self.segments(
                             "files",
                             FILES.iter().map(|(_, l)| l.to_string()).collect(),
@@ -1825,7 +1825,7 @@ impl SettingsView {
             let (id_2, ap_2) = (id.clone(), ap.clone());
             main = main.child(self.row(
                 "File access",
-                None,
+                Some("Channel folder only: edits stay in the folder; reading is not limited."),
                 self.segments(
                     "ch-files",
                     FILES.iter().map(|(_, l)| l.to_string()).collect(),
@@ -1839,6 +1839,22 @@ impl SettingsView {
                 ),
             ));
         }
+        let session = match c.session.as_ref() {
+            Some(s) => s.open_command(),
+            None => "Not started yet. It starts with the first ask in the channel.".into(),
+        };
+        main = main.child(
+            self.row(
+                "Channel agent session",
+                Some("Run this in a terminal to open it in hoocode."),
+                div()
+                    .max_w(px(320.))
+                    .truncate()
+                    .text_xs()
+                    .text_color(t.muted)
+                    .child(session),
+            ),
+        );
         page = page.child(main);
         if !c.home {
             let id_x = id.clone();

@@ -141,6 +141,10 @@ setup.
 | 2026-12-13 | Four task states; a failure shows as Stopped with "Failed: reason"; Done has Close (a flag), replacing the look-over ask and Mark done | Owner picked these; one item per task event in the feed, settled in place |
 | 2026-12-13 | No limit per channel; 4 running tasks per machine, the rest wait in line as Working with "Queued"; only running tasks take a slot; needs hoocode 1.0.12 or newer | Owner: "I would not limit it for just three"; a waiting or stopped task holds nothing |
 | 2026-12-13 | The channel agent starts tasks without asking by default; when off, it offers "Start a task" or "Just answer" | Owner picked it; asking only when there are options |
+| 2026-12-14 | Settings: Channels, Agents and Approvals live on the host (`settings.json`) and every device sees the same; Notifications and Appearance are per device (`device.json` next to the pairing) | Owner picked the v2 spec's split; a phone and a laptop want different alerts and text sizes |
+| 2026-12-14 | "Always ask before" goes into each task's instructions, and Settings says hoocode doesn't enforce it; File access maps to hoocode's sandbox, which doesn't limit shell commands | Owner picked it; hoocode has no per-action approval list, so the app says plainly what is only asked |
+| 2026-12-14 | Channel instructions are the folder's `AGENTS.md`; archiving a channel keeps its folder, tasks and history, closes its sessions, and is refused while a task runs | Owner picked it; hoocode reads AGENTS.md already, and nothing is lost by archiving |
+| 2026-12-14 | Desktop notifications come from the app (notify-rust) and follow its toggles and quiet hours; ntfy for the iPhone stays on the host | Owner picked it; the Mac shows its own alerts, the phone gets them while the Mac app is closed |
 | 2026-12-13 | Move from `gpui-pre` 0.3.14 to Zed's official `gpui` 0.3.0 (Rust 1.100), in step with Inkuno | Owner: v2 shares Inkuno's Markdown viewer, which needs the very same gpui; the official crate replaces a weekly community snapshot |
 
 ## Deferred

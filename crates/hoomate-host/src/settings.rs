@@ -102,10 +102,11 @@ impl Host {
         self.settings.max_running = agents.max_running.max(1) as usize;
         self.settings.start_tasks_without_asking = agents.start_without_asking;
         self.pump();
-        let minutes = self.store.ws.settings.agents.idle_minutes.max(1);
-        self.engine(EngineCmd::IdleAfter(std::time::Duration::from_secs(
-            u64::from(minutes) * 60,
-        )));
+        let idle = match self.store.ws.settings.agents.idle_minutes {
+            0 => std::time::Duration::MAX, // never
+            m => std::time::Duration::from_secs(u64::from(m) * 60),
+        };
+        self.engine(EngineCmd::IdleAfter(idle));
     }
 
     /// Asks hoocode for its models (in the home channel's folder); they come back through
