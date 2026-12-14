@@ -295,6 +295,15 @@ impl Engine for ScriptedEngine {
         *open = None;
         let t = task_id.to_string();
         let folder = self.folders.get(task_id).cloned().unwrap_or_default();
+        if matches!(option_id, APPROVE | APPROVE_TASK) && !folder.is_empty() {
+            // The demo writes what it says it wrote, so the result opens in the viewer.
+            let folder = std::path::Path::new(&folder);
+            let _ = std::fs::write(folder.join("plan.md"), demo_plan(task_id));
+            let _ = std::fs::write(
+                folder.join("notes.md"),
+                "# Notes\n\nWritten by the demo worker.\n",
+            );
+        }
         let steps = match option_id {
             APPROVE | APPROVE_TASK => vec![
                 EngineEvent::Did {
@@ -338,6 +347,16 @@ impl Engine for ScriptedEngine {
         }
         Ok(())
     }
+}
+
+/// The plan the demo writes: headings for the outline, a list, a table and a task list.
+fn demo_plan(task_id: &str) -> String {
+    format!(
+        "# Plan\n\nA first draft from the demo worker (task {task_id}).\n\n\
+         ## Steps\n\n1. Read the channel's notes.\n2. **Draft** the plan.\n3. Ask before changing files.\n\n\
+         ## Options\n\n| Option | Cost | Time |\n|---|---|---|\n| Small | Low | A day |\n| Full | Higher | A week |\n\n\
+         ## Next\n\n- [x] Draft\n- [ ] Review\n"
+    )
 }
 
 #[cfg(test)]

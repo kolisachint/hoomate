@@ -107,7 +107,13 @@ impl Hoomate {
                             "✅ Done · ready to review"
                         }))
                         .when(!text.is_empty(), |d| d.child(div().child(text)))
-                        .children(self.document_chips(9_000, &task.channel_id, &docs, cx))
+                        .children(self.document_chips(
+                            9_000,
+                            &task.channel_id,
+                            Some(&task.id),
+                            &docs,
+                            cx,
+                        ))
                         .child(div().flex().gap(px(8.)).child(if closed {
                             self.button(
                                 "task-reopen",

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: read result files in the document viewer (2026-12-14)
+- A **Done** item shows a chip for each file the task made. Click or tap it to read the file.
+- On the desktop the viewer takes the task pane's place: 📄 and the file name, **Read**,
+  **Live** and **Source**, an outline of the headings, **Copy Markdown**, and **Back** (Esc). It
+  is Inkuno's own Markdown view, with its figures, tables and formulas.
+- On the iPhone the file opens as its own screen with **Read** and **Source** and **Copy**.
+  Inkuno's viewer replaces it when its Swift package is released.
+- The host reads the file for the app that asked: only files inside the channel's folder, up
+  to 2 MB, as text. Paths with `..`, and links that lead out of the folder, are refused.
+- Protocol 3: the host and the apps must both be this version or newer.
+
 ### Added: the v2 iPhone screens and Settings (2026-12-14)
 - **Workspace:** 🙋 Needs you comes first, then 🏠 Home, then each group (tap to fold) with its
   channels. Each channel shows its emoji and a line of counts, such as "🙋 1 need you · 🔄 2

@@ -1,4 +1,4 @@
-//! A document the person opened in the viewer (a result file in a channel's folder): its title
+//! A document the person opened in the viewer (a result file in a channel's folder): its name
 //! and where its text stands. Both apps keep one of these for the open viewer.
 
 /// Where an opened document stands.
@@ -38,13 +38,8 @@ impl OpenDocument {
         self.channel_id == channel_id && self.path == path
     }
 
-    /// The title bar's words: the first `# ` heading once the text is here, else the file name.
-    pub fn title(&self) -> String {
-        if let DocState::Ready { text } = &self.state
-            && let Some(h) = first_heading(text)
-        {
-            return h;
-        }
+    /// The title bar's words: the file name, as in the v2 prototype.
+    pub fn name(&self) -> String {
         file_name(&self.path)
     }
 
@@ -70,71 +65,13 @@ pub fn is_markdown(path: &str) -> bool {
         .any(|ext| name.ends_with(ext))
 }
 
-/// The text of the first level-one ATX heading, outside code fences and front matter.
-fn first_heading(text: &str) -> Option<String> {
-    let mut fence: Option<&str> = None;
-    let mut lines = text.lines().peekable();
-    if lines.peek().map(|l| l.trim_end()) == Some("---") {
-        lines.next();
-        for l in lines.by_ref() {
-            if matches!(l.trim_end(), "---" | "...") {
-                break;
-            }
-        }
-    }
-    for line in lines {
-        let t = line.trim_start();
-        if let Some(open) = fence {
-            if t.starts_with(open) {
-                fence = None;
-            }
-            continue;
-        }
-        if t.starts_with("```") || t.starts_with("~~~") {
-            fence = Some(&t[..3]);
-            continue;
-        }
-        if line.len() - t.len() > 3 {
-            continue;
-        }
-        if let Some(rest) = t.strip_prefix("# ") {
-            let h = rest.trim().trim_end_matches('#').trim();
-            if !h.is_empty() {
-                return Some(h.to_string());
-            }
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn ready(path: &str, text: &str) -> OpenDocument {
-        OpenDocument {
-            state: DocState::Ready { text: text.into() },
-            ..OpenDocument::new("c", path)
-        }
-    }
-
     #[test]
-    fn title_is_the_first_heading_or_the_file_name() {
-        assert_eq!(OpenDocument::new("c", "notes/plan.md").title(), "plan.md");
-        assert_eq!(
-            ready("a/plan.md", "intro\n# Garden plan #\n# Two").title(),
-            "Garden plan"
-        );
-        assert_eq!(ready("plan.md", "## Only a sub\ntext").title(), "plan.md");
-        assert_eq!(
-            ready("plan.md", "```\n# not this\n```\n# This").title(),
-            "This"
-        );
-        assert_eq!(
-            ready("plan.md", "---\ntitle: x\n# no\n---\n# Yes").title(),
-            "Yes"
-        );
-        assert_eq!(ready("plan.md", "    # code\n").title(), "plan.md");
+    fn the_name_is_the_file_name() {
+        assert_eq!(OpenDocument::new("c", "notes/plan.md").name(), "plan.md");
     }
 
     #[test]

@@ -225,6 +225,15 @@ pub struct MessageInfo {
     pub item: Option<ItemInfo>,
 }
 
+/// A result file: where it is in the channel folder, and the words on its chip.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DocumentInfo {
+    /// Relative to the channel folder.
+    pub path: String,
+    /// hoocode's title, else the file name.
+    pub title: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ChannelInfo {
     pub id: String,
@@ -304,15 +313,10 @@ pub struct HoomateClient {
     client: Client,
 }
 
-/// The viewer's title for a document: its first `# ` heading, else the file name.
+/// The viewer's title for a document: its file name.
 #[uniffi::export]
-pub fn document_title(path: String, text: Option<String>) -> String {
-    use hoomate_core::document::{DocState, OpenDocument};
-    let mut d = OpenDocument::new("", &path);
-    if let Some(text) = text {
-        d.state = DocState::Ready { text };
-    }
-    d.title()
+pub fn document_name(path: String) -> String {
+    hoomate_core::document::file_name(&path)
 }
 
 /// True for a file the Markdown viewer draws (`.md`, `.markdown`, `.mdx`).
@@ -856,6 +860,42 @@ mod tests {
         assert_eq!(
             out.iter().map(|m| m.card).collect::<Vec<_>>(),
             vec![false, false, true]
+        );
+    }
+
+    #[test]
+    fn a_result_carries_its_documents() {
+        let doc = |path: &str, title: &str| model::Document {
+            path: path.into(),
+            kind: "markdown".into(),
+            title: title.into(),
+        };
+        let m = model::Message {
+            id: "r".into(),
+            author: Author::Coordinator,
+            text: "Done".into(),
+            at: 0,
+            task_id: Some("t".into()),
+            item: Some(model::FeedItem {
+                kind: model::ItemKind::Result,
+                ask_id: None,
+                documents: vec![doc("notes/plan.md", "Plan"), doc("out/list.csv", "")],
+                settled: None,
+            }),
+        };
+        let out = messages(&[m]);
+        assert_eq!(
+            out[0].documents,
+            vec![
+                DocumentInfo {
+                    path: "notes/plan.md".into(),
+                    title: "Plan".into()
+                },
+                DocumentInfo {
+                    path: "out/list.csv".into(),
+                    title: "list.csv".into()
+                },
+            ]
         );
     }
 

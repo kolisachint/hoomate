@@ -449,7 +449,7 @@ struct OpenedDocument: Equatable {
         return nil
     }
 
-    var title: String { documentTitle(path: path, text: text) }
+    var name: String { documentName(path: path) }
     var isMarkdown: Bool { documentIsMarkdown(path: path) }
 }
 
