@@ -37,6 +37,16 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// The groups and channels alone, without tasks or messages: enough for the tree's drop
+    /// rules (`reorganise::drop_on`), and cheap to share with every row.
+    pub fn shape(&self) -> Workspace {
+        Workspace {
+            groups: self.groups.clone(),
+            channels: self.channels.clone(),
+            ..Workspace::default()
+        }
+    }
+
     pub fn from_snapshot(rev: u64, s: Snapshot) -> Self {
         let mut ws = Workspace {
             rev,

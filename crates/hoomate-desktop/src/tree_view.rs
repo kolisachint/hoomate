@@ -4,6 +4,7 @@
 
 use gpui::{ClickEvent, Context, FontWeight, Hsla, IntoElement, div, prelude::*, px};
 use hoomate_client::Status;
+use hoomate_core::reorganise::Node;
 use hoomate_core::sidebar::{self, Badge, NodeId, Row, RowKind};
 use hoomate_protocol::TaskState;
 
@@ -63,7 +64,20 @@ impl Hoomate {
         };
         let mut list: Vec<gpui::AnyElement> = Vec::new();
         for (i, row) in sidebar::rows(&self.ws, &self.side).into_iter().enumerate() {
-            list.push(self.render_row(i, row, cx).into_any_element());
+            // An empty group's line goes in with its row: one child per row keeps the tree's
+            // scrolling to the selected row right.
+            match self.empty_group_hint(&row) {
+                Some(hint) => list.push(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .child(self.render_row(i, row, cx))
+                        .child(hint)
+                        .into_any_element(),
+                ),
+                None => list.push(self.render_row(i, row, cx).into_any_element()),
+            }
         }
         if self.ws.workstation.is_some() && self.ws.channels.len() <= 1 {
             list.push(
@@ -72,7 +86,7 @@ impl Hoomate {
                     .pt(px(12.))
                     .text_xs()
                     .text_color(t.muted)
-                    .child("Add a channel with: hoomate channel add Group/Name")
+                    .child("Add a channel with ＋ below.")
                     .into_any_element(),
             );
         }
@@ -186,7 +200,8 @@ impl Hoomate {
                         t,
                     )),
             )
-            // The footer: Settings and how the connection stands.
+            .children(self.organise_notice(cx))
+            // The footer: Settings, ＋ for a new channel or group, and how the connection stands.
             .child(
                 div()
                     .px(px(16.))
@@ -213,6 +228,7 @@ impl Hoomate {
                                 window.dispatch_action(Box::new(OpenSettings), cx);
                             }),
                     )
+                    .child(self.plus_button(cx))
                     .child(
                         div()
                             .id("status")
@@ -280,7 +296,17 @@ impl Hoomate {
         let device = cx.global::<DeviceSettings>();
         let (emoji_states, row_height) = (device.emoji_states, device.row_height());
         let r = row.clone();
-        div()
+        let label = div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_sm()
+            .font_weight(weight)
+            .text_color(color)
+            .when(matches!(row.kind, RowKind::Closed { .. }), |d| d.text_xs())
+            .child(row.label.clone());
+        let label = self.organise_label(&row, label);
+        let el = div()
             .id(("row", i))
             .relative()
             .h(row_height)
@@ -313,26 +339,21 @@ impl Hoomate {
                         .child(row.emoji.clone()),
                 ),
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .font_weight(weight)
-                    .text_color(color)
-                    .when(matches!(row.kind, RowKind::Closed { .. }), |d| d.text_xs())
-                    .child(row.label.clone()),
-            )
+            .child(label)
             .map(|d| match row.badge {
                 Badge::Amber(n) => d.child(count(t, n, true)),
                 Badge::Grey(n) => d.child(count(t, n, false)),
                 Badge::None => d,
             })
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                // A click while renaming this row stays in the field.
+                if Node::from_sidebar(&r.id).is_some_and(|n| this.org_renaming(&n)) {
+                    return;
+                }
                 let open = sidebar::activate(&this.ws, &mut this.side, &r);
                 window.focus(&this.focus, cx);
                 this.opened(open, cx);
-            }))
+            }));
+        self.organise_row(i, &row, el, cx)
     }
 }

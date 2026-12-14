@@ -12,6 +12,7 @@ use gpui::{
 use hoomate_core::palette::{self, Command, Item, Pick};
 use hoomate_core::sidebar::{NodeId, Open};
 
+use super::organise_view::{NewChannel, NewGroup};
 use super::{
     CloseTask, FocusComposer, FocusReply, FocusTree, Hoomate, ToggleChannel, ToggleNeedsYou,
     ToggleSidebar, ToggleTaskPane, mono,
@@ -69,6 +70,14 @@ fn commands() -> Vec<(Command, Box<dyn Action>)> {
         (
             c("close-task", "Close the task", key("⌘W", "Ctrl+W")),
             Box::new(CloseTask),
+        ),
+        (
+            c("new-channel", "New channel", key("⇧⌘N", "Ctrl+Shift+N")),
+            Box::new(NewChannel),
+        ),
+        (
+            c("new-group", "New group", String::new()),
+            Box::new(NewGroup),
         ),
     ]
 }

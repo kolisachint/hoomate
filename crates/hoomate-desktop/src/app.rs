@@ -46,12 +46,15 @@ use crate::theme::Theme;
 
 #[path = "feed_view.rs"]
 mod feed_view;
+#[path = "organise_view.rs"]
+mod organise_view;
 #[path = "palette.rs"]
 mod palette;
 #[path = "task_view.rs"]
 mod task_view;
 #[path = "tree_view.rs"]
 mod tree_view;
+use organise_view::{NewChannel, NewGroup, Organise};
 use palette::{OpenPalette, PaletteState};
 
 actions!(
@@ -109,6 +112,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(w("cmd-]", "ctrl-]"), ToggleChannel, app),
         KeyBinding::new(w("cmd-1", "ctrl-1"), FocusTree, app),
         KeyBinding::new(w("cmd-n", "ctrl-n"), FocusComposer, app),
+        KeyBinding::new(w("cmd-shift-n", "ctrl-shift-n"), NewChannel, app),
         KeyBinding::new(w("cmd-r", "ctrl-r"), FocusReply, app),
         KeyBinding::new(w("cmd-w", "ctrl-w"), CloseTask, app),
         KeyBinding::new(w("cmd-q", "ctrl-q"), Quit, None),
@@ -173,6 +177,8 @@ pub struct Hoomate {
     left_pane: Pane,
     right_pane: Pane,
     own_buttons: bool,
+    /// The sidebar's menus, rename, emoji picker and New channel and New group sheets.
+    org: Organise,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -248,6 +254,7 @@ impl Hoomate {
         })
         .detach();
 
+        let org = Organise::new(theme, window, cx);
         let mut this = Hoomate {
             theme,
             client: None,
@@ -284,6 +291,7 @@ impl Hoomate {
             left_pane: Pane::Sidebar,
             right_pane: Pane::Channel,
             own_buttons: false,
+            org,
         };
         if let Some(p) = pairing {
             this.connect(p);
@@ -306,11 +314,15 @@ impl Hoomate {
 
     fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
+        let [rename, name, emoji] = self.org.fields();
         for f in [
             &self.composer,
             &self.reply,
             &self.pair_field,
             &self.palette_field,
+            rename,
+            name,
+            emoji,
         ] {
             f.update(cx, |f, cx| f.set_theme(theme, cx));
         }
@@ -376,6 +388,7 @@ impl Hoomate {
                     notify,
                     crate::notify::local_minute(),
                 ));
+                self.org.set_shape(&ws);
                 self.ws = ws;
                 if feed {
                     self.feed_scroll.scroll_to_bottom();
@@ -385,6 +398,9 @@ impl Hoomate {
                 }
                 changed = true;
             }
+        }
+        if self.org.take_refusals() {
+            changed = true;
         }
         if changed {
             cx.notify();
@@ -640,9 +656,11 @@ impl Hoomate {
         cx.notify();
     }
 
-    /// Esc: the menu first, then the task.
+    /// Esc: a menu or sheet first, then the task.
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.mode_menu {
+        if self.org.is_open() {
+            self.organise_close(window, cx);
+        } else if self.mode_menu {
             self.mode_menu = false;
             cx.notify();
         } else {
@@ -861,9 +879,10 @@ impl Render for Hoomate {
         {
             self.task = None;
         }
+        // An archived channel leaves the view too.
         if let View::Channel(c) = &self.view
             && self.ws.rev > 0
-            && self.ws.channel(c).is_none()
+            && !self.ws.is_live(c)
         {
             self.view = View::Home;
         }
@@ -933,6 +952,12 @@ impl Render for Hoomate {
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
                 this.palette_open(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &NewChannel, window, cx| {
+                this.open_new(true, None, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewGroup, window, cx| {
+                this.open_new(false, None, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleNeedsYou, _, cx| {
                 this.toggle_needs_you(cx);
             }))
@@ -996,10 +1021,12 @@ impl Render for Hoomate {
                 .when(own_buttons, |d| d.child(chrome::window_controls(window, t)));
         }
         let palette_open = self.palette.open;
+        let organise = self.render_organise(window, cx);
         root.when(self.show_sidebar, |d| d.child(self.render_sidebar(cx)))
             .when(show_channel, |d| d.child(self.render_view(cx)))
             .when_some(task, |d, task| d.child(self.render_task(&task, cx)))
             .when(own_buttons, |d| d.child(chrome::window_controls(window, t)))
+            .when_some(organise, |d, o| d.child(o))
             .when(palette_open, |d| d.child(self.render_palette(cx)))
     }
 }
