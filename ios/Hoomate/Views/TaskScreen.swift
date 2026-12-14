@@ -2,12 +2,17 @@ import HoomateCore
 import SwiftUI
 import UIKit
 
-/// A task: what it is, the one question it waits on with big answer buttons, its thread, and the
-/// command that opens its hidden hoocode session.
+/// A task, as the v2 prototype draws it: where it stands, the card for its state (the ask, the
+/// stop with Resume and Restart, or the result with Close and Reopen), its progress with
+/// hoocode's glyphs, the conversation with the worker, and the line that opens its session.
 struct TaskScreen: View {
     @Environment(Store.self) private var store
     let taskId: String
     @Binding var path: [Route]
+    /// Activity blocks the person unfolded.
+    @State private var unfolded: Set<String> = []
+    @State private var renaming = false
+    @State private var newTitle = ""
 
     var body: some View {
         if let task = store.task(taskId) {
@@ -18,46 +23,38 @@ struct TaskScreen: View {
     }
 
     private func content(_ task: TaskInfo) -> some View {
-        let thread = store.thread(taskId)
+        let channel = store.channel(task.channelId)
+        let place = "\(channel?.emoji ?? "") \(task.channelName)"
+        let blocks = store.taskThread(taskId)
         return ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    HStack(spacing: 8) {
-                        StatusDot(status: task.state)
-                        Text(task.stateLabel)
-                            .font(.subheadline.weight(.medium))
+                    HStack(spacing: 6) {
+                        Text("\(task.stateEmoji) \(task.stateLabel)")
                             .foregroundStyle(Palette.color(task.state))
-                        Text("in \(task.channelName)")
-                            .font(.subheadline)
+                            .fontWeight(.medium)
+                        Text("· in \(place) · \(ago(thenMs: task.updatedAtMs, nowMs: Store.nowMs))")
                             .foregroundStyle(.secondary)
                     }
+                    .font(.subheadline)
                     .accessibilityIdentifier("task.state")
-                    Text(task.title)
-                        .font(.title2.bold())
+                    Text("↩ Results and asks go back to \(place). Use this view to look closer or take over.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color(.secondarySystemBackground)))
                     if !task.summary.isEmpty {
-                        Text(task.summary).foregroundStyle(.secondary)
+                        Text(task.summary)
                     }
-                    if let ask = task.ask {
-                        AskBox(ask: ask) { option in
-                            store.answer(task: task.id, ask: ask.id, option: option)
-                        }
-                    }
+                    stateCard(task)
                     if !task.steps.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(Array(task.steps.enumerated()), id: \.offset) { _, step in
-                                Label(step.text, systemImage: step.done ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(step.done ? .secondary : .primary)
-                            }
-                        }
+                        progress(task)
                     }
-                    if !thread.isEmpty {
-                        Divider()
-                        VStack(alignment: .leading, spacing: 12) {
-                            ForEach(thread, id: \.id) { MessageBubble(message: $0) }
-                        }
+                    if !blocks.isEmpty {
+                        conversation(blocks)
                     }
                     if let command = task.sessionCommand {
-                        Divider()
                         SessionLine(title: "Session", command: command)
                             .accessibilityIdentifier("task.session")
                     }
@@ -65,117 +62,179 @@ struct TaskScreen: View {
                 .padding(16)
                 Color.clear.frame(height: 1).id("end")
             }
-            .defaultScrollAnchor(.bottom)
-            .onChange(of: thread.last?.id) { _, _ in
+            .onChange(of: blocks.last?.messages.last?.id) { _, _ in
                 withAnimation { proxy.scrollTo("end", anchor: .bottom) }
             }
         }
-        .navigationTitle(task.title)
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !task.closed {
-                Composer(placeholder: "Reply to this task") {
-                    store.reply(task: task.id, text: $0)
-                }
-            }
+            Composer(placeholder: placeholder(task)) { store.reply(task: task.id, text: $0) }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(.bar)
         }
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) { TreeButton(path: $path) }
-            ToolbarItem(placement: .topBarTrailing) { SearchButton() }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    if task.closed {
-                        Button("Reopen") { store.reopen(task.id) }
-                    } else {
-                        Button("Close") { store.close(task.id) }
-                    }
-                    if task.state == .working {
-                        Button("Stop", role: .destructive) { store.stop(task.id) }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 0) {
+                    Text(task.title).font(.headline).lineLimit(1)
+                    Text(place).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
-                .accessibilityLabel("Task actions")
+            }
+            ToolbarItem(placement: .topBarTrailing) { menu(task) }
+        }
+        .alert("Rename task", isPresented: $renaming) {
+            TextField("Name", text: $newTitle)
+            Button("Save") { store.rename(row: "task:\(task.id)", to: newTitle) }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    @ViewBuilder private func stateCard(_ task: TaskInfo) -> some View {
+        if let ask = task.ask, !task.closed {
+            Card(title: "🙋 Needs you", color: Palette.needsYou) {
+                AskBlock(ask: ask) { store.answer(task: task.id, ask: ask.id, option: $0) }
+            }
+        }
+        switch task.state {
+        case .stopped where !task.closed:
+            Card(title: "⏸️ \(task.stateLabel)", color: Palette.stopped) {
+                if let failure = task.failure {
+                    Text("Failed: \(failure)")
+                }
+                HStack {
+                    Button("Resume") { store.resume(task.id) }
+                        .buttonStyle(.borderedProminent)
+                    Button("Restart in a new session") { store.restart(task.id) }
+                        .buttonStyle(.bordered)
+                }
+            }
+            .accessibilityIdentifier("task.stopped")
+        case .done:
+            Card(title: task.closed ? "✅ Closed" : "✅ Done · ready to review", color: Palette.done) {
+                if !task.documents.isEmpty {
+                    DocumentChips(names: task.documents)
+                }
+                if task.closed {
+                    Button("Reopen") { store.reopen(task.id) }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("task.reopen")
+                } else {
+                    Button("Close task") { store.close(task.id) }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("task.close")
+                }
+            }
+        case .stopped:
+            EmptyView()
+        default:
+            if !task.documents.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Documents so far")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    DocumentChips(names: task.documents)
+                }
             }
         }
     }
-}
 
-/// A hoocode session's open line, with a button that copies it for the TUI.
-struct SessionLine: View {
-    let title: String
-    let command: String
-    @State private var copied = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
+    private func progress(_ task: TaskInfo) -> some View {
+        let done = task.steps.filter(\.done).count
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Progress · \(done) of \(task.steps.count)")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            HStack {
-                Text(command)
-                    .font(.system(.footnote, design: .monospaced))
-                    .lineLimit(2)
-                    .textSelection(.enabled)
-                Spacer()
-                Button(copied ? "Copied" : "Copy") {
-                    UIPasteboard.general.string = command
-                    copied = true
+            ForEach(Array(task.steps.enumerated()), id: \.offset) { _, step in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(step.mark)
+                        .font(.body.monospaced())
+                        .foregroundStyle(markColor(step.mark))
+                    Text(step.text)
+                        .foregroundStyle(step.done ? .secondary : .primary)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
             }
         }
-        .onChange(of: command) { copied = false }
+        .accessibilityIdentifier("task.progress")
+    }
+
+    private func markColor(_ mark: String) -> Color {
+        switch mark {
+        case "✓": Palette.done
+        case "◉": Palette.working
+        case "⊗": Palette.stopped
+        default: .secondary
+        }
+    }
+
+    private func conversation(_ blocks: [ThreadBlock]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Conversation with the worker")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            ForEach(blocks, id: \.id) { block in
+                if block.activity {
+                    let open = unfolded.contains(block.id)
+                    Button {
+                        if open { unfolded.remove(block.id) } else { unfolded.insert(block.id) }
+                    } label: {
+                        Text("\(open ? "▾" : "▸") Activity · \(block.summary)")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    if open {
+                        ForEach(block.messages, id: \.id) { ThreadLine(message: $0) }
+                    }
+                } else {
+                    ForEach(block.messages, id: \.id) { ThreadLine(message: $0) }
+                }
+            }
+        }
+    }
+
+    /// The task's menu from the shared rules: Rename, Stop, Restart, Copy session line, Close
+    /// or Reopen, as on the Mac.
+    private func menu(_ task: TaskInfo) -> some View {
+        Menu {
+            RowMenuItems(key: "task:\(task.id)") { entry in
+                switch entry.action {
+                case .rename:
+                    newTitle = task.title
+                    renaming = true
+                case .copySession:
+                    if let command = task.sessionCommand { UIPasteboard.general.string = command }
+                default: break
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .accessibilityLabel("Task actions")
+        .accessibilityIdentifier("task.menu")
+    }
+
+    private func placeholder(_ task: TaskInfo) -> String {
+        if task.state == .needsYou, let ask = task.ask, !ask.approval { return "Answer in your own words" }
+        if task.state == .done { return "Ask for a change" }
+        return "Message the worker"
     }
 }
 
-/// The question a task waits on, with one full-width button per answer.
-struct AskBox: View {
-    let ask: AskInfo
-    let answer: (String) -> Void
+/// A card on the task view: a coloured title line, then its content.
+private struct Card<Content: View>: View {
+    let title: String
+    let color: Color
+    @ViewBuilder let content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(ask.question)
-                .font(.headline)
-            if !ask.detail.isEmpty {
-                Text(ask.detail)
-                    .font(.system(.footnote, design: .monospaced))
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color(.tertiarySystemBackground)))
-            }
-            ForEach(ask.options, id: \.id) { option in
-                answerButton(option)
-            }
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(color)
+            content
         }
         .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 14)
-                .fill(Palette.needsYou.opacity(0.10))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.needsYou.opacity(0.6), lineWidth: 1)
-        )
-        .accessibilityIdentifier("task.ask")
-    }
-
-    @ViewBuilder private func answerButton(_ option: AnswerButton) -> some View {
-        let label = Text(option.label)
-            .font(.body.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: 32)
-        switch option.style {
-        case .primary:
-            Button { answer(option.id) } label: { label }
-                .buttonStyle(.borderedProminent)
-        case .danger:
-            Button(role: .destructive) { answer(option.id) } label: { label }
-                .buttonStyle(.bordered)
-        case .default:
-            Button { answer(option.id) } label: { label }
-                .buttonStyle(.bordered)
-        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14).fill(color.opacity(0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(color.opacity(0.5)))
     }
 }

@@ -8,7 +8,7 @@ struct HoomateApp: App {
         WindowGroup {
             RootView()
                 .environment(store)
-                .preferredColorScheme(Store.forcedScheme)
+                .preferredColorScheme(store.scheme)
                 .tint(Palette.accent)
         }
     }

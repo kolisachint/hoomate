@@ -1,10 +1,16 @@
 import HoomateCore
 import SwiftUI
 
-/// Everything the navigation stack can push: the iPhone drills down tree -> channel -> task.
+/// Everything the navigation stack can push: workspace -> channel -> task, and the settings.
 enum Route: Hashable {
     case channel(String)
     case task(String)
+    case settings
+    /// One settings section, by its id ("channels", "agents", ...).
+    case section(String)
+    case channelSettings(String)
+    /// A channel's AGENTS.md.
+    case instructions(String)
 }
 
 struct RootView: View {
@@ -19,11 +25,15 @@ struct RootView: View {
         Group {
             if store.paired {
                 NavigationStack(path: $path) {
-                    TreeScreen(path: $path)
+                    WorkspaceScreen(path: $path)
                         .navigationDestination(for: Route.self) { route in
                             switch route {
                             case .channel(let id): ChannelScreen(channelId: id, path: $path)
                             case .task(let id): TaskScreen(taskId: id, path: $path)
+                            case .settings: SettingsScreen(path: $path)
+                            case .section(let id): SettingsSectionScreen(sectionId: id, path: $path)
+                            case .channelSettings(let id): ChannelSettingsScreen(channelId: id)
+                            case .instructions(let id): InstructionsScreen(channelId: id)
                             }
                         }
                 }
@@ -61,8 +71,7 @@ struct RootView: View {
                 path = [.task(item.id)]
             }
         case .command:
-            store.needsYouOnly = item.id == "needs-you"
-            path.removeAll()
+            path = item.id == "settings" ? [.settings] : []
         }
     }
 }
@@ -101,17 +110,6 @@ struct ConnectionBanner: View {
             .padding(.vertical, 8)
             .background(.bar)
             .accessibilityIdentifier("connection.banner")
-    }
-}
-
-/// The left-panel button: back to the tree from any depth, as Inkuno's sidebar button.
-struct TreeButton: View {
-    @Binding var path: [Route]
-
-    var body: some View {
-        Button { path.removeAll() } label: { Image(systemName: "sidebar.leading") }
-            .accessibilityLabel("All channels")
-            .accessibilityIdentifier("nav.tree")
     }
 }
 

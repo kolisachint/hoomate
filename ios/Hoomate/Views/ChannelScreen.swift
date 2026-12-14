@@ -1,185 +1,182 @@
 import HoomateCore
 import SwiftUI
 
-/// A channel: its feed, where you ask. The tasks open from the right-panel button, as Inkuno's
-/// panel does; the left button goes back to the tree from anywhere.
+/// One row of a channel's feed: the message and the channel it came from (Home mixes them).
+private struct Row: Identifiable {
+    let channelId: String
+    let channelName: String
+    let channelEmoji: String
+    let message: MessageInfo
+    var id: String { message.id }
+}
+
+/// A channel, as the v2 prototype draws it: the agent's feed with items that carry their own
+/// buttons, the Active tray, and the composer with its "Who decides" menu and Reply.
 struct ChannelScreen: View {
     @Environment(Store.self) private var store
     let channelId: String
     @Binding var path: [Route]
-    @State private var showTasks = false
-    /// The task picked in the sheet, pushed once the sheet has gone: a push while it is still
-    /// closing can be dropped.
-    @State private var picked: String?
+    @State private var mode: ComposeMode = .auto
+    /// The task the next message goes to (↩ Reply on an item, or a tray chip's Reply).
+    @State private var replyTo: String?
 
     var body: some View {
         let channel = store.channel(channelId)
-        let tasks = store.tasks(in: channelId)
-        feed(tasks: tasks)
-            .navigationTitle(channel?.name ?? "Channel")
-            .navigationBarTitleDisplayMode(.inline)
-            .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { TreeButton(path: $path) }
-                ToolbarItem(placement: .topBarTrailing) { SearchButton() }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showTasks = true } label: {
-                        Image(systemName: "sidebar.trailing")
-                            .overlay(alignment: .topTrailing) {
-                                let waiting = tasks.filter { $0.state == .needsYou }.count
-                                if waiting > 0 {
-                                    Text("\(waiting)")
-                                        .font(.caption2.bold())
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 4)
-                                        .background(Capsule().fill(Palette.needsYou))
-                                        .offset(x: 8, y: -8)
-                                }
-                            }
-                    }
-                    .accessibilityLabel(tasks.isEmpty ? "Tasks" : "Tasks (\(tasks.count))")
-                    .accessibilityIdentifier("channel.tasks")
-                }
-            }
-            .sheet(isPresented: $showTasks, onDismiss: pushPicked) {
-                NavigationStack {
-                    TaskList(tasks: tasks, session: channel?.sessionCommand) { id in
-                        picked = id
-                        showTasks = false
-                    }
-                    .navigationTitle(tasks.isEmpty ? "Tasks" : "Tasks (\(tasks.count))")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { showTasks = false }
-                        }
-                    }
-                }
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-                .accessibilityIdentifier("tasks.sheet")
-            }
-    }
-
-    private func pushPicked() {
-        if let id = picked {
-            picked = nil
-            path.append(.task(id))
-        }
-    }
-
-    private func feed(tasks: [TaskInfo]) -> some View {
-        let messages = store.feed(channelId)
-        let byId = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        return ScrollViewReader { proxy in
+        let rows = rows(channel)
+        let actions = FeedActions(
+            openTask: { path.append(.task($0)) },
+            replyTo: { replyTo = $0 })
+        ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    if messages.isEmpty {
-                        Text("Ask anything here. Small things get an answer here; bigger work becomes a task. Start with /task to make one at once, or send /new for a fresh chat.")
-                            .foregroundStyle(.secondary)
-                            .padding(.top, 24)
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    if rows.isEmpty {
+                        Text(
+                            "Ask anything here. The channel agent answers small things itself and starts a task for bigger work."
+                        )
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 24)
                     }
-                    ForEach(messages, id: \.id) { message in
-                        VStack(alignment: .leading, spacing: 8) {
-                            MessageBubble(message: message)
-                            if message.card, let id = message.taskId, let task = byId[id] {
-                                TaskCard(task: task) { path.append(.task(id)) }
-                            }
-                        }
-                        .id(message.id)
+                    ForEach(rows) { row in
+                        FeedRow(
+                            channelId: row.channelId, channelName: row.channelName,
+                            channelEmoji: row.channelEmoji, message: row.message,
+                            showChannel: row.channelId != channelId, actions: actions
+                        )
+                        .id(row.id)
                     }
                 }
                 .padding(16)
             }
             .defaultScrollAnchor(.bottom)
-            .onChange(of: messages.last?.id) { _, last in
+            .onChange(of: rows.last?.id) { _, last in
                 if let last { withAnimation { proxy.scrollTo(last, anchor: .bottom) } }
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            Composer(placeholder: "Ask, or /task to start one") {
-                store.ask(channel: channelId, text: $0)
-            }
-        }
-    }
-}
-
-/// A task under the message about it: its state, and its question when it waits on you.
-struct TaskCard: View {
-    let task: TaskInfo
-    let open: () -> Void
-
-    var body: some View {
-        Button(action: open) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    StatusDot(status: task.state)
-                    Text(task.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .multilineTextAlignment(.leading)
-                    Spacer()
-                    Text(task.stateLabel)
-                        .font(.caption)
-                        .foregroundStyle(Palette.color(task.state))
-                }
-                if let ask = task.ask, task.state == .needsYou {
-                    Text(ask.question)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.leading)
-                }
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(
-                        task.state == .needsYou ? Palette.needsYou : Color(.separator), lineWidth: 1)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("card.\(task.id)")
-    }
-}
-
-/// The channel's tasks: the open ones first, newest first. Under them, the channel's own
-/// session, once its coordinator has one.
-struct TaskList: View {
-    let tasks: [TaskInfo]
-    var session: String? = nil
-    let open: (String) -> Void
-
-    var body: some View {
-        List {
-            if tasks.isEmpty {
-                Text("No tasks yet.").foregroundStyle(.secondary)
-            }
-            ForEach(tasks, id: \.id) { task in
-                Button { open(task.id) } label: {
-                    HStack(spacing: 10) {
-                        StatusDot(status: task.state)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(task.title).foregroundStyle(.primary)
-                            Text(task.stateLabel)
-                                .font(.caption)
-                                .foregroundStyle(Palette.color(task.state))
-                        }
-                        Spacer()
-                        Text(ago(thenMs: task.updatedAtMs, nowMs: Int64(Date().timeIntervalSince1970 * 1000)))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+        .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
+        .safeAreaInset(edge: .bottom, spacing: 0) { bottom(channel) }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 0) {
+                    Text("\(channel?.emoji ?? "") \(channel?.name ?? "Channel")")
+                        .font(.headline)
+                        .lineLimit(1)
+                    if let about = channel?.description, !about.isEmpty {
+                        Text(about).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
-                    .frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("channel.title")
+            }
+            if let channel, !channel.home {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { path.append(.channelSettings(channel.id)) } label: {
+                        Image(systemName: "info.circle")
+                    }
+                    .accessibilityLabel("Channel settings")
+                    .accessibilityIdentifier("channel.settings")
                 }
             }
-            if let session {
-                SessionLine(title: "Channel session", command: session)
-                    .padding(.vertical, 4)
-                    .accessibilityIdentifier("channel.session")
+        }
+    }
+
+    private func rows(_ channel: ChannelInfo?) -> [Row] {
+        if channel?.home == true {
+            return store.homeFeed.map {
+                Row(
+                    channelId: $0.channelId, channelName: $0.channelName,
+                    channelEmoji: $0.channelEmoji, message: $0.message)
             }
         }
-        .listStyle(.plain)
+        let name = channel?.name ?? ""
+        let emoji = channel?.emoji ?? "📁"
+        return store.feed(channelId).map {
+            Row(channelId: channelId, channelName: name, channelEmoji: emoji, message: $0)
+        }
+    }
+
+    @ViewBuilder private func bottom(_ channel: ChannelInfo?) -> some View {
+        let active = store.active(channelId)
+        let target = replyTo.flatMap { store.task($0) }
+        VStack(alignment: .leading, spacing: 8) {
+            if !active.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        Text("Active").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        ForEach(active, id: \.id) { task in
+                            Button { path.append(.task(task.id)) } label: {
+                                Text("\(task.stateEmoji) \(task.title)")
+                                    .font(.footnote)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Capsule().strokeBorder(Color(.separator)))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("tray.\(task.id)")
+                        }
+                    }
+                }
+                .accessibilityIdentifier("channel.tray")
+            }
+            if let target {
+                HStack(spacing: 6) {
+                    Text("↩ Replying to \(target.stateEmoji)")
+                    Text(target.title).bold().lineLimit(1)
+                    Spacer()
+                    Button { replyTo = nil } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Cancel reply")
+                }
+                .font(.footnote)
+                .accessibilityIdentifier("composer.replyto")
+            } else if mode != .auto {
+                Text(mode.label)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Palette.accent)
+                    .accessibilityIdentifier("composer.mode")
+            }
+            Composer(
+                placeholder: target != nil ? "Reply to the task" : "Message \(channel?.name ?? "")"
+            ) { text in
+                let sent = store.say(channel: channelId, text: text, mode: mode, task: replyTo)
+                if sent {
+                    mode = .auto
+                    replyTo = nil
+                }
+                return sent
+            } leading: {
+                Menu {
+                    Section("Who decides") {
+                        ForEach([ComposeMode.auto, .answer, .task], id: \.self) { m in
+                            Button {
+                                mode = m
+                            } label: {
+                                if m == mode { Label(m.label, systemImage: "checkmark") } else { Text(m.label) }
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "plus.circle")
+                        .font(.system(size: 26))
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .disabled(target != nil)
+                .accessibilityLabel("More")
+                .accessibilityIdentifier("composer.plus")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.bar)
+    }
+}
+
+extension ComposeMode {
+    /// The words of the composer's "Who decides" menu.
+    var label: String {
+        switch self {
+        case .auto: "Let the agent decide"
+        case .answer: "Just answer"
+        case .task: "Start a task"
+        }
     }
 }

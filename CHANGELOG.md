@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: the v2 iPhone screens and Settings (2026-12-14)
+- **Workspace:** 🙋 Needs you comes first, then 🏠 Home, then each group (tap to fold) with its
+  channels. Each channel shows its emoji and a line of counts, such as "🙋 1 need you · 🔄 2
+  working".
+- **Edit:** each group and channel has the Mac's ⋯ menu (rename, change emoji, move up or
+  down, move to another group, channel settings, archive or remove), and a swipe renames or
+  archives a channel. ＋ New group and ＋ New channel open a sheet with a name, an emoji grid and
+  the group. A task's ⋯ menu adds Rename to Stop, Restart, Copy session line, Close and Reopen.
+- **Channel feed:** the agent's items, as on the Mac: Needs you with its buttons, Done with the
+  result, its file names and Close task, Stopped with Resume or Restart. Items settle in place.
+  The Active tray above the composer opens a running task; the ＋ menu picks who decides (let the
+  agent decide, just answer, or start a task), and Reply sends a line to one task.
+- **Task view:** the task's state, a card for Needs you, Stopped or Done (with the result's file
+  names), the progress steps with ✓ ◉ ○ ⊗, and the worker's conversation.
+- **Settings (⚙️):** 🖥️ Workstation (host, connection, Pair again), 🗂️ Channels (with each
+  channel's name, emoji, group, folder, standing instructions, model and effort, Archive, and
+  Restore for archived ones), 🤖 Agents, 🛡️ Approvals and 🔔 Notifications (the laptop's own
+  settings, shared with the Mac; Notifications edits the host's ntfy alerts and quiet hours), and
+  🎨 Appearance (theme and emoji, on this phone only).
+
 ### Added: reorganise the tree (2026-12-14)
 - Right-click a sidebar row, or the ⋯ that shows on hover, for its menu. Groups: Rename, Change
   emoji, New channel here, Move up, Move down, Remove group (only when empty). Channels: Rename,

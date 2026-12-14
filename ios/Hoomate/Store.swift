@@ -18,10 +18,30 @@ final class Store {
     private(set) var revision = 0
     /// A line to show once, such as a refused request.
     var notice: String?
-    /// The tree shows only the tasks that wait on the person (the palette can turn it on).
-    var needsYouOnly = false
     /// The search palette is open.
     var searching = false
+    /// Appearance › "Use emoji for states": kept on this phone only.
+    var useEmoji: Bool = UserDefaults.standard.object(forKey: "useEmoji") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(useEmoji, forKey: "useEmoji") }
+    }
+
+    /// Appearance › Theme: "System", "Light" or "Dark", kept on this phone only.
+    var theme: String = UserDefaults.standard.string(forKey: "theme") ?? "System" {
+        didSet { UserDefaults.standard.set(theme, forKey: "theme") }
+    }
+
+    /// The colour scheme to draw in: the UI walk's forced one, else the phone's Theme setting.
+    var scheme: ColorScheme? {
+        if let forced = Store.forcedScheme { return forced }
+        switch theme {
+        case "Light": return .light
+        case "Dark": return .dark
+        default: return nil
+        }
+    }
+
+    /// Each channel's AGENTS.md as the host last sent it, by channel id.
+    private(set) var instructions: [String: Instructions] = [:]
 
     private var client: HoomateClient?
 
@@ -85,6 +105,8 @@ final class Store {
         case .state(let state): conn = state
         case .changed: break
         case .refused(let reason): notice = reason
+        case .instructions(let channel, let path, let text):
+            instructions[channel] = Instructions(path: path, text: text)
         }
         revision &+= 1
     }
@@ -106,15 +128,56 @@ final class Store {
         return client?.channels() ?? []
     }
 
-    func tree(needsYou: Bool, folded: [String]) -> [TreeRow] {
+    /// The workspace list: each group with its channels and their count lines.
+    var groups: [WorkspaceGroup] {
         _ = revision
-        return client?.tree(needsYouOnly: needsYou, folded: folded) ?? []
+        return client?.workspaceGroups(emoji: useEmoji) ?? []
+    }
+
+    /// The line under the 🏠 Home row.
+    var homeLine: String {
+        _ = revision
+        return client?.homeLine() ?? ""
+    }
+
+    var home: ChannelInfo? {
+        channels.first { $0.home }
+    }
+
+    /// Every ask that waits on the person, from every channel, oldest first.
+    var needsYouFeed: [FeedEntry] {
+        _ = revision
+        return client?.needsYouFeed() ?? []
+    }
+
+    /// Home's feed: its own messages, with every channel's asks and results.
+    var homeFeed: [FeedEntry] {
+        _ = revision
+        return client?.homeFeed() ?? []
+    }
+
+    /// The channel's live tasks, for the Active tray.
+    func active(_ channelId: String) -> [TaskInfo] {
+        _ = revision
+        return client?.active(channelId: channelId) ?? []
+    }
+
+    /// The channel agent's own question, if it waits on one.
+    func channelAsk(_ channelId: String) -> AskInfo? {
+        _ = revision
+        return client?.channelAsk(channelId: channelId)
+    }
+
+    /// A task's conversation, with activity runs folded.
+    func taskThread(_ taskId: String) -> [ThreadBlock] {
+        _ = revision
+        return client?.taskThread(taskId: taskId) ?? []
     }
 
     /// The commands the iPhone palette offers, besides opening channels and tasks.
     static let paletteCommands = [
         PaletteCommand(id: "all-channels", title: "All channels"),
-        PaletteCommand(id: "needs-you", title: "Show what needs you"),
+        PaletteCommand(id: "settings", title: "Settings"),
     ]
 
     /// The palette's rows for what is typed: the same ranking as the desktop's Cmd+K.
@@ -150,9 +213,16 @@ final class Store {
 
     // MARK: Actions (false: not sent, and `notice` says why)
 
+    /// Say something in a channel. `mode` is the composer's "Who decides" pick; with `task`, the
+    /// words go to that task (Reply on a feed item).
     @discardableResult
-    func ask(channel: String, text: String) -> Bool {
-        run { try $0.ask(channelId: channel, text: text) }
+    func say(channel: String, text: String, mode: ComposeMode = .auto, task: String? = nil) -> Bool {
+        run { try $0.say(channelId: channel, text: text, mode: mode, taskId: task) }
+    }
+
+    @discardableResult
+    func answerChannel(_ channel: String, ask: String, option: String) -> Bool {
+        run { try $0.answerChannel(channelId: channel, askId: ask, optionId: option) }
     }
 
     @discardableResult
@@ -176,8 +246,114 @@ final class Store {
     }
 
     @discardableResult
+    func resume(_ task: String) -> Bool {
+        run { try $0.resumeTask(taskId: task) }
+    }
+
+    @discardableResult
+    func restart(_ task: String) -> Bool {
+        run { try $0.restartTask(taskId: task) }
+    }
+
+    @discardableResult
     func stop(_ task: String) -> Bool {
         run { try $0.stopTask(taskId: task) }
+    }
+
+    // MARK: Settings
+
+    var hostSettings: HostSettings? {
+        _ = revision
+        return client?.hostSettings()
+    }
+
+    @discardableResult
+    func save(_ settings: HostSettings) -> Bool {
+        run { try $0.setHostSettings(settings: settings) }
+    }
+
+    var modelChoices: [Choice] {
+        _ = revision
+        return client?.modelChoices() ?? []
+    }
+
+    func modelLabel(_ model: String?) -> String {
+        _ = revision
+        return client?.modelLabel(model: model) ?? "Host default"
+    }
+
+    func effortChoices(_ model: String?) -> [Choice] {
+        _ = revision
+        return client?.effortChoices(model: model) ?? []
+    }
+
+    var groupEdits: [GroupEdit] {
+        _ = revision
+        return client?.groupEdits() ?? []
+    }
+
+    func channelEdit(_ id: String) -> ChannelEdit? {
+        _ = revision
+        return client?.channelEdit(channelId: id)
+    }
+
+    var archivedChannels: [ChannelEdit] {
+        _ = revision
+        return client?.archivedChannels() ?? []
+    }
+
+    @discardableResult
+    func save(_ channel: ChannelEdit) -> Bool {
+        run { try $0.editChannel(edit: channel) }
+    }
+
+    @discardableResult
+    func save(_ group: GroupEdit) -> Bool {
+        run { try $0.editGroup(edit: group) }
+    }
+
+    @discardableResult
+    func addGroup(name: String, emoji: String) -> Bool {
+        run { try $0.addGroup(name: name, emoji: emoji) }
+    }
+
+    @discardableResult
+    func addChannel(group: String, name: String, emoji: String = "") -> Bool {
+        run { try $0.addChannel(groupId: group, name: name, emoji: emoji, description: "") }
+    }
+
+    // MARK: Row menus (the same lines as the Mac's, from the shared reorganise rules)
+
+    /// The menu for a row key: "group:<id>", "channel:<id>" or "task:<id>".
+    func rowMenu(_ key: String) -> [MenuEntry] {
+        _ = revision
+        return client?.rowMenu(rowKey: key) ?? []
+    }
+
+    /// Runs a line that acts at once (move, archive, stop, close and so on).
+    @discardableResult
+    func run(_ entry: MenuEntry, on key: String) -> Bool {
+        run { try $0.runMenuEntry(rowKey: key, entry: entry) }
+    }
+
+    @discardableResult
+    func rename(row key: String, to name: String) -> Bool {
+        run { try $0.renameRow(rowKey: key, name: name) }
+    }
+
+    @discardableResult
+    func setEmoji(row key: String, to emoji: String) -> Bool {
+        run { try $0.setRowEmoji(rowKey: key, emoji: emoji) }
+    }
+
+    /// Asks the host for the channel's AGENTS.md; it lands in `instructions`.
+    func readInstructions(_ channel: String) {
+        _ = run { try $0.readInstructions(channelId: channel) }
+    }
+
+    @discardableResult
+    func writeInstructions(_ channel: String, text: String) -> Bool {
+        run { try $0.writeInstructions(channelId: channel, text: text) }
     }
 
     private func run(_ action: (HoomateClient) throws -> Void) -> Bool {
@@ -205,6 +381,11 @@ final class Store {
         return error.localizedDescription
     }
 
+    /// Now, in the milliseconds the core's times use.
+    static var nowMs: Int64 {
+        Int64(Date().timeIntervalSince1970 * 1000)
+    }
+
     static var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     }
@@ -215,6 +396,13 @@ enum Heard: Sendable {
     case state(ConnState)
     case changed
     case refused(String)
+    case instructions(channel: String, path: String, text: String)
+}
+
+/// A channel's AGENTS.md: where it is and what it says.
+struct Instructions: Equatable {
+    let path: String
+    let text: String
 }
 
 /// The core's listener. It is called on the client's own thread, so it hops to the main actor.
@@ -228,6 +416,9 @@ final class Bridge: ClientListener, @unchecked Sendable {
     func onState(state: ConnState) { send(.state(state)) }
     func onChanged() { send(.changed) }
     func onRefused(reason: String) { send(.refused(reason)) }
+    func onInstructions(channelId: String, path: String, text: String) {
+        send(.instructions(channel: channelId, path: path, text: text))
+    }
 
     private func send(_ event: Heard) {
         Task { @MainActor [weak self] in
