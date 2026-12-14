@@ -110,6 +110,10 @@ impl Workspace {
             }
             Change::Settings { settings } => self.settings = settings,
             Change::Models { models } => self.models = models,
+            Change::Order { groups, channels } => {
+                reorder(&mut self.groups, &groups, |g| &g.id);
+                reorder(&mut self.channels, &channels, |c| &c.id);
+            }
         }
     }
 
@@ -244,6 +248,15 @@ fn place_key(p: &Place) -> (u8, &str) {
     }
 }
 
+/// Sorts `list` by the place of each id in `order`. A stable sort keeps the ids `order` leaves
+/// out in their old order, after the listed ones.
+fn reorder<T>(list: &mut [T], order: &[String], id: impl Fn(&T) -> &String) {
+    if order.is_empty() {
+        return;
+    }
+    list.sort_by_key(|x| order.iter().position(|o| o == id(x)).unwrap_or(order.len()));
+}
+
 fn upsert<T>(list: &mut Vec<T>, item: T, id: impl Fn(&T) -> &String) {
     match list.iter().position(|x| id(x) == id(&item)) {
         Some(i) => list[i] = item,
@@ -272,6 +285,7 @@ pub(crate) mod tests {
             closed: state == TaskState::Done,
             queued: false,
             failure: None,
+            named_by_you: false,
         }
     }
 

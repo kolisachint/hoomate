@@ -64,8 +64,10 @@ pub enum ClientMessage {
     Restart {
         task_id: String,
     },
-    /// Add a channel under a group (the group is made when missing).
+    /// Add a channel under a group: by `group_id` (the apps), or by the group's name, made when
+    /// missing (the CLI).
     AddChannel {
+        #[serde(default)]
         group: String,
         name: String,
         /// The worker's folder. None: the host makes one under `~/.hoomate/channels`.
@@ -80,6 +82,24 @@ pub enum ClientMessage {
         /// The group's emoji, used when the group is made for this channel; empty draws 🗂️.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         group_emoji: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group_id: Option<String>,
+    },
+    /// Move a group to `to_index` among the groups the sidebar shows.
+    MoveGroup {
+        group_id: String,
+        to_index: u32,
+    },
+    /// Move a channel into `group_id`, at `to_index` among that group's channels.
+    MoveChannel {
+        channel_id: String,
+        group_id: String,
+        to_index: u32,
+    },
+    /// Rename a task. The agent never renames it again ([`Task::named_by_you`]).
+    RenameTask {
+        task_id: String,
+        title: String,
     },
     /// Replace the host's settings (Settings > Agents, Approvals, phone alerts).
     SetSettings {
@@ -167,13 +187,36 @@ pub enum HostMessage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Change {
-    Workstation { workstation: Workstation },
-    Group { group: Group },
-    Channel { channel: Channel },
-    Task { task: Task },
-    Message { place: Place, message: Message },
-    Settings { settings: Settings },
-    Models { models: Vec<ModelChoice> },
+    Workstation {
+        workstation: Workstation,
+    },
+    Group {
+        group: Group,
+    },
+    Channel {
+        channel: Channel,
+    },
+    Task {
+        task: Task,
+    },
+    Message {
+        place: Place,
+        message: Message,
+    },
+    Settings {
+        settings: Settings,
+    },
+    Models {
+        models: Vec<ModelChoice>,
+    },
+    /// The order of the groups, and of the channels (ids). An empty list leaves that order as
+    /// it is; ids a list leaves out keep their order after the listed ones.
+    Order {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        groups: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        channels: Vec<String>,
+    },
 }
 
 #[cfg(test)]

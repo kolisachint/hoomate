@@ -537,6 +537,7 @@ impl SettingsView {
             emoji: String::new(),
             description: String::new(),
             group_emoji: String::new(),
+            group_id: None,
         }) {
             self.new_channel.update(cx, |f, cx| f.set_text("", cx));
             self.adding_to = None;

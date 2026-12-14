@@ -107,6 +107,7 @@ mod tests {
                     closed: false,
                     queued: false,
                     failure: None,
+                    named_by_you: false,
                 },
             });
         }
