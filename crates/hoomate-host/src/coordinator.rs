@@ -529,7 +529,19 @@ impl Host {
                 group,
                 name,
                 folder,
-            } => self.add_channel(&group, &name, folder.as_deref()),
+                emoji,
+                description,
+                group_emoji,
+            } => self.add_channel(
+                &group,
+                &name,
+                folder.as_deref(),
+                Looks {
+                    emoji,
+                    description,
+                    group_emoji,
+                },
+            ),
             m @ (ClientMessage::SetSettings { .. }
             | ClientMessage::AddGroup { .. }
             | ClientMessage::EditGroup { .. }
@@ -903,7 +915,7 @@ impl Host {
         self.worker_turn(brief);
     }
 
-    fn add_channel(&mut self, group: &str, name: &str, folder: Option<&str>) {
+    fn add_channel(&mut self, group: &str, name: &str, folder: Option<&str>, looks: Looks) {
         let (group, name) = (group.trim(), name.trim());
         if group.is_empty() || name.is_empty() {
             return;
@@ -922,6 +934,7 @@ impl Host {
                     group: Group {
                         id: id.clone(),
                         name: group.into(),
+                        emoji: looks.group_emoji,
                         ..Default::default()
                     },
                 });
@@ -953,6 +966,8 @@ impl Host {
                 folder: folder.clone(),
                 home: false,
                 session: None,
+                emoji: looks.emoji,
+                description: looks.description,
                 ask: None,
                 ..Default::default()
             },
@@ -1467,3 +1482,11 @@ pub fn slug(name: &str) -> String {
 
 #[cfg(test)]
 mod tests;
+
+/// How a new channel (and the group made for it) looks in the apps.
+#[derive(Debug, Default)]
+struct Looks {
+    emoji: String,
+    description: String,
+    group_emoji: String,
+}

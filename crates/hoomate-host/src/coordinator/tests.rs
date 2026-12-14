@@ -859,16 +859,25 @@ fn channels_join_groups_by_name() {
         group: "Personal".into(),
         name: "Garden plan".into(),
         folder: None,
+        emoji: String::new(),
+        description: String::new(),
+        group_emoji: String::new(),
     });
     h.client(ClientMessage::AddChannel {
         group: "personal".into(),
         name: "Paperwork".into(),
         folder: None,
+        emoji: String::new(),
+        description: String::new(),
+        group_emoji: String::new(),
     });
     h.client(ClientMessage::AddChannel {
         group: "Personal".into(),
         name: "garden plan".into(),
         folder: None,
+        emoji: String::new(),
+        description: String::new(),
+        group_emoji: String::new(),
     });
     assert_eq!(h.store.ws.groups.len(), 1);
     assert_eq!(h.store.ws.channels.len(), 3);
