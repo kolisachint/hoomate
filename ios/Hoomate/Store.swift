@@ -40,6 +40,9 @@ final class Store {
         }
     }
 
+    /// Each channel's AGENTS.md as the host last sent it, by channel id.
+    private(set) var instructions: [String: Instructions] = [:]
+
     private var client: HoomateClient?
 
     /// `HOOMATE_THEME=light|dark` forces the appearance (the UI walk shoots both).
@@ -102,6 +105,8 @@ final class Store {
         case .state(let state): conn = state
         case .changed: break
         case .refused(let reason): notice = reason
+        case .instructions(let channel, let path, let text):
+            instructions[channel] = Instructions(path: path, text: text)
         }
         revision &+= 1
     }
@@ -255,6 +260,78 @@ final class Store {
         run { try $0.stopTask(taskId: task) }
     }
 
+    // MARK: Settings
+
+    var hostSettings: HostSettings? {
+        _ = revision
+        return client?.hostSettings()
+    }
+
+    @discardableResult
+    func save(_ settings: HostSettings) -> Bool {
+        run { try $0.setHostSettings(settings: settings) }
+    }
+
+    var modelChoices: [Choice] {
+        _ = revision
+        return client?.modelChoices() ?? []
+    }
+
+    func modelLabel(_ model: String?) -> String {
+        _ = revision
+        return client?.modelLabel(model: model) ?? "Host default"
+    }
+
+    func effortChoices(_ model: String?) -> [Choice] {
+        _ = revision
+        return client?.effortChoices(model: model) ?? []
+    }
+
+    var groupEdits: [GroupEdit] {
+        _ = revision
+        return client?.groupEdits() ?? []
+    }
+
+    func channelEdit(_ id: String) -> ChannelEdit? {
+        _ = revision
+        return client?.channelEdit(channelId: id)
+    }
+
+    var archivedChannels: [ChannelEdit] {
+        _ = revision
+        return client?.archivedChannels() ?? []
+    }
+
+    @discardableResult
+    func save(_ channel: ChannelEdit) -> Bool {
+        run { try $0.editChannel(edit: channel) }
+    }
+
+    @discardableResult
+    func save(_ group: GroupEdit) -> Bool {
+        run { try $0.editGroup(edit: group) }
+    }
+
+    @discardableResult
+    func addGroup(name: String, emoji: String) -> Bool {
+        run { try $0.addGroup(name: name, emoji: emoji) }
+    }
+
+    @discardableResult
+    func addChannel(group: String, name: String) -> Bool {
+        run { try $0.addChannel(groupId: group, name: name) }
+    }
+
+    /// Asks the host for the channel's AGENTS.md; it lands in `instructions`.
+    func readInstructions(_ channel: String) {
+        _ = run { try $0.readInstructions(channelId: channel) }
+    }
+
+    @discardableResult
+    func writeInstructions(_ channel: String, text: String) -> Bool {
+        run { try $0.writeInstructions(channelId: channel, text: text) }
+    }
+
     private func run(_ action: (HoomateClient) throws -> Void) -> Bool {
         guard let client else {
             notice = "Not paired with a host."
@@ -295,6 +372,13 @@ enum Heard: Sendable {
     case state(ConnState)
     case changed
     case refused(String)
+    case instructions(channel: String, path: String, text: String)
+}
+
+/// A channel's AGENTS.md: where it is and what it says.
+struct Instructions: Equatable {
+    let path: String
+    let text: String
 }
 
 /// The core's listener. It is called on the client's own thread, so it hops to the main actor.
@@ -308,6 +392,9 @@ final class Bridge: ClientListener, @unchecked Sendable {
     func onState(state: ConnState) { send(.state(state)) }
     func onChanged() { send(.changed) }
     func onRefused(reason: String) { send(.refused(reason)) }
+    func onInstructions(channelId: String, path: String, text: String) {
+        send(.instructions(channel: channelId, path: path, text: text))
+    }
 
     private func send(_ event: Heard) {
         Task { @MainActor [weak self] in

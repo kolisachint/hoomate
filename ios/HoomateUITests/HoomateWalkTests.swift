@@ -106,6 +106,23 @@ final class HoomateWalkTests: XCTestCase {
         app.buttons["nav.settings"].tap()
         expect(app.buttons["settings.workstation"], "the Workstation section")
         shot(app, "10-settings-light")
+
+        // 11 Agents: the laptop's own settings, shared with the Mac.
+        app.buttons["settings.agents"].tap()
+        expect(app.descendants(matching: .any)["settings.autostart"].firstMatch, "the Agents page")
+        shot(app, "11-settings-agents-light")
+        back(app)
+
+        // 12 A channel's settings, from Settings › Channels.
+        app.buttons["settings.channels"].tap()
+        let garden = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH 'settings.channel:' AND label CONTAINS 'Garden plan'")
+        ).firstMatch
+        expect(garden, "Garden plan under Channels")
+        shot(app, "12-settings-channels-light")
+        garden.tap()
+        expect(app.buttons["channelsettings.archive"], "the channel's Archive button")
+        shot(app, "13-channel-settings-light")
     }
 
     // MARK: Helpers

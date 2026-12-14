@@ -9,6 +9,8 @@ enum Route: Hashable {
     /// One settings section, by its id ("channels", "agents", ...).
     case section(String)
     case channelSettings(String)
+    /// A channel's AGENTS.md.
+    case instructions(String)
 }
 
 struct RootView: View {
@@ -31,6 +33,7 @@ struct RootView: View {
                             case .settings: SettingsScreen(path: $path)
                             case .section(let id): SettingsSectionScreen(sectionId: id, path: $path)
                             case .channelSettings(let id): ChannelSettingsScreen(channelId: id)
+                            case .instructions(let id): InstructionsScreen(channelId: id)
                             }
                         }
                 }
