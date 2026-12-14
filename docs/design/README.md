@@ -162,6 +162,7 @@ setup.
 | 2026-12-14 | Groups and channels carry an emoji, and channels a one-line description; both are set when a channel is added (`AddChannel`) or edited in Settings; with none, the apps show 📁 for a channel and 🗂️ for a group | The v2 tree and header lead with them; Home gets 🏠 and its own line |
 | 2026-12-14 | A task not yet started (new, or past the 4 that run) shows 🔄 with the line "Queued" | The tree keeps four states; the line says why it isn't moving |
 | 2026-12-14 | Home's feed is `Workspace::home_feed`: Home's own lines plus every other channel's asks, results and stops; `feed::home` gives the same list with each entry's channel | One rule for the desktop and the iPhone |
+| 2026-12-14 | Reorganising: a group is removed (archived) only when empty; a renamed channel keeps its folder; a task the person renamed is never renamed by the agent; tasks get Close, not delete; archived channels take no new work and leave Needs you and search | Owner took all five picks; nothing is lost and his own names win |
 | 2026-12-13 | Move from `gpui-pre` 0.3.14 to Zed's official `gpui` 0.3.0 (Rust 1.100), in step with Inkuno | Owner: v2 shares Inkuno's Markdown viewer, which needs the very same gpui; the official crate replaces a weekly community snapshot |
 
 ## Deferred
