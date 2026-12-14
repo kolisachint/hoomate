@@ -77,53 +77,64 @@ pub enum Node {
 pub enum Action {
     Rename,
     ChangeEmoji,
-    /// Pick another group for a channel.
-    MoveToGroup,
+    /// Open the new-channel sheet with this group picked.
+    NewChannel,
+    /// Open the channel in Settings › Channels.
+    Settings,
     MoveUp,
     MoveDown,
+    /// Move a channel into the group in `MenuItem::target`.
+    MoveToGroup,
     /// Remove an empty group.
     Remove,
     /// Archive a channel.
     Archive,
+    /// Stop a task that is working or waits on you.
+    Stop,
+    /// Start a task over in a new session.
+    Restart,
+    /// Copy the line that opens the task's session in hoocode.
+    CopySession,
     /// Close a task.
     Close,
     /// Put a closed task back on the list.
     Reopen,
 }
 
-impl Action {
-    pub fn label(self) -> &'static str {
-        match self {
-            Action::Rename => "Rename",
-            Action::ChangeEmoji => "Change emoji",
-            Action::MoveToGroup => "Move to group",
-            Action::MoveUp => "Move up",
-            Action::MoveDown => "Move down",
-            Action::Remove => "Remove group",
-            Action::Archive => "Archive channel",
-            Action::Close => "Close task",
-            Action::Reopen => "Reopen task",
-        }
-    }
-}
-
 /// One line of a row's menu. A disabled line says why in `why`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuItem {
     pub action: Action,
+    pub label: String,
     pub enabled: bool,
     pub why: Option<String>,
+    /// The group of a "Move to" line.
+    pub target: Option<String>,
+    /// A thin line goes above this one.
+    pub line_above: bool,
+    /// It removes, archives or stops: drawn in red.
+    pub danger: bool,
 }
 
-fn item(action: Action, refusal: Option<String>) -> MenuItem {
+fn item(action: Action, label: &str, refusal: Option<String>) -> MenuItem {
     MenuItem {
         action,
+        label: label.to_string(),
         enabled: refusal.is_none(),
         why: refusal,
+        target: None,
+        line_above: false,
+        danger: matches!(action, Action::Remove | Action::Archive | Action::Stop),
     }
 }
 
-/// The menu for a sidebar row, top down. Empty for Home and the "N closed" rows.
+fn above(mut m: MenuItem) -> MenuItem {
+    m.line_above = true;
+    m
+}
+
+/// The menu for a sidebar row, top down (v2 spec, section 7). Empty for Home and the "N closed"
+/// rows.
 pub fn menu(ws: &Workspace, node: &Node) -> Vec<MenuItem> {
     let at_edge = |pos: Option<(usize, usize)>, down: bool| match pos {
         Some((i, n)) if (!down && i > 0) || (down && i + 1 < n) => None,
@@ -136,40 +147,105 @@ pub fn menu(ws: &Workspace, node: &Node) -> Vec<MenuItem> {
     match node {
         Node::Group(g) if ws.group(g).is_some_and(|g| !g.archived) => {
             let pos = group_position(ws, g);
+            let in_use = group_in_use(ws, g);
+            let remove = if in_use.is_some() {
+                "Remove group (move its channels first)"
+            } else {
+                "Remove group"
+            };
             vec![
-                item(Action::Rename, None),
-                item(Action::ChangeEmoji, None),
-                item(Action::MoveUp, at_edge(pos, false)),
-                item(Action::MoveDown, at_edge(pos, true)),
-                item(Action::Remove, group_in_use(ws, g)),
+                item(Action::Rename, "Rename", None),
+                item(Action::ChangeEmoji, "Change emoji", None),
+                item(Action::NewChannel, "New channel here", None),
+                above(item(Action::MoveUp, "Move up", at_edge(pos, false))),
+                item(Action::MoveDown, "Move down", at_edge(pos, true)),
+                above(item(Action::Remove, remove, in_use)),
             ]
         }
         Node::Channel(c) if ws.channel(c).is_some_and(|c| !c.home && !c.archived) => {
             let pos = channel_position(ws, c);
-            vec![
-                item(Action::Rename, None),
-                item(Action::ChangeEmoji, None),
-                item(
+            let mut m = vec![
+                item(Action::Rename, "Rename", None),
+                item(Action::ChangeEmoji, "Change emoji", None),
+                item(Action::Settings, "Channel settings", None),
+                above(item(Action::MoveUp, "Move up", at_edge(pos, false))),
+                item(Action::MoveDown, "Move down", at_edge(pos, true)),
+            ];
+            for g in other_groups(ws, c) {
+                let mut to = item(
                     Action::MoveToGroup,
-                    (ws.live_groups().count() < 2).then(|| "There is no other group.".to_string()),
-                ),
-                item(Action::MoveUp, at_edge(pos, false)),
-                item(Action::MoveDown, at_edge(pos, true)),
-                item(Action::Archive, task_running(ws, c)),
-            ]
+                    &format!("Move to {} {}", Workspace::group_emoji(g), g.name),
+                    None,
+                );
+                to.target = Some(g.id.clone());
+                m.push(to);
+            }
+            m.push(above(item(
+                Action::Archive,
+                "Archive channel",
+                task_running(ws, c),
+            )));
+            m
         }
-        Node::Task(t) => match ws.task(t) {
-            Some(task) => vec![
-                item(Action::Rename, None),
-                if is_closed(task) {
-                    item(Action::Reopen, None)
-                } else {
-                    item(Action::Close, None)
-                },
-            ],
-            None => vec![],
-        },
+        Node::Task(t) => {
+            let Some(task) = ws.task(t) else {
+                return vec![];
+            };
+            let mut m = vec![item(Action::Rename, "Rename", None)];
+            let live = !is_closed(task);
+            if live && matches!(task.state, TaskState::Working | TaskState::NeedsYou) {
+                m.push(item(Action::Stop, "Stop", None));
+            }
+            if live {
+                m.push(item(Action::Restart, "Restart in a new session", None));
+            }
+            m.push(item(
+                Action::CopySession,
+                "Copy session line",
+                task.session
+                    .is_none()
+                    .then(|| "The task has no session yet.".to_string()),
+            ));
+            m.push(above(if live {
+                item(Action::Close, "Close task", None)
+            } else {
+                item(Action::Reopen, "Reopen", None)
+            }));
+            m
+        }
         _ => vec![],
+    }
+}
+
+/// The request a menu line sends at once, or `None` for a line that opens something first
+/// (Rename, Change emoji, New channel here, Channel settings, Copy session line) or is off.
+pub fn request(ws: &Workspace, node: &Node, line: &MenuItem) -> Option<ClientMessage> {
+    if !line.enabled {
+        return None;
+    }
+    let task_id = || match node {
+        Node::Task(t) => Some(t.clone()),
+        _ => None,
+    };
+    match line.action {
+        Action::MoveUp => move_step(ws, node, false),
+        Action::MoveDown => move_step(ws, node, true),
+        Action::MoveToGroup => match node {
+            Node::Channel(c) => move_to_group(ws, c, line.target.as_deref()?),
+            _ => None,
+        },
+        Action::Remove | Action::Archive | Action::Close | Action::Reopen => remove(ws, node),
+        Action::Stop => Some(ClientMessage::Stop {
+            task_id: task_id()?,
+        }),
+        Action::Restart => Some(ClientMessage::Restart {
+            task_id: task_id()?,
+        }),
+        Action::Rename
+        | Action::ChangeEmoji
+        | Action::NewChannel
+        | Action::Settings
+        | Action::CopySession => None,
     }
 }
 
@@ -497,6 +573,10 @@ mod tests {
         Node::Group(id.into())
     }
 
+    fn labels(ws: &Workspace, node: &Node) -> Vec<String> {
+        menu(ws, node).into_iter().map(|m| m.label).collect()
+    }
+
     #[test]
     fn menus_follow_the_rules() {
         let ws = sample();
@@ -506,32 +586,78 @@ mod tests {
             [
                 (Action::Rename, true),
                 (Action::ChangeEmoji, true),
+                (Action::NewChannel, true),
                 (Action::MoveUp, false),
                 (Action::MoveDown, true),
                 (Action::Remove, false),
             ]
         );
-        let why = menu(&ws, &gr("personal")).pop().unwrap().why.unwrap();
-        assert_eq!(why, "Move or archive its 2 channels first.");
-        // Garden has a working task: it cannot be archived.
-        let garden = enabled(&ws, &ch("garden"));
-        assert_eq!(garden.last(), Some(&(Action::Archive, false)));
-        assert_eq!(garden[2], (Action::MoveToGroup, true));
+        let last = menu(&ws, &gr("personal")).pop().unwrap();
+        assert_eq!(last.label, "Remove group (move its channels first)");
+        assert_eq!(
+            last.why.as_deref(),
+            Some("Move or archive its 2 channels first.")
+        );
+        assert!(last.line_above && last.danger);
+        // Garden has a working task: it cannot be archived, and it can move to Code.
+        let garden = menu(&ws, &ch("garden"));
+        let archive = garden.last().unwrap();
+        assert_eq!((archive.action, archive.enabled), (Action::Archive, false));
+        let to = garden
+            .iter()
+            .find(|m| m.action == Action::MoveToGroup)
+            .unwrap();
+        assert_eq!(to.target.as_deref(), Some("code"));
+        assert!(to.label.starts_with("Move to ") && to.label.ends_with("Code"));
+        assert_eq!(
+            labels(&ws, &ch("garden"))[..5],
+            [
+                "Rename",
+                "Change emoji",
+                "Channel settings",
+                "Move up",
+                "Move down"
+            ]
+        );
         // Paperwork is idle and last in its group.
         let paper = enabled(&ws, &ch("paperwork"));
         assert_eq!(paper[4], (Action::MoveDown, false));
-        assert_eq!(paper[5], (Action::Archive, true));
+        assert_eq!(paper.last(), Some(&(Action::Archive, true)));
         // Home has no menu.
         assert!(menu(&ws, &ch("home")).is_empty());
-        // A task is renamed and closed; a closed one comes back with Reopen.
-        assert_eq!(
-            enabled(&ws, &Node::Task("t2".into())),
-            [(Action::Rename, true), (Action::Close, true)]
-        );
-        assert_eq!(
-            enabled(&ws, &Node::Task("t3".into())),
-            [(Action::Rename, true), (Action::Reopen, true)]
-        );
+        // An open task can be renamed, restarted and closed; a closed one comes back.
+        let t2 = labels(&ws, &Node::Task("t2".into()));
+        assert_eq!(t2.first().map(String::as_str), Some("Rename"));
+        assert!(t2.contains(&"Restart in a new session".to_string()));
+        assert_eq!(t2.last().map(String::as_str), Some("Close task"));
+        let t3 = labels(&ws, &Node::Task("t3".into()));
+        assert_eq!(t3.last().map(String::as_str), Some("Reopen"));
+        assert!(!t3.contains(&"Stop".to_string()));
+    }
+
+    #[test]
+    fn menu_lines_send_the_right_request() {
+        let ws = sample();
+        let node = ch("paperwork");
+        let lines = menu(&ws, &node);
+        let up = lines.iter().find(|m| m.action == Action::MoveUp).unwrap();
+        assert!(matches!(
+            request(&ws, &node, up),
+            Some(ClientMessage::MoveChannel { .. })
+        ));
+        let rename = &lines[0];
+        assert_eq!(request(&ws, &node, rename), None);
+        let down = lines.iter().find(|m| m.action == Action::MoveDown).unwrap();
+        assert_eq!(request(&ws, &node, down), None);
+        let task = Node::Task("t2".into());
+        let restart = menu(&ws, &task)
+            .into_iter()
+            .find(|m| m.action == Action::Restart)
+            .unwrap();
+        assert!(matches!(
+            request(&ws, &task, &restart),
+            Some(ClientMessage::Restart { task_id }) if task_id == "t2"
+        ));
     }
 
     #[test]
@@ -542,12 +668,19 @@ mod tests {
         hoomate.archived = true;
         ws.apply_unchecked(Change::Channel { channel: hoomate });
         // Code is now empty, so it can be removed; then garden has nowhere to move.
-        assert_eq!(enabled(&ws, &gr("code"))[4], (Action::Remove, true));
+        let code_menu = menu(&ws, &gr("code"));
+        let remove = code_menu.last().unwrap();
+        assert_eq!((remove.action, remove.enabled), (Action::Remove, true));
+        assert_eq!(remove.label, "Remove group");
         assert!(menu(&ws, &ch("hoomate")).is_empty());
         code.archived = true;
         ws.apply_unchecked(Change::Group { group: code });
-        assert_eq!(enabled(&ws, &ch("garden"))[2], (Action::MoveToGroup, false));
-        assert_eq!(enabled(&ws, &gr("personal"))[3], (Action::MoveDown, false));
+        assert!(
+            !enabled(&ws, &ch("garden"))
+                .iter()
+                .any(|(a, _)| *a == Action::MoveToGroup)
+        );
+        assert_eq!(enabled(&ws, &gr("personal"))[4], (Action::MoveDown, false));
         assert_eq!(other_groups(&ws, "garden").count(), 0);
         assert_eq!(move_to_group(&ws, "garden", "code"), None);
         assert!(!can_drag(&ws, &gr("code")));

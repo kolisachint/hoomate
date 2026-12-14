@@ -17,18 +17,31 @@ use crate::{HoomateClient, HoomateError, count, node};
 /// What a menu line does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum OrganiseAction {
+    /// Opens the rename field.
     Rename,
+    /// Opens the emoji picker.
     ChangeEmoji,
-    MoveToGroup,
+    /// Opens the new-channel sheet with this group picked.
+    NewChannel,
+    /// Opens the channel in Settings › Channels.
+    Settings,
     MoveUp,
     MoveDown,
-    /// Remove an empty group.
+    /// Moves a channel into the group in `MenuEntry::target`.
+    MoveToGroup,
+    /// Removes an empty group.
     Remove,
-    /// Archive a channel.
+    /// Archives a channel.
     Archive,
-    /// Close a task.
+    /// Stops a working task.
+    Stop,
+    /// Starts the task over in a new session.
+    Restart,
+    /// Copies the line that opens the task's session (`TaskInfo::session_command`).
+    CopySession,
+    /// Closes a task.
     Close,
-    /// Put a closed task back.
+    /// Puts a closed task back.
     Reopen,
 }
 
@@ -37,11 +50,16 @@ impl From<Action> for OrganiseAction {
         match a {
             Action::Rename => OrganiseAction::Rename,
             Action::ChangeEmoji => OrganiseAction::ChangeEmoji,
+            Action::NewChannel => OrganiseAction::NewChannel,
+            Action::Settings => OrganiseAction::Settings,
             Action::MoveToGroup => OrganiseAction::MoveToGroup,
             Action::MoveUp => OrganiseAction::MoveUp,
             Action::MoveDown => OrganiseAction::MoveDown,
             Action::Remove => OrganiseAction::Remove,
             Action::Archive => OrganiseAction::Archive,
+            Action::Stop => OrganiseAction::Stop,
+            Action::Restart => OrganiseAction::Restart,
+            Action::CopySession => OrganiseAction::CopySession,
             Action::Close => OrganiseAction::Close,
             Action::Reopen => OrganiseAction::Reopen,
         }
@@ -55,6 +73,26 @@ pub struct MenuEntry {
     pub label: String,
     pub enabled: bool,
     pub why: Option<String>,
+    /// The group id of a "Move to" line.
+    pub target: Option<String>,
+    /// A thin line goes above this entry.
+    pub line_above: bool,
+    /// It removes, archives or stops: drawn in red.
+    pub danger: bool,
+}
+
+impl From<rules::MenuItem> for MenuEntry {
+    fn from(m: rules::MenuItem) -> Self {
+        MenuEntry {
+            action: m.action.into(),
+            label: m.label,
+            enabled: m.enabled,
+            why: m.why,
+            target: m.target,
+            line_above: m.line_above,
+            danger: m.danger,
+        }
+    }
 }
 
 /// A group the sidebar shows, for the add-channel sheet and "Move to group".
@@ -116,14 +154,30 @@ impl HoomateClient {
         self.client.with_workspace(|ws| {
             rules::menu(ws, &n)
                 .into_iter()
-                .map(|m| MenuEntry {
-                    action: m.action.into(),
-                    label: m.action.label().to_string(),
-                    enabled: m.enabled,
-                    why: m.why,
-                })
+                .map(MenuEntry::from)
                 .collect()
         })
+    }
+
+    /// Runs a menu entry that acts at once (move, move to group, remove, archive, stop,
+    /// restart, close, reopen). Rename, Change emoji, New channel here, Channel settings and
+    /// Copy session line open something in the app first, so they are refused here.
+    pub fn run_menu_entry(&self, row_key: String, entry: MenuEntry) -> Result<(), HoomateError> {
+        let n = organise_node(&row_key).ok_or_else(|| refused("This row has no menu."))?;
+        let m = self.client.with_workspace(|ws| {
+            let line = rules::menu(ws, &n).into_iter().find(|l| {
+                OrganiseAction::from(l.action) == entry.action && l.target == entry.target
+            })?;
+            if !line.enabled {
+                return Some(Err(line.why.unwrap_or_default()));
+            }
+            rules::request(ws, &n, &line).map(Ok)
+        });
+        match m {
+            Some(Ok(m)) => self.send(m),
+            Some(Err(why)) => Err(refused(&why)),
+            None => Err(refused("The app opens this one itself.")),
+        }
     }
 
     /// The groups the tree shows, in order.
