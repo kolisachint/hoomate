@@ -460,7 +460,17 @@ impl Host {
                 .as_ref()
                 .map(|s| s.thread.clone())
                 .filter(|th| !th.is_empty()),
+            settings: self.settings_for(&t.channel_id),
         }
+    }
+
+    /// Settings as they apply in one channel (its own model and approvals, else the host's).
+    fn settings_for(&self, channel_id: &str) -> hoomate_protocol::Resolved {
+        self.store
+            .ws
+            .channel(channel_id)
+            .map(|c| self.store.ws.settings.for_channel(c))
+            .unwrap_or_default()
     }
 
     // ---- from clients -------------------------------------------------------------------
@@ -739,12 +749,7 @@ impl Host {
         t.state = TaskState::Working;
         t.closed = false;
         t.failure = None;
-        let settings = self
-            .store
-            .ws
-            .channel(&t.channel_id)
-            .map(|c| self.store.ws.settings.for_channel(c))
-            .unwrap_or_default();
+        let settings = self.settings_for(&t.channel_id);
         let brief = TaskBrief {
             task_id: t.id.clone(),
             title: t.title.clone(),
@@ -1084,7 +1089,11 @@ impl Host {
                 } else {
                     t.summary.clone()
                 };
-                self.alerts.needs_you(&t.title, &format!("Done: {text}"));
+                self.alerts.needs_you(
+                    &self.store.ws.settings.alerts,
+                    &t.title,
+                    &format!("Done: {text}"),
+                );
                 self.item(&t, ItemKind::Result, &text, None, docs);
                 self.put(t);
             }
@@ -1098,7 +1107,8 @@ impl Host {
                     format!("{} failed: {reason}.", t.title)
                 };
                 self.activity(task_id, &format!("Stopped: {reason}."));
-                self.alerts.needs_you(&t.title, &text);
+                self.alerts
+                    .needs_you(&self.store.ws.settings.alerts, &t.title, &text);
                 self.item(&t, ItemKind::Stop, &text, None, Vec::new());
                 self.put(t);
             }
@@ -1176,7 +1186,8 @@ impl Host {
                     );
                     return;
                 }
-                self.alerts.needs_you(&channel.name, &ask.question);
+                self.alerts
+                    .needs_you(&self.store.ws.settings.alerts, &channel.name, &ask.question);
                 self.settle(&place, None, "Moved on.");
                 let ask_id = ask.id.clone();
                 let text = ask.question.clone();

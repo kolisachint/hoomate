@@ -454,7 +454,9 @@ impl SettingsView {
         f(&mut c);
         self.menu = None;
         self.picking = None;
-        self.send(ClientMessage::EditChannel { channel: c });
+        self.send(ClientMessage::EditChannel {
+            channel: Box::new(c),
+        });
         cx.notify();
     }
 

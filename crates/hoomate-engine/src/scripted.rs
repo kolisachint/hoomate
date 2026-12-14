@@ -381,6 +381,7 @@ mod tests {
             prompt: prompt.into(),
             role: Role::Coordinator,
             resume: None,
+            ..Default::default()
         };
         e.send(brief(
             "<context>\nNo tasks yet.\n</context>\n\nPlan the trip",

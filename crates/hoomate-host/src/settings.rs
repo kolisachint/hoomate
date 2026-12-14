@@ -130,7 +130,7 @@ impl Host {
             ClientMessage::SetSettings { settings } => self.set_settings(settings),
             ClientMessage::AddGroup { name } => self.add_group(&name),
             ClientMessage::EditGroup { group } => self.edit_group(group),
-            ClientMessage::EditChannel { channel } => self.edit_channel(channel),
+            ClientMessage::EditChannel { channel } => self.edit_channel(*channel),
             ClientMessage::ReadInstructions { channel_id } => self.read_instructions(&channel_id),
             ClientMessage::WriteInstructions { channel_id, text } => {
                 self.write_instructions(&channel_id, &text)
@@ -397,8 +397,12 @@ mod tests {
         s.agents.max_running = 99;
         s.agents.idle_minutes = 10;
         s.approvals.ask = AskWhen::Always;
+        s.agents.start_without_asking = false;
         assert_eq!(h.client(ClientMessage::SetSettings { settings: s }), None);
         assert_eq!(h.store.ws.settings.agents.max_running, 16, "kept in range");
+        // The run limit and asking first reach the channel agent's side.
+        assert_eq!(h.settings.max_running, 16);
+        assert!(!h.settings.start_tasks_without_asking);
         assert!(matches!(rx.try_recv(), Ok(EngineCmd::IdleAfter(d)) if d.as_secs() == 600));
         let saved = read_settings(&dir.join("settings.json")).unwrap().unwrap();
         assert_eq!(saved, h.store.ws.settings);
@@ -455,7 +459,7 @@ mod tests {
         garden.home = true; // ignored: Home is the host's to say
         assert_eq!(
             h.client(ClientMessage::EditChannel {
-                channel: garden.clone()
+                channel: Box::new(garden.clone())
             }),
             None
         );
@@ -487,7 +491,10 @@ mod tests {
         let mut back = now.clone();
         back.group_id = personal.clone();
         assert!(
-            reason(h.client(ClientMessage::EditChannel { channel: back })).contains("archived")
+            reason(h.client(ClientMessage::EditChannel {
+                channel: Box::new(back)
+            }))
+            .contains("archived")
         );
 
         // Archiving waits while a task works, then forgets the sessions.
@@ -507,13 +514,16 @@ mod tests {
                 }),
                 created_at: 1,
                 updated_at: 1,
+                closed: false,
+                queued: false,
+                failure: None,
             },
         });
         let mut arch = now.clone();
         arch.archived = true;
         assert!(
             reason(h.client(ClientMessage::EditChannel {
-                channel: arch.clone()
+                channel: Box::new(arch.clone())
             }))
             .contains("Stop it first")
         );
@@ -521,7 +531,12 @@ mod tests {
         t.state = TaskState::Stopped;
         h.store.commit(Change::Task { task: t });
         while rx.try_recv().is_ok() {}
-        assert_eq!(h.client(ClientMessage::EditChannel { channel: arch }), None);
+        assert_eq!(
+            h.client(ClientMessage::EditChannel {
+                channel: Box::new(arch)
+            }),
+            None
+        );
         assert!(h.store.ws.channel(&now.id).unwrap().archived);
         let forgot: Vec<_> = rx.try_iter().collect();
         assert!(forgot.contains(&EngineCmd::Forget {
@@ -534,7 +549,12 @@ mod tests {
         // Home stays.
         let mut home = h.store.ws.home().unwrap().clone();
         home.archived = true;
-        assert!(reason(h.client(ClientMessage::EditChannel { channel: home })).contains("Home"));
+        assert!(
+            reason(h.client(ClientMessage::EditChannel {
+                channel: Box::new(home)
+            }))
+            .contains("Home")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

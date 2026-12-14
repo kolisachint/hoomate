@@ -398,6 +398,7 @@ mod tests {
             model: None,
             effort: None,
             approvals: None,
+            ..Default::default()
         };
         assert_eq!(s.for_channel(&c).model.as_deref(), Some("host-model"));
         c.model = Some("own".into());

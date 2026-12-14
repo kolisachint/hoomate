@@ -89,7 +89,7 @@ pub enum ClientMessage {
     /// `model`, `effort`, `approvals` and `archived`, and keeps the rest. Archiving is refused
     /// while one of its tasks is working.
     EditChannel {
-        channel: Channel,
+        channel: Box<Channel>,
     },
     /// Read the channel's standing instructions (its folder's AGENTS.md). The host answers this
     /// client alone with [`HostMessage::Instructions`].

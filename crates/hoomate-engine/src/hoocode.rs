@@ -1428,6 +1428,7 @@ mod tests {
             prompt: "go".into(),
             role,
             resume: None,
+            ..Default::default()
         };
         let starter = thread::spawn(move || {
             let r = eng.send(brief);
