@@ -233,7 +233,12 @@ impl HoomateClient {
     }
 
     /// Adds a channel under a group, with its own folder made by the host.
-    pub fn add_channel(&self, group_id: String, name: String) -> Result<(), HoomateError> {
+    pub fn add_channel(
+        &self,
+        group_id: String,
+        name: String,
+        emoji: String,
+    ) -> Result<(), HoomateError> {
         let group = self
             .client
             .with_workspace(|ws| ws.group(&group_id).map(|g| g.name.clone()))
@@ -242,6 +247,9 @@ impl HoomateClient {
             group,
             name: name.trim().to_string(),
             folder: None,
+            emoji: emoji.trim().to_string(),
+            description: String::new(),
+            group_emoji: String::new(),
         })
     }
 

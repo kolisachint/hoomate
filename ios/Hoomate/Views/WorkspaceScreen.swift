@@ -11,17 +11,12 @@ struct WorkspaceScreen: View {
     /// Edit: ⋯ menus on groups and channels, and the New buttons.
     @State private var editing = false
     @State private var renaming: Renaming?
-    @State private var adding: Adding?
+    @State private var adding: NewItem?
     @State private var name = ""
 
     enum Renaming: Equatable {
         case group(String)
         case channel(String)
-    }
-
-    enum Adding: Equatable {
-        case group
-        case channel(groupId: String)
     }
 
     var body: some View {
@@ -37,7 +32,7 @@ struct WorkspaceScreen: View {
             } header: {
                 ConnectionLine()
             }
-            if !needs.isEmpty {
+            if !needs.isEmpty && !editing {
                 Section {
                     ForEach(needs, id: \.message.id) { entry in
                         NeedsYouRow(entry: entry) { open(entry) }
@@ -49,7 +44,7 @@ struct WorkspaceScreen: View {
                         .textCase(nil)
                 }
             }
-            if let home = store.home {
+            if let home = store.home, !editing {
                 Section {
                     WorkspaceRow(emoji: "🏠", title: "Home", line: store.homeLine, badge: 0) {
                         path.append(.channel(home.id))
@@ -58,7 +53,7 @@ struct WorkspaceScreen: View {
                 }
             }
             ForEach(store.groups, id: \.id) { group in
-                let shut = folded.contains(group.id)
+                let shut = folded.contains(group.id) && !editing
                 Section {
                     if !shut {
                         ForEach(group.channels, id: \.id) { channel in
@@ -89,7 +84,7 @@ struct WorkspaceScreen: View {
                             Text("No channels").foregroundStyle(.secondary)
                         }
                         if editing {
-                            Button("＋ New channel") { name = ""; adding = .channel(groupId: group.id) }
+                            Button("＋ New channel") { adding = .channel(groupId: group.id) }
                                 .accessibilityIdentifier("edit.newchannel:\(group.id)")
                         }
                     }
@@ -121,7 +116,7 @@ struct WorkspaceScreen: View {
             }
             if editing {
                 Section {
-                    Button("＋ New group") { name = ""; adding = .group }
+                    Button("＋ New group") { adding = .group }
                         .accessibilityIdentifier("edit.newgroup")
                 } footer: {
                     Text("Archived channels are in Settings › Channels.")
@@ -136,21 +131,7 @@ struct WorkspaceScreen: View {
             Button("Save", action: finishRename)
             Button("Cancel", role: .cancel) { renaming = nil }
         }
-        .alert(adding == .group ? "New group" : "New channel",
-               isPresented: Binding(get: { adding != nil }, set: { if !$0 { adding = nil } })) {
-            TextField("Name", text: $name)
-            Button("Add") {
-                switch adding {
-                case .group: store.addGroup(name: name, emoji: "")
-                case .channel(let g): store.addChannel(group: g, name: name)
-                case nil: break
-                }
-                adding = nil
-            }
-            Button("Cancel", role: .cancel) { adding = nil }
-        } message: {
-            if case .channel = adding { Text("It gets its own folder on your laptop.") }
-        }
+        .sheet(item: $adding) { NewItemSheet(item: $0) }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button(editing ? "Done" : "Edit") { withAnimation { editing.toggle() } }
@@ -195,6 +176,7 @@ struct WorkspaceScreen: View {
     @ViewBuilder private func groupMenu(_ id: String, empty: Bool) -> some View {
         if let edit = store.groupEdits.first(where: { $0.id == id }) {
             Button("Rename") { rename(.group(id), edit.name) }
+            Button("New channel here") { adding = .channel(groupId: id) }
             Menu("Emoji") {
                 ForEach(emojiChoices(), id: \.self) { e in
                     Button(e) {

@@ -102,20 +102,15 @@ private struct WorkstationPage: View {
 /// Every group with its channels, new groups and channels, and what is archived.
 private struct ChannelsPage: View {
     @Environment(Store.self) private var store
-    @State private var adding: Adding?
+    @State private var adding: NewItem?
     @State private var name = ""
     @State private var renaming: GroupEdit?
-
-    enum Adding: Equatable {
-        case group
-        case channel(groupId: String)
-    }
 
     var body: some View {
         let groups = store.groupEdits
         List {
             Section {
-                Button("＋ New group") { name = ""; adding = .group }
+                Button("＋ New group") { adding = .group }
                     .accessibilityIdentifier("settings.newgroup")
             }
             ForEach(groups.filter { !$0.archived }, id: \.id) { group in
@@ -137,7 +132,7 @@ private struct ChannelsPage: View {
                         }
                         .accessibilityIdentifier("settings.channel:\(channel.id)")
                     }
-                    Button("＋ New channel") { name = ""; adding = .channel(groupId: group.id) }
+                    Button("＋ New channel") { adding = .channel(groupId: group.id) }
                 } header: {
                     HStack {
                         Text("\(group.emoji.isEmpty ? "🗂️" : group.emoji) \(group.name)")
@@ -206,20 +201,7 @@ private struct ChannelsPage: View {
                 }
             }
         }
-        .alert(addingTitle, isPresented: Binding(get: { adding != nil }, set: { if !$0 { adding = nil } })) {
-            TextField("Name", text: $name)
-            Button("Add") {
-                switch adding {
-                case .group: store.addGroup(name: name, emoji: "")
-                case .channel(let g): store.addChannel(group: g, name: name)
-                case nil: break
-                }
-                adding = nil
-            }
-            Button("Cancel", role: .cancel) { adding = nil }
-        } message: {
-            if case .channel = adding { Text("It gets its own folder on your laptop.") }
-        }
+        .sheet(item: $adding) { NewItemSheet(item: $0) }
         .alert("Rename group", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $name)
             Button("Save") {
@@ -233,13 +215,6 @@ private struct ChannelsPage: View {
         }
     }
 
-    private var addingTitle: String {
-        switch adding {
-        case .group: "New group"
-        case .channel: "New channel"
-        case nil: ""
-        }
-    }
 }
 
 /// Settings kept on this phone only.

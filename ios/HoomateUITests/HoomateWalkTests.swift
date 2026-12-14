@@ -45,6 +45,19 @@ final class HoomateWalkTests: XCTestCase {
         app.buttons["nav.edit"].tap()
         expect(app.buttons["edit.newgroup"], "New group in Edit")
         shot(app, "01b-workspace-edit-light")
+
+        // 01c New group: a name, an emoji from the grid, and Create; the laptop adds it.
+        app.buttons["edit.newgroup"].tap()
+        let newName = app.textFields["new.name"]
+        expect(newName, "the new group's name field")
+        newName.tap()
+        newName.typeText("Side projects")
+        app.buttons["new.emoji:💡"].firstMatch.tap()
+        shot(app, "01c-new-group-light")
+        app.buttons["new.create"].tap()
+        expect(
+            app.buttons.matching(NSPredicate(format: "label == %@", "Side projects")).firstMatch,
+            "the new group on the workspace", timeout: 10)
         app.buttons["nav.edit"].tap()
 
         // 02 Home: its own feed, with every channel's asks and results.

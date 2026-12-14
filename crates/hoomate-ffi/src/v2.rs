@@ -341,9 +341,7 @@ mod tests {
             folder: String::new(),
             home,
             session: None,
-            emoji: String::new(),
-            description: String::new(),
-            ask: None,
+            ..Default::default()
         };
         Workspace::from_snapshot(
             0,
@@ -352,7 +350,7 @@ mod tests {
                 groups: vec![Group {
                     id: "g".into(),
                     name: "g".into(),
-                    emoji: String::new(),
+                    ..Default::default()
                 }],
                 channels: vec![ch("home", true), ch("garden", false)],
                 tasks: vec![
@@ -361,6 +359,7 @@ mod tests {
                     task("stopped", TaskState::Working, None),
                 ],
                 messages: vec![],
+                ..Default::default()
             },
         )
     }

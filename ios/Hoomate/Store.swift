@@ -318,8 +318,8 @@ final class Store {
     }
 
     @discardableResult
-    func addChannel(group: String, name: String) -> Bool {
-        run { try $0.addChannel(groupId: group, name: name) }
+    func addChannel(group: String, name: String, emoji: String = "") -> Bool {
+        run { try $0.addChannel(groupId: group, name: name, emoji: emoji) }
     }
 
     /// Asks the host for the channel's AGENTS.md; it lands in `instructions`.
