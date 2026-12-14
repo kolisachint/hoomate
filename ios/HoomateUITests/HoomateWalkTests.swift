@@ -43,6 +43,7 @@ final class HoomateWalkTests: XCTestCase {
 
         // 01b Edit: ⋯ menus on groups and channels, and New group.
         app.buttons["nav.edit"].tap()
+        scrollTo(app, app.buttons["edit.newgroup"])
         expect(app.buttons["edit.newgroup"], "New group in Edit")
         shot(app, "01b-workspace-edit-light")
 
@@ -59,6 +60,7 @@ final class HoomateWalkTests: XCTestCase {
             app.buttons.matching(NSPredicate(format: "label == %@", "Side projects")).firstMatch,
             "the new group on the workspace", timeout: 10)
         app.buttons["nav.edit"].tap()
+        for _ in 0..<3 { app.swipeDown() }
 
         // 02 Home: its own feed, with every channel's asks and results.
         app.buttons["row.home"].tap()
@@ -175,6 +177,15 @@ final class HoomateWalkTests: XCTestCase {
     /// The navigation bar's Back button.
     private func back(_ app: XCUIApplication) {
         app.navigationBars.buttons.element(boundBy: 0).tap()
+    }
+
+    /// Swipes up until a row the List has not built yet exists, at most six times.
+    private func scrollTo(_ app: XCUIApplication, _ element: XCUIElement) {
+        var tries = 0
+        while !element.waitForExistence(timeout: 1) && tries < 6 {
+            app.swipeUp()
+            tries += 1
+        }
     }
 
     private func expect(
