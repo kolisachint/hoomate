@@ -79,6 +79,22 @@ impl Field {
         &self.line.text
     }
 
+    /// Replaces the text (cursor at the end), keeping a multi-line field multi-line.
+    pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.line = if self.line.multiline {
+            Line::multiline(text)
+        } else {
+            Line::new(text)
+        };
+        cx.notify();
+    }
+
+    /// Several lines: Enter starts a new line instead of confirming (Settings' instructions).
+    pub fn multiline(mut self) -> Self {
+        self.line = Line::multiline(std::mem::take(&mut self.line.text));
+        self
+    }
+
     /// One line that scrolls to keep the cursor in sight: a long search never makes its bar grow.
     pub fn scrolling(mut self) -> Self {
         self.scrolls = true;
@@ -205,7 +221,14 @@ impl Render for Field {
             // The palette's keys (Enter confirms, Escape gives up) and those of a line.
             .key_context("Field Line")
             .track_focus(&self.focus)
-            .on_action(cx.listener(|_, _: &Confirm, _, cx| cx.emit(FieldEvent::Done)))
+            .on_action(cx.listener(|this, _: &Confirm, _, cx| {
+                if this.line.multiline {
+                    this.line.insert("\n");
+                    this.changed(cx);
+                } else {
+                    cx.emit(FieldEvent::Done);
+                }
+            }))
             .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.emit(FieldEvent::Cancel)))
             // A click in the text puts the cursor there.
             .on_mouse_down(

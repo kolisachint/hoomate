@@ -1,0 +1,137 @@
+//! System notifications on this machine when a task changes state, by the toggles and quiet
+//! hours in Settings › Notifications. The host's ntfy alerts to the iPhone are separate.
+
+use hoomate_core::Workspace;
+use hoomate_protocol::TaskState;
+
+use crate::device::Notify;
+
+/// One notification: a title and a line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub title: String,
+    pub body: String,
+}
+
+/// What changed from `old` to `new` that the person asked to hear about, at `minute` after
+/// midnight. Nothing on the first look at a workspace (a fresh connection is not news).
+pub fn notices(old: &Workspace, new: &Workspace, n: &Notify, minute: u16) -> Vec<Notice> {
+    if old.workstation.is_none() || n.quiet.is_some_and(|q| q.contains(minute)) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for t in new.tasks() {
+        let before = old.task(&t.id).map(|o| o.state);
+        if before == Some(t.state) {
+            continue;
+        }
+        let (on, mark, line) = match t.state {
+            TaskState::Working if before.is_none() => (n.started, "🔄", "Started".to_string()),
+            TaskState::Working => continue,
+            TaskState::NeedsYou => (
+                n.needs_you,
+                "🙋",
+                t.ask
+                    .as_ref()
+                    .map(|a| a.question.clone())
+                    .unwrap_or_else(|| "Needs you".into()),
+            ),
+            TaskState::Stopped => (n.stopped, "⏸️", "Stopped".to_string()),
+            TaskState::Done => (n.done, "✅", "Done".to_string()),
+        };
+        if on {
+            out.push(Notice {
+                title: format!("{mark} {}", t.title),
+                body: line,
+            });
+        }
+    }
+    out
+}
+
+/// The local time as minutes after midnight.
+pub fn local_minute() -> u16 {
+    let now = jiff::Zoned::now();
+    (now.hour() as u16) * 60 + now.minute() as u16
+}
+
+/// Shows them, off the UI thread (the system call can block).
+pub fn show(notices: Vec<Notice>) {
+    if notices.is_empty() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("hoomate-notify".into())
+        .spawn(move || {
+            for n in notices {
+                if let Err(e) = notify_rust::Notification::new()
+                    .appname("hoomate")
+                    .summary(&n.title)
+                    .body(&n.body)
+                    .show()
+                {
+                    eprintln!("hoomate-desktop: could not show a notification: {e}");
+                    return;
+                }
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use hoomate_protocol::{Change, Task, Workstation};
+
+    use super::*;
+
+    fn ws(tasks: &[(&str, TaskState)]) -> Workspace {
+        let mut w = Workspace::default();
+        w.apply_unchecked(Change::Workstation {
+            workstation: Workstation {
+                id: "w1".into(),
+                name: "laptop".into(),
+            },
+        });
+        for (id, state) in tasks {
+            w.apply_unchecked(Change::Task {
+                task: Task {
+                    id: (*id).into(),
+                    channel_id: "c1".into(),
+                    title: format!("Task {id}"),
+                    state: *state,
+                    summary: String::new(),
+                    ask: None,
+                    steps: Vec::new(),
+                    session: None,
+                    created_at: 1,
+                    updated_at: 1,
+                },
+            });
+        }
+        w
+    }
+
+    #[test]
+    fn toggles_and_quiet_hours_decide() {
+        let n = Notify::default();
+        let old = ws(&[("t1", TaskState::Working), ("t2", TaskState::Working)]);
+        let new = ws(&[
+            ("t1", TaskState::Done),
+            ("t2", TaskState::Working),
+            ("t3", TaskState::Working),
+        ]);
+        let noon = 12 * 60;
+        let got = notices(&old, &new, &n, noon);
+        assert_eq!(got.len(), 1, "started is off by default");
+        assert_eq!(got[0].title, "✅ Task t1");
+        let started = Notify {
+            started: true,
+            ..n.clone()
+        };
+        assert_eq!(notices(&old, &new, &started, noon).len(), 2);
+        assert!(
+            notices(&old, &new, &n, 23 * 60).is_empty(),
+            "quiet at night"
+        );
+        assert!(notices(&Workspace::default(), &new, &n, noon).is_empty());
+    }
+}

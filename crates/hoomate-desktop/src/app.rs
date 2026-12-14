@@ -33,6 +33,7 @@ use hoomate_protocol::{Ask, Author, ClientMessage, Message, OptionStyle, Place, 
 use crate::chrome::{self, BAND, LIGHTS_ROOM, PILL_ROOM, Tip};
 #[path = "palette.rs"]
 mod palette;
+use crate::device::DeviceSettings;
 use crate::field::{Field, FieldEvent};
 use crate::theme::Theme;
 use palette::{OpenPalette, PaletteState};
@@ -139,7 +140,7 @@ enum Pane {
 
 impl Hoomate {
     pub fn new(pairing: Option<Pairing>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let theme = Theme::for_appearance(window.appearance());
+        let theme = crate::theme::current(window, cx);
         let composer = cx.new(|cx| {
             Field::new("", theme, cx)
                 .placeholder("Ask, or /task to start one, /new for a fresh chat…")
@@ -192,7 +193,14 @@ impl Hoomate {
         )
         .detach();
         cx.observe_window_appearance(window, |this, window, cx| {
-            this.set_theme(Theme::for_appearance(window.appearance()), cx);
+            this.set_theme(crate::theme::current(window, cx), cx);
+        })
+        .detach();
+        // Settings › Appearance: theme, text size, density, emoji, tasks in the sidebar.
+        cx.observe_global_in::<DeviceSettings>(window, |this, window, cx| {
+            this.set_theme(crate::theme::current(window, cx), cx);
+            this.tree.hide_tasks = !cx.global::<DeviceSettings>().show_tasks_in_sidebar;
+            cx.notify();
         })
         .detach();
 
@@ -201,7 +209,10 @@ impl Hoomate {
             client: None,
             ws: Workspace::default(),
             status: Status::Connecting,
-            tree: TreeState::default(),
+            tree: TreeState {
+                hide_tasks: !cx.global::<DeviceSettings>().show_tasks_in_sidebar,
+                ..TreeState::default()
+            },
             channel: None,
             task: None,
             show_sidebar: true,
@@ -268,8 +279,9 @@ impl Hoomate {
         self.client = Some(Client::start(
             p,
             format!("hoomate-desktop {} ({os})", env!("CARGO_PKG_VERSION")),
-            Box::new(|_| {}),
+            crate::settings::listener(),
         ));
+        crate::settings::set_client(self.client.clone());
         self.status = Status::Connecting;
     }
 
@@ -306,6 +318,13 @@ impl Hoomate {
                 };
                 let feed = grew(self.channel.clone().map(Place::Channel), &self.ws, &ws);
                 let thread = grew(self.task.clone().map(Place::Task), &self.ws, &ws);
+                let notify = &cx.global::<DeviceSettings>().notify;
+                crate::notify::show(crate::notify::notices(
+                    &self.ws,
+                    &ws,
+                    notify,
+                    crate::notify::local_minute(),
+                ));
                 self.ws = ws;
                 if self.channel.is_none() {
                     self.channel = self.ws.home().map(|c| c.id.clone());
@@ -517,6 +536,16 @@ fn state_color(t: Theme, s: TaskState) -> Hsla {
         TaskState::NeedsYou => t.amber,
         TaskState::Stopped => t.red,
         TaskState::Done => t.green,
+    }
+}
+
+/// A task's state as emoji (Settings › Appearance › Use emoji for states).
+fn state_emoji(s: TaskState) -> &'static str {
+    match s {
+        TaskState::Working => "🔄",
+        TaskState::NeedsYou => "🙋",
+        TaskState::Stopped => "⏸️",
+        TaskState::Done => "✅",
     }
 }
 
@@ -819,10 +848,19 @@ impl Hoomate {
                         this.fold_row(fold_id.clone(), cx);
                     }))
             });
+        let device = cx.global::<DeviceSettings>();
+        let (emoji_states, row_height) = (device.emoji_states, device.row_height());
+        let named = (!row.emoji.is_empty()).then(|| {
+            div()
+                .flex_none()
+                .text_sm()
+                .child(row.emoji.clone())
+                .into_any_element()
+        });
         let (label_color, weight, icon) = match row.kind {
-            RowKind::Home => (t.text, FontWeight::MEDIUM, None),
-            RowKind::Group => (t.muted, FontWeight::SEMIBOLD, None),
-            RowKind::Channel => (t.text, FontWeight::MEDIUM, None),
+            RowKind::Home => (t.text, FontWeight::MEDIUM, named),
+            RowKind::Group => (t.muted, FontWeight::SEMIBOLD, named),
+            RowKind::Channel => (t.text, FontWeight::MEDIUM, named),
             RowKind::Task(s) => (
                 if s == TaskState::Done {
                     t.muted
@@ -830,7 +868,15 @@ impl Hoomate {
                     t.text
                 },
                 FontWeight::NORMAL,
-                Some(dot(state_color(t, s), s != TaskState::Done)),
+                Some(if emoji_states {
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .child(state_emoji(s))
+                        .into_any_element()
+                } else {
+                    dot(state_color(t, s), s != TaskState::Done).into_any_element()
+                }),
             ),
             RowKind::Done { .. } => (t.muted, FontWeight::NORMAL, None),
         };
@@ -848,7 +894,7 @@ impl Hoomate {
         let r = row.clone();
         div()
             .id(("row", i))
-            .h(px(30.))
+            .h(row_height)
             .pl(indent)
             .pr(px(8.))
             .flex()
@@ -1469,6 +1515,7 @@ impl Hoomate {
 impl Render for Hoomate {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
+        window.set_rem_size(cx.global::<DeviceSettings>().rem());
         let needs_pairing = self.client.is_none()
             || (matches!(self.status, Status::Refused { .. }) && self.ws.workstation.is_none());
         let task = self.task.as_ref().and_then(|id| self.ws.task(id)).cloned();
