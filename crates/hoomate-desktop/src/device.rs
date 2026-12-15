@@ -48,6 +48,13 @@ pub struct Notify {
     pub morning: Option<u16>,
 }
 
+impl Notify {
+    /// The hour the morning line in Home starts (it shows until noon); None: off.
+    pub fn morning_hour(&self) -> Option<u8> {
+        self.morning.map(|m| (m / 60).min(23) as u8)
+    }
+}
+
 impl Default for Notify {
     fn default() -> Self {
         Notify {
@@ -167,6 +174,7 @@ mod tests {
             })
         );
         assert_eq!(d.notify.morning, Some(8 * 60));
+        assert_eq!(d.notify.morning_hour(), Some(8));
         let partial: DeviceSettings =
             serde_json::from_str(r#"{"density":"compact","notify":{"started":true}}"#).unwrap();
         assert_eq!(partial.density, Density::Compact);

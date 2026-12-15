@@ -1,11 +1,10 @@
 //! The right pane: one task, looked at closely. The band (state, title, Stop, Close task), where
 //! the task stands (its ask, its stop, or its result), the checklist with hoocode's marks
-//! (✓ ◉ ○ ⊗), the conversation with the worker with tool activity folded, a reply field that goes
-//! straight to the task's session, and the line to open that session in hoocode.
+//! (✓ ◉ ○ ⊗), the conversation with the worker with tool activity folded, and a reply field
+//! that goes to this task's agent. No commands or session lines here: ⋯ › Copy session line
+//! copies it.
 
-use gpui::{
-    AnyElement, ClickEvent, ClipboardItem, Context, FontWeight, IntoElement, div, prelude::*, px,
-};
+use gpui::{AnyElement, ClickEvent, Context, FontWeight, IntoElement, div, prelude::*, px};
 use hoomate_core::feed::{self, AskOwner, Block};
 use hoomate_core::sidebar::state_emoji;
 use hoomate_protocol::{
@@ -34,56 +33,6 @@ fn section_label(text: impl Into<gpui::SharedString>, t: crate::theme::Theme) ->
 }
 
 impl Hoomate {
-    /// The line that opens the task's session in hoocode, with a copy button.
-    fn session_box(&self, cmd: String, copied: bool, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(section_label("SESSION", t))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .pl(px(10.))
-                    .pr(px(4.))
-                    .py(px(4.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(t.border)
-                    .bg(t.panel)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .font_family(mono())
-                            .text_color(t.muted)
-                            .child(format!("$ {cmd}")),
-                    )
-                    .child(
-                        chrome::icon_button(
-                            "copy-session",
-                            if copied { "check.svg" } else { "copy.svg" },
-                            false,
-                            "Copy the session line",
-                            t,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _: &ClickEvent, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));
-                                this.copied = true;
-                                cx.notify();
-                            },
-                        )),
-                    ),
-            )
-            .into_any_element()
-    }
-
     /// The colour of the task's state word: amber waits on you, accent works, red failed.
     fn state_color(&self, task: &Task) -> gpui::Hsla {
         let t = self.theme;
@@ -367,9 +316,6 @@ impl Hoomate {
                 .map(|(_, d)| d.to_vec())
                 .unwrap_or_default()
         };
-        let session = task.session.as_ref().map(|s| s.open_command());
-        let session_id = task.session.as_ref().map(|s| s.id.clone());
-        let copied = self.copied;
         let (stop_id, close_id, menu_id) = (task.id.clone(), task.id.clone(), task.id.clone());
         let stoppable = matches!(task.state, TaskState::Working | TaskState::NeedsYou);
         let wide = !self.show_channel;
@@ -529,9 +475,6 @@ impl Hoomate {
                                                 ))
                                                 .child(convo),
                                         )
-                                    })
-                                    .when_some(session, |d, cmd| {
-                                        d.child(self.session_box(cmd, copied, cx))
                                     }),
                             ),
                     )
@@ -541,7 +484,7 @@ impl Hoomate {
                         t,
                     )),
             )
-            // The reply goes straight to the task's session.
+            // The reply goes to this task's agent.
             .child(
                 div().px(px(16.)).pt(px(8.)).pb(px(12.)).child(
                     div()
@@ -571,10 +514,7 @@ impl Hoomate {
                                         .truncate()
                                         .text_xs()
                                         .text_color(t.muted)
-                                        .child(match session_id {
-                                            Some(id) => format!("Goes straight to session {id}"),
-                                            None => "Goes to the worker once it starts".into(),
-                                        }),
+                                        .child("Goes to this task's agent"),
                                 )
                                 .child(self.button(
                                     "reply",

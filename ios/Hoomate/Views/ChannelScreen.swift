@@ -1,15 +1,6 @@
 import HoomateCore
 import SwiftUI
 
-/// One row of a channel's feed: the message and the channel it came from (Home mixes them).
-private struct Row: Identifiable {
-    let channelId: String
-    let channelName: String
-    let channelEmoji: String
-    let message: MessageInfo
-    var id: String { message.id }
-}
-
 /// A channel, as the v2 prototype draws it: the agent's feed with items that carry their own
 /// buttons, the Active tray, and the composer with its "Who decides" menu and Reply.
 struct ChannelScreen: View {
@@ -19,10 +10,13 @@ struct ChannelScreen: View {
     @State private var mode: ComposeMode = .auto
     /// The task the next message goes to (↩ Reply on an item, or a tray chip's Reply).
     @State private var replyTo: String?
+    /// Activity blocks the person unfolded.
+    @State private var unfolded: Set<String> = []
 
     var body: some View {
         let channel = store.channel(channelId)
-        let rows = rows(channel)
+        let blocks = store.feedBlocks(channelId)
+        let morning = channel?.home == true ? store.morningLine : nil
         let actions = FeedActions(
             openTask: { path.append(.task($0)) },
             replyTo: { replyTo = $0 },
@@ -30,27 +24,38 @@ struct ChannelScreen: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
-                    if rows.isEmpty {
+                    if let morning {
+                        Text(morning)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("home.morning")
+                    }
+                    if blocks.isEmpty {
                         Text(
                             "Ask anything here. The channel agent answers small things itself and starts a task for bigger work."
                         )
                         .foregroundStyle(.secondary)
                         .padding(.top, 24)
                     }
-                    ForEach(rows) { row in
-                        FeedRow(
-                            channelId: row.channelId, channelName: row.channelName,
-                            channelEmoji: row.channelEmoji, message: row.message,
-                            showChannel: row.channelId != channelId, actions: actions
-                        )
-                        .id(row.id)
+                    ForEach(blocks, id: \.id) { block in
+                        if block.activity {
+                            let open = unfolded.contains(block.id)
+                            ActivityFold(summary: block.summary, open: open) {
+                                if open { _ = unfolded.remove(block.id) } else { _ = unfolded.insert(block.id) }
+                            } lines: {
+                                ForEach(block.entries, id: \.message.id) { row($0, actions) }
+                            }
+                        } else {
+                            ForEach(block.entries, id: \.message.id) { row($0, actions) }
+                        }
                     }
+                    Color.clear.frame(height: 1).id("end")
                 }
                 .padding(16)
             }
             .defaultScrollAnchor(.bottom)
-            .onChange(of: rows.last?.id) { _, last in
-                if let last { withAnimation { proxy.scrollTo(last, anchor: .bottom) } }
+            .onChange(of: blocks.last?.entries.last?.message.id) { _, last in
+                if last != nil { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
@@ -80,19 +85,14 @@ struct ChannelScreen: View {
         }
     }
 
-    private func rows(_ channel: ChannelInfo?) -> [Row] {
-        if channel?.home == true {
-            return store.homeFeed.map {
-                Row(
-                    channelId: $0.channelId, channelName: $0.channelName,
-                    channelEmoji: $0.channelEmoji, message: $0.message)
-            }
-        }
-        let name = channel?.name ?? ""
-        let emoji = channel?.emoji ?? "📁"
-        return store.feed(channelId).map {
-            Row(channelId: channelId, channelName: name, channelEmoji: emoji, message: $0)
-        }
+    /// One feed entry; in Home, entries from other channels say where they came from.
+    private func row(_ entry: FeedEntry, _ actions: FeedActions) -> some View {
+        FeedRow(
+            channelId: entry.channelId, channelName: entry.channelName,
+            channelEmoji: entry.channelEmoji, message: entry.message,
+            showChannel: entry.channelId != channelId, actions: actions
+        )
+        .id(entry.message.id)
     }
 
     @ViewBuilder private func bottom(_ channel: ChannelInfo?) -> some View {

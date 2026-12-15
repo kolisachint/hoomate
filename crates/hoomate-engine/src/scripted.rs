@@ -7,7 +7,7 @@ use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Duration;
 
-use hoomate_protocol::{Ask, AskKind, AskOption, Document, OptionStyle, SessionRef};
+use hoomate_protocol::{Ask, AskKind, AskOption, Document, OptionStyle, SessionRef, Step};
 use serde_json::json;
 
 use crate::{ANSWER_ONLY, ASK_FIRST};
@@ -84,6 +84,23 @@ impl ScriptedEngine {
                 task_id: t.clone(),
                 text: "Read the channel's notes".into(),
             },
+            EngineEvent::Plan {
+                task_id: t.clone(),
+                steps: vec![
+                    Step {
+                        text: "Read the channel's notes".into(),
+                        done: true,
+                    },
+                    Step {
+                        text: "Write a first draft".into(),
+                        done: true,
+                    },
+                    Step {
+                        text: "Save the plan and notes".into(),
+                        done: false,
+                    },
+                ],
+            },
             EngineEvent::Said {
                 task_id: t.clone(),
                 text: format!("I have a first draft for \"{}\".", brief.title),
@@ -93,7 +110,7 @@ impl ScriptedEngine {
                 ask: Ask {
                     id: ask_id,
                     kind: AskKind::Approval,
-                    question: "Change these files?".into(),
+                    question: "Save the plan and notes: OK to change these files?".into(),
                     detail: format!("Write notes.md and plan.md in {}", brief.folder),
                     options: approval_options(),
                 },
@@ -310,6 +327,23 @@ impl Engine for ScriptedEngine {
                     task_id: t.clone(),
                     text: "Changed 2 files: notes.md, plan.md".into(),
                 },
+                EngineEvent::Plan {
+                    task_id: t.clone(),
+                    steps: vec![
+                        Step {
+                            text: "Read the channel's notes".into(),
+                            done: true,
+                        },
+                        Step {
+                            text: "Write a first draft".into(),
+                            done: true,
+                        },
+                        Step {
+                            text: "Save the plan and notes".into(),
+                            done: true,
+                        },
+                    ],
+                },
                 EngineEvent::Wrote {
                     task_id: t.clone(),
                     files: vec![Document {
@@ -377,8 +411,8 @@ mod tests {
         })
         .unwrap();
         let got: Vec<_> = rx.try_iter().collect();
-        assert_eq!(got.len(), 4);
-        let EngineEvent::Asks { ask, .. } = &got[3] else {
+        assert_eq!(got.len(), 5);
+        let EngineEvent::Asks { ask, .. } = &got[4] else {
             panic!()
         };
         e.answer("t", &ask.id, APPROVE).unwrap();

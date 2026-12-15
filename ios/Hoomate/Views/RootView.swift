@@ -90,8 +90,8 @@ struct ConnectionBanner: View {
             EmptyView()
         case .connecting:
             banner("Connecting to your laptop…", color: .secondary)
-        case .offline(let reason):
-            banner("Offline: \(reason). Trying again.", color: Palette.needsYou)
+        case .offline:
+            banner("Offline. What you type stays here until the laptop is back.", color: Palette.needsYou)
         case .refused(let reason):
             HStack {
                 Text("The host said no: \(reason)")

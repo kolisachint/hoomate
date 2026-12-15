@@ -4,7 +4,8 @@ import UIKit
 
 /// A task, as the v2 prototype draws it: where it stands, the card for its state (the ask, the
 /// stop with Resume and Restart, or the result with Close and Reopen), its progress with
-/// hoocode's glyphs, the conversation with the worker, and the line that opens its session.
+/// hoocode's glyphs, and the conversation with the worker. Plain words only: the session line
+/// is not shown here (⋯ › Copy session line still copies it).
 struct TaskScreen: View {
     @Environment(Store.self) private var store
     let taskId: String
@@ -55,10 +56,6 @@ struct TaskScreen: View {
                     if !blocks.isEmpty {
                         conversation(blocks, of: task)
                     }
-                    if let command = task.sessionCommand {
-                        SessionLine(title: "Session", command: command)
-                            .accessibilityIdentifier("task.session")
-                    }
                 }
                 .padding(16)
                 Color.clear.frame(height: 1).id("end")
@@ -70,10 +67,16 @@ struct TaskScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Composer(placeholder: placeholder(task)) { store.reply(task: task.id, text: $0, files: $1) }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(.bar)
+            VStack(alignment: .leading, spacing: 4) {
+                Composer(placeholder: placeholder(task)) { store.reply(task: task.id, text: $0, files: $1) }
+                Text("Goes to this task's agent")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("task.replyhint")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(.bar)
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -185,7 +188,7 @@ struct TaskScreen: View {
                 if block.activity {
                     let open = unfolded.contains(block.id)
                     Button {
-                        if open { unfolded.remove(block.id) } else { unfolded.insert(block.id) }
+                        if open { _ = unfolded.remove(block.id) } else { _ = unfolded.insert(block.id) }
                     } label: {
                         Text("\(open ? "▾" : "▸") Activity · \(block.summary)")
                             .font(.footnote)

@@ -30,6 +30,12 @@ final class Store {
         didSet { UserDefaults.standard.set(theme, forKey: "theme") }
     }
 
+    /// Notifications › "Morning line in Home": the hour it starts showing (7, 8 or 9), or -1 for
+    /// Off. Kept on this phone only; 08:00 by default.
+    var morningHour: Int = UserDefaults.standard.object(forKey: "morningHour") as? Int ?? 8 {
+        didSet { UserDefaults.standard.set(morningHour, forKey: "morningHour") }
+    }
+
     /// The colour scheme to draw in: the UI walk's forced one, else the phone's Theme setting.
     var scheme: ColorScheme? {
         if let forced = Store.forcedScheme { return forced }
@@ -168,6 +174,15 @@ final class Store {
         return client?.homeLine() ?? ""
     }
 
+    /// Home's morning line ("Good morning. 2 need you, …"), from the chosen hour until noon on
+    /// this phone's clock; nil when it does not show now.
+    var morningLine: String? {
+        _ = revision
+        let hour = Calendar.current.component(.hour, from: Date())
+        let chosen: UInt8? = morningHour < 0 ? nil : UInt8(clamping: morningHour)
+        return client?.morningLine(chosenHour: chosen, hour: UInt8(clamping: hour))
+    }
+
     var home: ChannelInfo? {
         channels.first { $0.home }
     }
@@ -227,6 +242,12 @@ final class Store {
     func task(_ id: String) -> TaskInfo? {
         _ = revision
         return client?.task(taskId: id)
+    }
+
+    /// A channel's feed (Home's mixed feed for Home), with runs of activity folded.
+    func feedBlocks(_ channelId: String) -> [FeedBlock] {
+        _ = revision
+        return client?.feedBlocks(channelId: channelId) ?? []
     }
 
     func feed(_ channelId: String) -> [MessageInfo] {
@@ -349,8 +370,8 @@ final class Store {
     }
 
     @discardableResult
-    func addChannel(group: String, name: String, emoji: String = "") -> Bool {
-        run { try $0.addChannel(groupId: group, name: name, emoji: emoji, description: "") }
+    func addChannel(group: String, name: String, emoji: String = "", description: String = "") -> Bool {
+        run { try $0.addChannel(groupId: group, name: name, emoji: emoji, description: description) }
     }
 
     // MARK: Row menus (the same lines as the Mac's, from the shared reorganise rules)

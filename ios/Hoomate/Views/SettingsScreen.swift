@@ -1,5 +1,6 @@
 import HoomateCore
 import SwiftUI
+import UIKit
 
 /// One page in Settings, from the core's list (the Mac adds General and Keyboard).
 struct SettingsSection: Identifiable {
@@ -271,6 +272,9 @@ private struct HostSettingsPage: View {
             } else {
                 Text("Waiting for your laptop's settings.").foregroundStyle(.secondary)
             }
+            if sectionId == "notifications" {
+                MorningLineSection()
+            }
         }
         .onAppear(perform: load)
         .onChange(of: store.revision) { _, _ in
@@ -428,6 +432,24 @@ private struct HostSettingsPage: View {
     }
 }
 
+/// Notifications › Morning line in Home: kept on this phone only.
+private struct MorningLineSection: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        @Bindable var store = store
+        Section {
+            Picker("Morning line in Home", selection: $store.morningHour) {
+                Text("Off").tag(-1)
+                ForEach([7, 8, 9], id: \.self) { hour in Text("0\(hour):00").tag(hour) }
+            }
+            .accessibilityIdentifier("settings.morning")
+        } footer: {
+            Text("Home starts with how your tasks stand, from this time until noon. Kept on this phone only.")
+        }
+    }
+}
+
 /// A setting's words with a grey line of help under them.
 private struct Labelled: View {
     let title: String
@@ -446,14 +468,16 @@ private struct Labelled: View {
     }
 }
 
-/// One channel's settings: name, emoji, group, folder, standing instructions, model, and
-/// archiving it.
+/// One channel's settings: name, emoji, description, group, folder, standing instructions,
+/// model, the line that opens its agent in hoocode, and archiving it.
 struct ChannelSettingsScreen: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
     let channelId: String
     @State private var name = ""
+    @State private var about = ""
     @State private var archiving = false
+    @State private var copied = false
 
     var body: some View {
         let edit = store.channelEdit(channelId)
@@ -469,6 +493,18 @@ struct ChannelSettingsScreen: View {
                                 store.save(e)
                             }
                             .accessibilityIdentifier("channelsettings.name")
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        TextField("What this channel is for", text: $about)
+                            .onSubmit {
+                                guard var e = store.channelEdit(channelId) else { return }
+                                e.description = about
+                                store.save(e)
+                            }
+                            .accessibilityIdentifier("channelsettings.description")
+                        Text("Description · shown under the channel name. Press Return to save.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                     Picker("Emoji", selection: binding(edit, \.emoji)) {
                         Text("📁 None").tag("")
@@ -496,6 +532,29 @@ struct ChannelSettingsScreen: View {
                         }
                     }
                     .accessibilityIdentifier("channelsettings.instructions")
+                }
+                if let command = store.channel(channelId)?.sessionCommand {
+                    Section {
+                        HStack(spacing: 8) {
+                            Text(command)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                                .textSelection(.enabled)
+                            Spacer()
+                            Button(copied ? "Copied" : "Copy") {
+                                UIPasteboard.general.string = command
+                                copied = true
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .accessibilityIdentifier("channelsettings.copysession")
+                        }
+                    } header: {
+                        Text("Open in hoocode")
+                    } footer: {
+                        Text("For people who use hoocode in a terminal.")
+                    }
                 }
                 Section {
                     Picker("Model", selection: binding(edit, \.model)) {
@@ -527,6 +586,7 @@ struct ChannelSettingsScreen: View {
         .accessibilityIdentifier("channelsettings")
         .onAppear {
             name = edit?.name ?? ""
+            about = edit?.description ?? ""
             store.readInstructions(channelId)
         }
         .confirmationDialog("Archive this channel?", isPresented: $archiving, titleVisibility: .visible) {

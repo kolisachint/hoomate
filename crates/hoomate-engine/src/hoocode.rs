@@ -173,6 +173,9 @@ impl Book {
         }
         self.turns.remove(task_id);
         self.used.remove(task_id);
+        // Its open asks and tool calls belong to the old thread: nothing can answer them now.
+        self.asks.retain(|_, o| o.task != task_id);
+        self.calls.retain(|_, (owner, _)| owner != task_id);
         gone
     }
 
@@ -196,6 +199,9 @@ pub const HOOCODE_MIN: (u32, u32, u32) = (1, 0, 12);
 /// The first hoocode with the `on-first-request` approval policy (Settings' "Ask once per
 /// task"). An older one gets `on-request` instead.
 pub const HOOCODE_ONCE: (u32, u32, u32) = (1, 0, 14);
+/// The first hoocode that gives a session's `developerInstructions` to the model. An older one
+/// takes them and drops them, so the first message carries them.
+pub const HOOCODE_INSTRUCTIONS: (u32, u32, u32) = (1, 0, 15);
 
 /// A hoocode's version, read from its `userAgent` ("hoocode/1.0.12 …"): the text and its
 /// numbers. `None` when the user agent carries no version.
@@ -261,6 +267,12 @@ pub struct HoocodeEngine {
 
 impl HoocodeEngine {
     /// Whether the hoocode last started takes `on-first-request`. Unknown: yes.
+    fn uses_instructions(&self) -> bool {
+        self.hoocode
+            .as_ref()
+            .is_some_and(|(_, v)| *v >= HOOCODE_INSTRUCTIONS)
+    }
+
     fn supports_once(&self) -> bool {
         self.hoocode
             .as_ref()
@@ -462,12 +474,15 @@ impl HoocodeEngine {
 
     /// Opens the conversation's session: reopens `brief.resume` when given (falling back to a
     /// new session if hoocode no longer has it), else starts a new one. Reports `Started`.
-    fn open(&mut self, brief: &TaskBrief) -> Result<(), EngineError> {
+    /// True when the session is new.
+    fn open(&mut self, brief: &TaskBrief) -> Result<bool, EngineError> {
         let conn = self.server(&brief.folder)?;
         // A channel agent reads and calls hoomate's tools; it never changes the folder. Its tools
         // and limits live in hoocode's memory only, so they go again with every resume.
         // Model, effort and (for a task) the approvals from Settings go the same way.
         let mut limits = session_params(brief, self.supports_once());
+        // hoocode keeps a session's instructions in memory only, so they go with every resume too.
+        limits["developerInstructions"] = json!(instructions(brief));
         if brief.role == Role::Coordinator
             && let Some(o) = limits.as_object_mut()
         {
@@ -490,7 +505,14 @@ impl HoocodeEngine {
         };
         let mut reopened = None;
         if let Some(thread) = brief.resume.as_deref().filter(|t| !t.is_empty()) {
-            match conn.request("thread/resume", with(json!({ "threadId": thread }))) {
+            let resume = with(json!({ "threadId": thread }));
+            let answer = match conn.request("thread/resume", resume.clone()) {
+                Err(e) if refuses_effort(&e) => {
+                    conn.request("thread/resume", without_effort(resume))
+                }
+                r => r,
+            };
+            match answer {
                 Ok(r) => reopened = Some(r),
                 Err(_) => {
                     let _ = self.events.send(EngineEvent::Did {
@@ -500,17 +522,20 @@ impl HoocodeEngine {
                 }
             }
         }
+        let fresh = reopened.is_none();
         let r = match reopened {
             Some(r) => r,
-            None => conn
-                .request(
-                    "thread/start",
-                    with(json!({
-                        "cwd": brief.folder,
-                        "developerInstructions": instructions(brief),
-                    })),
-                )
-                .map_err(EngineError)?,
+            None => {
+                let start = with(json!({ "cwd": brief.folder }));
+                match conn.request("thread/start", start.clone()) {
+                    // A model without reasoning efforts refuses Settings' effort: start on the
+                    // model's own instead of failing the task.
+                    Err(e) if refuses_effort(&e) => conn
+                        .request("thread/start", without_effort(start))
+                        .map_err(EngineError)?,
+                    r => r.map_err(EngineError)?,
+                }
+            }
         };
         let thread = r
             .pointer("/thread/id")
@@ -539,7 +564,7 @@ impl HoocodeEngine {
                 thread,
             },
         });
-        Ok(())
+        Ok(fresh)
     }
 }
 
@@ -619,7 +644,11 @@ fn role_instructions(brief: &TaskBrief) -> String {
     match brief.role {
         Role::Worker => format!(
             "You are the worker for one hoomate task, \"{}\". Work in this folder. \
-             When you need the person, ask one short question and stop.",
+             Before you use any other tool, call TodoWrite with your plan: three to seven steps, \
+             each a few plain words the person would understand (\"Read the order list\", not a \
+             command or a file path). Call TodoWrite again to mark each step done as you finish \
+             it, even for a small task. The person sees only that plan, not your commands. When \
+             you need the person, ask one short question and stop.",
             brief.title
         ),
         Role::Coordinator => format!(
@@ -659,8 +688,11 @@ impl Engine for HoocodeEngine {
 
     fn send(&mut self, brief: TaskBrief) -> Result<(), EngineError> {
         let known = lock(&self.book).threads.contains_key(&brief.task_id);
-        if !known {
-            self.open(&brief)?;
+        if !known && self.open(&brief)? && !self.uses_instructions() {
+            // hoocode before 1.0.15 takes `developerInstructions` but never gives them to the
+            // model, so a new session's first message carries them too.
+            let first = format!("{}\n\n---\n\n{}", instructions(&brief), brief.prompt);
+            return self.start_turn(&brief.task_id, &first);
         }
         self.start_turn(&brief.task_id, &brief.prompt)
     }
@@ -809,6 +841,11 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                         });
                     }
                 }
+                "turn/plan/updated" => {
+                    if let Some(steps) = plan_steps(&params) {
+                        send(EngineEvent::Plan { task_id, steps });
+                    }
+                }
                 "turn/completed" => {
                     {
                         let mut b = lock(book);
@@ -928,30 +965,27 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                         .get("command")
                         .and_then(Value::as_str)
                         .unwrap_or("a command");
+                    // The command is the detail, behind Show details; the question is plain.
                     let mut detail = format!("$ {cmd}");
                     if let Some(cwd) = params.get("cwd").and_then(Value::as_str) {
                         detail.push_str(&format!("\nin {cwd}"));
                     }
-                    if let Some(r) = params.get("reason").and_then(Value::as_str) {
-                        detail.push_str(&format!("\n{r}"));
-                    }
-                    ("Run this command?".to_string(), detail)
+                    let question = match reason_of(&params) {
+                        Some(r) => format!("{r}: OK to run a command for this?"),
+                        None => "OK to run a command on this machine?".to_string(),
+                    };
+                    (question, detail)
                 }
                 "item/fileChange/requestApproval" => {
-                    let mut detail = String::new();
-                    if let Some(r) = params.get("reason").and_then(Value::as_str) {
-                        detail.push_str(r);
-                    }
-                    if let Some(root) = params.get("grantRoot").and_then(Value::as_str) {
-                        if !detail.is_empty() {
-                            detail.push('\n');
-                        }
-                        detail.push_str(&format!("Files under {root}"));
-                    }
-                    if detail.is_empty() {
-                        detail = format!("Files in {folder}");
-                    }
-                    ("Change these files?".to_string(), detail)
+                    let detail = match params.get("grantRoot").and_then(Value::as_str) {
+                        Some(root) => format!("Files under {root}"),
+                        None => format!("Files in {folder}"),
+                    };
+                    let question = match reason_of(&params) {
+                        Some(r) => format!("{r}: OK to change these files?"),
+                        None => "OK to change files in this channel's folder?".to_string(),
+                    };
+                    (question, detail)
                 }
                 _ => return, // Unknown server requests are left unanswered by design: hoocode times them out.
             };
@@ -1061,6 +1095,48 @@ fn written(item: &Value) -> Option<(Vec<Document>, bool)> {
     }
 }
 
+/// Whether hoocode refused a session because the model has no such reasoning effort.
+fn refuses_effort(error: &str) -> bool {
+    error.contains("effort ") && error.contains("is not supported")
+}
+
+/// Session parameters without the reasoning effort, for a model that has none.
+fn without_effort(mut params: Value) -> Value {
+    if let Some(o) = params.as_object_mut() {
+        o.remove("effort");
+    }
+    params
+}
+
+/// An approval's reason, as the agent wrote it, without a closing full stop.
+fn reason_of(params: &Value) -> Option<String> {
+    let r = params.get("reason").and_then(Value::as_str)?.trim();
+    // hoocode's own wording names the tool and its arguments ("Allow: Write /path",
+    // "hoocode tool `x`"): that is detail, not a reason the person would read.
+    if r.starts_with("Allow:") || r.starts_with("hoocode tool") {
+        return None;
+    }
+    let r = r.trim_end_matches(['.', '?', '!']).trim();
+    (!r.is_empty()).then(|| r.to_string())
+}
+
+/// The steps of a `turn/plan/updated` notification: the agent's own to-do list. A step counts
+/// as done once hoocode marks it `completed`.
+fn plan_steps(params: &Value) -> Option<Vec<hoomate_protocol::Step>> {
+    let plan = params.get("plan").and_then(Value::as_array)?;
+    Some(
+        plan.iter()
+            .filter_map(|p| {
+                let text = p.get("step").and_then(Value::as_str)?.trim();
+                (!text.is_empty()).then(|| hoomate_protocol::Step {
+                    text: text.to_string(),
+                    done: p.get("status").and_then(Value::as_str) == Some("completed"),
+                })
+            })
+            .collect(),
+    )
+}
+
 /// A finished item as one line for the task's thread.
 fn describe_item(task_id: &str, item: &Value) -> Option<EngineEvent> {
     let task_id = task_id.to_string();
@@ -1113,6 +1189,25 @@ fn describe_item(task_id: &str, item: &Value) -> Option<EngineEvent> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn hoocodes_own_tool_wording_is_not_a_reason() {
+        let r = |t: &str| reason_of(&json!({ "reason": t }));
+        assert_eq!(r("Allow: Write /tmp/x/packing.md"), None);
+        assert_eq!(r("hoocode tool `task_start`"), None);
+        assert_eq!(
+            r("Save the plan and notes."),
+            Some("Save the plan and notes".into())
+        );
+    }
+
+    #[test]
+    fn an_unsupported_effort_is_recognised() {
+        assert!(super::refuses_effort(
+            "effort medium is not supported by mock-model; supported efforts: off"
+        ));
+        assert!(!super::refuses_effort("the turn failed"));
+    }
 
     #[test]
     fn an_old_hoocode_is_refused() {
@@ -1212,14 +1307,38 @@ mod tests {
             }
         );
 
+        // The agent's own plan becomes the task's checklist, in its words.
+        server.send(json!({"jsonrpc":"2.0","method":"turn/plan/updated","params":{"threadId":"th1","turnId":"u1",
+            "explanation":null,"plan":[{"step":"Find seed kits","status":"completed"},
+            {"step":"Write the list","status":"inProgress"},{"step":"  ","status":"pending"}]}}));
+        assert_eq!(
+            events.recv().unwrap(),
+            EngineEvent::Plan {
+                task_id: "t1".into(),
+                steps: vec![
+                    hoomate_protocol::Step {
+                        text: "Find seed kits".into(),
+                        done: true
+                    },
+                    hoomate_protocol::Step {
+                        text: "Write the list".into(),
+                        done: false
+                    },
+                ]
+            }
+        );
+
         server.send(json!({"jsonrpc":"2.0","id":7,"method":"item/fileChange/requestApproval",
             "params":{"threadId":"th1","turnId":"u1","itemId":"i2","startedAtMs":1,"reason":"Write seed-kits.md"}}));
         let EngineEvent::Asks { task_id, ask } = events.recv().unwrap() else {
             panic!("expected an ask")
         };
         assert_eq!(task_id, "t1");
-        assert_eq!(ask.question, "Change these files?");
-        assert_eq!(ask.detail, "Write seed-kits.md");
+        assert_eq!(
+            ask.question,
+            "Write seed-kits.md: OK to change these files?"
+        );
+        assert_eq!(ask.detail, "Files in /w/garden");
         eng.answer("t1", &ask.id, APPROVE_TASK).unwrap();
         let resp = server.next();
         assert_eq!(resp["id"], 7);
@@ -1416,8 +1535,14 @@ mod tests {
         assert_eq!(init["params"]["capabilities"]["requestUserInput"], true);
         let resume = s.next();
         assert_eq!(resume["method"], "thread/resume");
-        // A channel agent's tools and limits go with the resume too.
+        // A channel agent's tools, limits and instructions go with the resume too.
         assert_eq!(resume["params"]["dynamicTools"][0]["name"], "task_start");
+        assert!(
+            resume["params"]["developerInstructions"]
+                .as_str()
+                .unwrap()
+                .contains("task_start")
+        );
         assert_eq!(resume["params"]["sandbox"], "read-only");
         s.send(json!({"jsonrpc":"2.0","id":resume["id"],"error":{"code":-32600,"message":"no such thread"}}));
         let start = s.next();
@@ -1429,6 +1554,9 @@ mod tests {
         s.send(json!({"jsonrpc":"2.0","id":start["id"],"result":{"thread":{"id":"th2"}}}));
         let turn = s.next();
         assert_eq!(turn["method"], "turn/start");
+        // Before hoocode 1.0.15 developerInstructions are dropped, so a new session's first message has them.
+        let first = turn["params"]["input"][0]["text"].as_str().unwrap();
+        assert!(first.starts_with(said), "{first}");
         s.send(json!({"jsonrpc":"2.0","id":turn["id"],"result":{"turn":{"id":"u1"}}}));
         sender.join().unwrap().unwrap();
         assert_eq!(

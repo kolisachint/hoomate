@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed: plain agent to-dos and no code on the main screens, prototype v6.0 (2026-12-15)
+- A task's checklist is now the agent's own plan of 3 to 7 steps in plain words, ticked as it
+  goes; commands and file changes fold into **Activity · N steps**.
+- Approvals ask in plain words ("Save the plan and notes: OK to change these files?"); the
+  command or files are under **Show details**.
+- The task view no longer shows its session line; channel ⓘ opens Channel settings, which
+  gain a **Description** and **Open in hoocode**. New channels ask for a description too.
+- Home shows a morning line (how many need you, are working, stopped, done) from the chosen
+  morning hour until noon.
+- With **Every step**, each finished step posts once to the channel.
+- Closing or starting over a task that waits on you stops its agent; a reply on a task item
+  shows in the channel.
+- If the model refuses Settings' effort, the task starts on the model's own effort.
+- The agents get hoomate's instructions (make a plan, ask in plain words) on hoocode 1.0.15
+  and newer; with an older hoocode they come in the task's first message.
+- A new end-to-end check runs the real host and hoocode through groups, channels and a task
+  on every pull request; the design is in `docs/design/prototype/hoomate-v6.0.html`.
+
 ### Added: attach files to a message (2026-12-15)
 - 📎 in the channel and task composers on the desktop and the iPhone: pick files (or photos on
   the iPhone), see them as chips with ✕, and send them with or without words. 10 files at

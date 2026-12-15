@@ -124,6 +124,9 @@ pub struct Host {
     /// channel id -> tasks the agent started or messaged in its running turn, with the line
     /// that carries each one's card if the agent says nothing.
     cards: HashMap<String, Vec<(String, String)>>,
+    /// Tasks started over whose new session has not reported yet. The old session's last
+    /// events can still be on their way, so the task's events wait for its new `Started`.
+    restarting: std::collections::HashSet<String>,
     /// task id -> files it made since its last result: the ones hoocode named as results, else
     /// the ones it wrote.
     written: HashMap<String, Made>,
@@ -150,6 +153,7 @@ impl Host {
             settings: Settings::default(),
             queue: VecDeque::new(),
             cards: HashMap::new(),
+            restarting: Default::default(),
             written: HashMap::new(),
             settings_file: None,
             legacy_ntfy: None,
@@ -246,6 +250,12 @@ impl Host {
         let tasks: Vec<Task> = self.store.ws.tasks().to_vec();
         let mut requeue = Vec::new();
         for mut t in tasks {
+            // Before v0.1.12 the checklist was the agent's commands and file changes; it is
+            // now the agent's own plan, so those old lines go.
+            if t.steps.iter().any(|s| is_old_activity_step(&s.text)) {
+                t.steps.retain(|s| !is_old_activity_step(&s.text));
+                self.put_as_is(t.clone());
+            }
             match (&t.state, t.ask.as_ref().map(|a| a.kind)) {
                 // Before v0.2 a finished task asked for a review: now it is done.
                 (_, Some(AskKind::Review)) => {
@@ -570,8 +580,34 @@ impl Host {
                 task_id: Some(task_id),
                 attachments,
                 ..
+            } => {
+                // Reply on a task's item in the channel: the words show there, "↳ to" the
+                // task, and go on to its agent.
+                let t = self.task(&task_id)?;
+                if t.ask.as_ref().is_some_and(|a| a.kind == AskKind::Approval) {
+                    return Some(HostMessage::Refused {
+                        reason: format!(
+                            "{} is waiting for your approval. Answer it first, then reply.",
+                            t.title
+                        ),
+                    });
+                }
+                match self.save_files(&t.channel_id, &attachments) {
+                    Ok(files) => {
+                        if !text.trim().is_empty() {
+                            self.say(
+                                Place::Channel(t.channel_id.clone()),
+                                Author::You,
+                                text.trim(),
+                                Some(&task_id),
+                            );
+                        }
+                        self.reply(&task_id, &text, Author::You, &files)
+                    }
+                    Err(reason) => return Some(HostMessage::Refused { reason }),
+                }
             }
-            | ClientMessage::Reply {
+            ClientMessage::Reply {
                 task_id,
                 text,
                 attachments,
@@ -961,6 +997,9 @@ impl Host {
         t.state = TaskState::Stopped;
         t.ask = None;
         t.failure = None;
+        if t.summary == STARTING || t.summary == "Working on it." {
+            t.summary = "Stopped.".into();
+        }
         self.activity(task_id, note);
         self.item(
             &t,
@@ -986,7 +1025,8 @@ impl Host {
             if t.queued {
                 self.queue.retain(|b| b.task_id != task_id);
                 t.queued = false;
-            } else if t.state == TaskState::Working {
+            } else if matches!(t.state, TaskState::Working | TaskState::NeedsYou) {
+                // Its agent stops too, so no approval or turn is left behind it.
                 self.engine(EngineCmd::Stop {
                     task_id: task_id.into(),
                 });
@@ -1001,14 +1041,24 @@ impl Host {
         self.pump();
     }
 
-    /// Starts a stopped task over in a new session, from its first brief.
+    /// Starts an open task over in a new session, from its first brief. A task that still runs
+    /// or waits on you stops first; one waiting in line leaves the line.
     fn restart(&mut self, task_id: &str) {
-        let Some(mut t) = self.task(task_id).filter(|t| t.state == TaskState::Stopped) else {
+        let Some(mut t) = self.task(task_id).filter(|t| !t.closed) else {
             return;
         };
+        if t.queued {
+            self.queue.retain(|b| b.task_id != task_id);
+            t.queued = false;
+        } else if matches!(t.state, TaskState::Working | TaskState::NeedsYou) {
+            self.engine(EngineCmd::Stop {
+                task_id: task_id.into(),
+            });
+        }
         self.engine(EngineCmd::Forget {
             task_id: task_id.into(),
         });
+        self.restarting.insert(task_id.to_string());
         t.session = None;
         let mut brief = self.first_brief(&t);
         brief.resume = None;
@@ -1017,6 +1067,7 @@ impl Host {
         t.closed = false;
         t.summary = STARTING.into();
         t.steps.clear();
+        t.ask = None;
         self.settle_task_item(&t, "Started over.");
         self.activity(task_id, "You started this task over in a new session.");
         self.put(t);
@@ -1030,6 +1081,7 @@ impl Host {
             EngineEvent::Started { task_id, .. }
             | EngineEvent::Said { task_id, .. }
             | EngineEvent::Did { task_id, .. }
+            | EngineEvent::Plan { task_id, .. }
             | EngineEvent::Wrote { task_id, .. }
             | EngineEvent::Asks { task_id, .. }
             | EngineEvent::ToolCall { task_id, .. }
@@ -1040,6 +1092,14 @@ impl Host {
             let channel = channel.to_string();
             self.agent_event(&channel, e);
             return;
+        }
+        if self.restarting.contains(&key) {
+            if matches!(e, EngineEvent::Started { .. }) {
+                self.restarting.remove(&key);
+            } else {
+                // The old session's last words: the task has started over without them.
+                return;
+            }
         }
         match e {
             EngineEvent::Started { task_id, session } => {
@@ -1059,11 +1119,36 @@ impl Host {
                 }
             }
             EngineEvent::Did { task_id, text } => {
-                if let Some(mut t) = self.task(&task_id) {
+                if self.task(&task_id).is_some() {
+                    // Commands and file changes are the task's activity. Its checklist is the
+                    // agent's own plan, in plain words.
                     self.activity(&task_id, &text);
-                    t.steps.push(hoomate_protocol::Step { text, done: true });
-                    let keep = t.steps.len().saturating_sub(50);
-                    t.steps.drain(..keep);
+                }
+            }
+            EngineEvent::Plan { task_id, steps } => {
+                // A plan matters while the task runs; a late one must not change a finished task.
+                if let Some(mut t) = self.task(&task_id).filter(|t| {
+                    !t.closed && matches!(t.state, TaskState::Working | TaskState::NeedsYou)
+                }) {
+                    let every = self.store.ws.settings.agents.post
+                        == hoomate_protocol::PostToChannel::Everything;
+                    if every {
+                        let newly: Vec<String> = steps
+                            .iter()
+                            .filter(|s| s.done)
+                            .filter(|s| !t.steps.iter().any(|o| o.done && o.text == s.text))
+                            .map(|s| s.text.clone())
+                            .collect();
+                        for step in newly {
+                            self.say(
+                                Place::Channel(t.channel_id.clone()),
+                                Author::Activity,
+                                &format!("{step} · {}", t.title),
+                                Some(&task_id),
+                            );
+                        }
+                    }
+                    t.steps = steps;
                     self.put(t);
                 }
             }
@@ -1226,7 +1311,7 @@ impl Host {
                     self.say(place, Author::Activity, &text, None);
                 }
             }
-            EngineEvent::Wrote { .. } => {}
+            EngineEvent::Wrote { .. } | EngineEvent::Plan { .. } => {}
             EngineEvent::Asks { task_id, ask } => {
                 if ask.kind == AskKind::Approval {
                     // The agent only reads: changes are a task's work.
@@ -1235,15 +1320,8 @@ impl Host {
                         ask_id: ask.id,
                         option_id: DECLINE.into(),
                     });
-                    self.say(
-                        place,
-                        Author::Activity,
-                        &format!(
-                            "The channel agent asked \"{}\" and I said no: it only reads. Changes go to a task.",
-                            ask.question
-                        ),
-                        None,
-                    );
+                    // Quietly: the person needs no line about a request they never saw.
+                    let _ = place;
                     return;
                 }
                 self.alerts
@@ -1423,6 +1501,7 @@ impl Host {
             }
             return;
         }
+        self.restarting.remove(task_id);
         if let Some(mut t) = self.task(task_id) {
             if t.state != TaskState::Working {
                 // An answer or a stop that came too late changes nothing.
@@ -1530,6 +1609,13 @@ pub fn slug(name: &str) -> String {
 }
 
 mod reorganise;
+
+/// A checklist line that came from an agent's command or file change before v0.1.12.
+fn is_old_activity_step(text: &str) -> bool {
+    ["Ran ", "Changed ", "Error: ", "Declined:"]
+        .iter()
+        .any(|p| text.starts_with(p))
+}
 
 #[cfg(test)]
 mod tests;

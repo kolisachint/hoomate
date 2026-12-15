@@ -32,8 +32,15 @@ pub enum EngineEvent {
     },
     /// A finished message from the worker.
     Said { task_id: String, text: String },
-    /// A step the worker took: a command run, files changed.
+    /// A step the worker took: a command run, files changed. It goes to the task's activity,
+    /// never to its checklist.
     Did { task_id: String, text: String },
+    /// The worker's own plan, whole: its to-do list in plain words, as it stands now. It
+    /// replaces the task's checklist.
+    Plan {
+        task_id: String,
+        steps: Vec<hoomate_protocol::Step>,
+    },
     /// Files the worker made for the person, for the task's result: hoocode's `resultFile` items,
     /// or the files it wrote. Paths are absolute; the host makes them relative to the channel.
     Wrote {

@@ -1255,3 +1255,148 @@ fn too_many_bytes_are_refused_and_nothing_is_said() {
     assert!(eng.try_recv().is_err());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn the_checklist_is_the_agents_own_plan() {
+    let (mut h, eng) = host();
+    h.store.ws.settings.agents.post = hoomate_protocol::PostToChannel::Everything;
+    let c = home(&h);
+    ask(&mut h, &c, "/task Plan the trip");
+    let id = h.store.ws.tasks()[0].id.clone();
+    let _ = eng.try_recv();
+    // A command is activity, never a step.
+    h.engine_event(EngineEvent::Did {
+        task_id: id.clone(),
+        text: "Ran ls -la".into(),
+    });
+    assert!(h.store.ws.task(&id).unwrap().steps.is_empty());
+    let step = |text: &str, done| hoomate_protocol::Step {
+        text: text.into(),
+        done,
+    };
+    h.engine_event(EngineEvent::Plan {
+        task_id: id.clone(),
+        steps: vec![step("Find trains", true), step("Book seats", false)],
+    });
+    h.engine_event(EngineEvent::Plan {
+        task_id: id.clone(),
+        steps: vec![step("Find trains", true), step("Book seats", true)],
+    });
+    let t = h.store.ws.task(&id).unwrap();
+    assert_eq!(
+        t.steps,
+        vec![step("Find trains", true), step("Book seats", true)]
+    );
+    // "Every step": each step posts once, when it is done.
+    let posted: Vec<String> = feed(&h, &c)
+        .iter()
+        .filter(|m| m.author == Author::Activity && m.text.ends_with("· Plan the trip"))
+        .map(|m| m.text.clone())
+        .collect();
+    assert_eq!(
+        posted,
+        vec!["Find trains · Plan the trip", "Book seats · Plan the trip"]
+    );
+}
+
+#[test]
+fn a_task_that_waits_on_you_stops_when_closed_or_started_over() {
+    let (mut h, eng) = host();
+    let c = home(&h);
+    ask(&mut h, &c, "/task One");
+    ask(&mut h, &c, "/task Two");
+    let ids = ids_of(&h, &["One", "Two"]);
+    let _: Vec<_> = eng.try_iter().collect();
+    for id in &ids {
+        h.engine_event(EngineEvent::Asks {
+            task_id: id.clone(),
+            ask: approval(&format!("a-{id}")),
+        });
+    }
+    h.client(ClientMessage::Restart {
+        task_id: ids[0].clone(),
+    });
+    assert_eq!(
+        eng.try_recv().unwrap(),
+        EngineCmd::Stop {
+            task_id: ids[0].clone()
+        }
+    );
+    assert_eq!(
+        eng.try_recv().unwrap(),
+        EngineCmd::Forget {
+            task_id: ids[0].clone()
+        }
+    );
+    let _ = turn(&eng);
+    let t = h.store.ws.task(&ids[0]).unwrap();
+    assert_eq!((t.state, t.ask.is_none()), (TaskState::Working, true));
+
+    h.client(ClientMessage::Close {
+        task_id: ids[1].clone(),
+    });
+    assert_eq!(
+        eng.try_recv().unwrap(),
+        EngineCmd::Stop {
+            task_id: ids[1].clone()
+        }
+    );
+    assert_eq!(h.store.ws.needs_you(), 0);
+}
+
+#[test]
+fn a_reply_on_a_task_item_shows_in_the_channel() {
+    let (mut h, eng) = host();
+    let c = home(&h);
+    ask(&mut h, &c, "/task Plan the trip");
+    let id = h.store.ws.tasks()[0].id.clone();
+    let _: Vec<_> = eng.try_iter().collect();
+    h.client(ClientMessage::Ask {
+        attachments: vec![],
+        channel_id: c.clone(),
+        text: "only sea-facing".into(),
+        task_id: Some(id.clone()),
+        mode: AskMode::Auto,
+    });
+    let last = feed(&h, &c).last().unwrap().clone();
+    assert_eq!(
+        (last.text.as_str(), last.task_id.as_deref()),
+        ("only sea-facing", Some(id.as_str()))
+    );
+    // From the task's own view, the words stay in the task.
+    let before = feed(&h, &c).len();
+    h.client(ClientMessage::Reply {
+        attachments: vec![],
+        task_id: id.clone(),
+        text: "and quiet".into(),
+    });
+    assert_eq!(feed(&h, &c).len(), before);
+}
+
+#[test]
+fn boot_drops_old_command_lines_from_the_checklist() {
+    let (mut h, eng) = host();
+    let c = home(&h);
+    ask(&mut h, &c, "/task a");
+    let _: Vec<_> = eng.try_iter().collect();
+    let mut old = h.store.ws.tasks()[0].clone();
+    let step = |text: &str| hoomate_protocol::Step {
+        text: text.into(),
+        done: true,
+    };
+    old.state = TaskState::Done;
+    old.steps = vec![
+        step("Ran ls -la"),
+        step("Changed plan.md"),
+        step("Find trains"),
+        step("Error: boom"),
+    ];
+    h.store.commit(Change::Task { task: old });
+    h.boot("laptop");
+    let texts: Vec<&str> = h.store.ws.tasks()[0]
+        .steps
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(texts, ["Find trains"]);
+}

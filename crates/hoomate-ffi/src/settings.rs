@@ -74,6 +74,8 @@ pub struct ChannelEdit {
     pub name: String,
     /// Empty: none picked (the lists show 📁).
     pub emoji: String,
+    /// One line under the channel's name, in plain words; may be empty.
+    pub description: String,
     pub group_id: String,
     pub folder: String,
     /// The channel's own model and effort; `None`: the host's.
@@ -286,7 +288,8 @@ impl HoomateClient {
         })
     }
 
-    /// Saves a channel's name, emoji, group, model and effort, or archives or restores it.
+    /// Saves a channel's name, emoji, description, group, model and effort, or archives or
+    /// restores it.
     /// The host refuses archiving while one of its tasks is working.
     pub fn edit_channel(&self, edit: ChannelEdit) -> Result<(), HoomateError> {
         let channel = self
@@ -351,6 +354,7 @@ fn channel_edit(c: &model::Channel) -> ChannelEdit {
         id: c.id.clone(),
         name: c.name.clone(),
         emoji: c.emoji.clone(),
+        description: c.description.clone(),
         group_id: c.group_id.clone(),
         folder: c.folder.clone(),
         model: c.model.clone(),
@@ -364,6 +368,7 @@ fn apply_channel(c: model::Channel, e: ChannelEdit) -> model::Channel {
     model::Channel {
         name: e.name.trim().to_string(),
         emoji: e.emoji,
+        description: e.description.trim().to_string(),
         group_id: e.group_id,
         model: blank(e.model),
         effort: blank(e.effort),
@@ -489,10 +494,12 @@ mod tests {
         let mut e = channel_edit(&c);
         e.name = " New ".into();
         e.emoji = "🌱".into();
+        e.description = " Bills and forms ".into();
         e.model = Some(String::new());
         let out = apply_channel(c, e);
         assert_eq!(out.name, "New");
         assert_eq!(out.emoji, "🌱");
+        assert_eq!(out.description, "Bills and forms");
         assert_eq!(out.folder, "/w/c");
         assert_eq!(out.model, None);
     }

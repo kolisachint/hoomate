@@ -15,7 +15,8 @@ enum NewItem: Identifiable, Equatable {
 }
 
 /// New group or New channel, as the prototype's sheet draws it: a name, an emoji from the grid
-/// and, for a channel, its group. The laptop makes the channel's folder.
+/// and, for a channel, an optional description and its group. The laptop makes the channel's
+/// folder.
 struct NewItemSheet: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -23,6 +24,8 @@ struct NewItemSheet: View {
     @State private var name = ""
     @State private var emoji = ""
     @State private var groupId = ""
+    /// The channel's one line under its name; may stay empty.
+    @State private var about = ""
 
     private var isGroup: Bool { item == .group }
 
@@ -52,6 +55,14 @@ struct NewItemSheet: View {
                     }
                 }
                 if !isGroup {
+                    Section {
+                        TextField("e.g. Beds, seeds and the watering plan", text: $about)
+                            .accessibilityIdentifier("new.description")
+                    } header: {
+                        Text("Description (optional)")
+                    } footer: {
+                        Text("Shown under the channel name.")
+                    }
                     Section {
                         Picker("Group", selection: $groupId) {
                             ForEach(store.groupEdits.filter { !$0.archived }, id: \.id) { g in
@@ -84,7 +95,7 @@ struct NewItemSheet: View {
     private func create() {
         let sent = isGroup
             ? store.addGroup(name: name, emoji: emoji)
-            : store.addChannel(group: groupId, name: name, emoji: emoji)
+            : store.addChannel(group: groupId, name: name, emoji: emoji, description: about)
         if sent { dismiss() }
     }
 }

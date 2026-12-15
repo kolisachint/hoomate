@@ -207,22 +207,32 @@ private struct ItemBody: View {
 }
 
 /// An ask: 🔐 an approval with its full-width buttons, or ❓ a question with numbered options,
-/// the suggested one marked. Without `live` only the question shows.
+/// the suggested one marked. Without `live` only the question shows. The raw detail (the command
+/// or the files) stays behind Show details ›, closed by default.
 struct AskBlock: View {
     let ask: AskInfo
     var live = true
     let answer: (String) -> Void
+    @State private var showsDetail = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("\(ask.approval ? "🔐" : "❓") \(ask.question)")
                 .font(.headline)
             if !ask.detail.isEmpty {
-                Text(ask.detail)
-                    .font(.system(.footnote, design: .monospaced))
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color(.tertiarySystemBackground)))
+                Button(showsDetail ? "Hide details" : "Show details ›") { showsDetail.toggle() }
+                    .font(.footnote.weight(.medium))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Palette.accent)
+                    .accessibilityIdentifier("ask.details")
+                if showsDetail {
+                    Text(ask.detail)
+                        .font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color(.tertiarySystemBackground)))
+                }
             }
             if live {
                 ForEach(Array(ask.options.enumerated()), id: \.element.id) { index, option in
@@ -578,29 +588,27 @@ extension Composer where Leading == EmptyView {
     }
 }
 
-/// A hoocode session's open line, with a button that copies it for the TUI.
-struct SessionLine: View {
-    let title: String
-    let command: String
-    @State private var copied = false
+/// A run of tool activity in a feed, folded under "▸ Activity · N steps"; a tap opens the lines
+/// as they are.
+struct ActivityFold<Line: View>: View {
+    let summary: String
+    let open: Bool
+    let toggle: () -> Void
+    @ViewBuilder let lines: Line
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Text(command)
-                .font(.system(.footnote, design: .monospaced))
-                .lineLimit(2)
-                .textSelection(.enabled)
-            Spacer()
-            Button(copied ? "Copied" : "Copy") {
-                UIPasteboard.general.string = command
-                copied = true
+        VStack(alignment: .leading, spacing: 6) {
+            Button(action: toggle) {
+                Text("\(open ? "▾" : "▸") Activity · \(summary)")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(.plain)
+            .padding(.leading, 44)
+            .accessibilityIdentifier("feed.activity")
+            if open {
+                lines
+            }
         }
-        .onChange(of: command) { copied = false }
     }
 }
