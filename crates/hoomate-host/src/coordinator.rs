@@ -570,8 +570,28 @@ impl Host {
                 task_id: Some(task_id),
                 attachments,
                 ..
+            } => {
+                // Reply on a task's item in the channel: the words show there, "↳ to" the
+                // task, and go on to its agent.
+                let Some(t) = self.task(&task_id) else {
+                    return None;
+                };
+                match self.save_files(&t.channel_id, &attachments) {
+                    Ok(files) => {
+                        if !text.trim().is_empty() {
+                            self.say(
+                                Place::Channel(t.channel_id.clone()),
+                                Author::You,
+                                text.trim(),
+                                Some(&task_id),
+                            );
+                        }
+                        self.reply(&task_id, &text, Author::You, &files)
+                    }
+                    Err(reason) => return Some(HostMessage::Refused { reason }),
+                }
             }
-            | ClientMessage::Reply {
+            ClientMessage::Reply {
                 task_id,
                 text,
                 attachments,
@@ -986,7 +1006,8 @@ impl Host {
             if t.queued {
                 self.queue.retain(|b| b.task_id != task_id);
                 t.queued = false;
-            } else if t.state == TaskState::Working {
+            } else if matches!(t.state, TaskState::Working | TaskState::NeedsYou) {
+                // Its agent stops too, so no approval or turn is left behind it.
                 self.engine(EngineCmd::Stop {
                     task_id: task_id.into(),
                 });
@@ -1001,11 +1022,20 @@ impl Host {
         self.pump();
     }
 
-    /// Starts a stopped task over in a new session, from its first brief.
+    /// Starts an open task over in a new session, from its first brief. A task that still runs
+    /// or waits on you stops first; one waiting in line leaves the line.
     fn restart(&mut self, task_id: &str) {
-        let Some(mut t) = self.task(task_id).filter(|t| t.state == TaskState::Stopped) else {
+        let Some(mut t) = self.task(task_id).filter(|t| !t.closed) else {
             return;
         };
+        if t.queued {
+            self.queue.retain(|b| b.task_id != task_id);
+            t.queued = false;
+        } else if matches!(t.state, TaskState::Working | TaskState::NeedsYou) {
+            self.engine(EngineCmd::Stop {
+                task_id: task_id.into(),
+            });
+        }
         self.engine(EngineCmd::Forget {
             task_id: task_id.into(),
         });
@@ -1017,6 +1047,7 @@ impl Host {
         t.closed = false;
         t.summary = STARTING.into();
         t.steps.clear();
+        t.ask = None;
         self.settle_task_item(&t, "Started over.");
         self.activity(task_id, "You started this task over in a new session.");
         self.put(t);
@@ -1030,6 +1061,7 @@ impl Host {
             EngineEvent::Started { task_id, .. }
             | EngineEvent::Said { task_id, .. }
             | EngineEvent::Did { task_id, .. }
+            | EngineEvent::Plan { task_id, .. }
             | EngineEvent::Wrote { task_id, .. }
             | EngineEvent::Asks { task_id, .. }
             | EngineEvent::ToolCall { task_id, .. }
@@ -1059,11 +1091,33 @@ impl Host {
                 }
             }
             EngineEvent::Did { task_id, text } => {
-                if let Some(mut t) = self.task(&task_id) {
+                if self.task(&task_id).is_some() {
+                    // Commands and file changes are the task's activity. Its checklist is the
+                    // agent's own plan, in plain words.
                     self.activity(&task_id, &text);
-                    t.steps.push(hoomate_protocol::Step { text, done: true });
-                    let keep = t.steps.len().saturating_sub(50);
-                    t.steps.drain(..keep);
+                }
+            }
+            EngineEvent::Plan { task_id, steps } => {
+                if let Some(mut t) = self.task(&task_id) {
+                    let every = self.store.ws.settings.agents.post
+                        == hoomate_protocol::PostToChannel::Everything;
+                    if every {
+                        let newly: Vec<String> = steps
+                            .iter()
+                            .filter(|s| s.done)
+                            .filter(|s| !t.steps.iter().any(|o| o.done && o.text == s.text))
+                            .map(|s| s.text.clone())
+                            .collect();
+                        for step in newly {
+                            self.say(
+                                Place::Channel(t.channel_id.clone()),
+                                Author::Activity,
+                                &format!("✓ {step} · {}", t.title),
+                                Some(&task_id),
+                            );
+                        }
+                    }
+                    t.steps = steps;
                     self.put(t);
                 }
             }
@@ -1226,7 +1280,7 @@ impl Host {
                     self.say(place, Author::Activity, &text, None);
                 }
             }
-            EngineEvent::Wrote { .. } => {}
+            EngineEvent::Wrote { .. } | EngineEvent::Plan { .. } => {}
             EngineEvent::Asks { task_id, ask } => {
                 if ask.kind == AskKind::Approval {
                     // The agent only reads: changes are a task's work.
@@ -1235,15 +1289,8 @@ impl Host {
                         ask_id: ask.id,
                         option_id: DECLINE.into(),
                     });
-                    self.say(
-                        place,
-                        Author::Activity,
-                        &format!(
-                            "The channel agent asked \"{}\" and I said no: it only reads. Changes go to a task.",
-                            ask.question
-                        ),
-                        None,
-                    );
+                    // Quietly: the person needs no line about a request they never saw.
+                    let _ = place;
                     return;
                 }
                 self.alerts

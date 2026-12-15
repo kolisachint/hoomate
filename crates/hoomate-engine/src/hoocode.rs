@@ -619,7 +619,10 @@ fn role_instructions(brief: &TaskBrief) -> String {
     match brief.role {
         Role::Worker => format!(
             "You are the worker for one hoomate task, \"{}\". Work in this folder. \
-             When you need the person, ask one short question and stop.",
+             Keep a short plan with your todo tool: three to seven steps, each a few plain words \
+             the person would understand (\"Read the order list\", not a command or a file path), \
+             and mark each step done as you finish it. The person sees only that plan, not your \
+             commands. When you need the person, ask one short question and stop.",
             brief.title
         ),
         Role::Coordinator => format!(
@@ -809,6 +812,11 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                         });
                     }
                 }
+                "turn/plan/updated" => {
+                    if let Some(steps) = plan_steps(&params) {
+                        send(EngineEvent::Plan { task_id, steps });
+                    }
+                }
                 "turn/completed" => {
                     {
                         let mut b = lock(book);
@@ -928,30 +936,27 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                         .get("command")
                         .and_then(Value::as_str)
                         .unwrap_or("a command");
+                    // The command is the detail, behind Show details; the question is plain.
                     let mut detail = format!("$ {cmd}");
                     if let Some(cwd) = params.get("cwd").and_then(Value::as_str) {
                         detail.push_str(&format!("\nin {cwd}"));
                     }
-                    if let Some(r) = params.get("reason").and_then(Value::as_str) {
-                        detail.push_str(&format!("\n{r}"));
-                    }
-                    ("Run this command?".to_string(), detail)
+                    let question = match reason_of(&params) {
+                        Some(r) => format!("{r}: OK to run a command for this?"),
+                        None => "OK to run a command on this machine?".to_string(),
+                    };
+                    (question, detail)
                 }
                 "item/fileChange/requestApproval" => {
-                    let mut detail = String::new();
-                    if let Some(r) = params.get("reason").and_then(Value::as_str) {
-                        detail.push_str(r);
-                    }
-                    if let Some(root) = params.get("grantRoot").and_then(Value::as_str) {
-                        if !detail.is_empty() {
-                            detail.push('\n');
-                        }
-                        detail.push_str(&format!("Files under {root}"));
-                    }
-                    if detail.is_empty() {
-                        detail = format!("Files in {folder}");
-                    }
-                    ("Change these files?".to_string(), detail)
+                    let detail = match params.get("grantRoot").and_then(Value::as_str) {
+                        Some(root) => format!("Files under {root}"),
+                        None => format!("Files in {folder}"),
+                    };
+                    let question = match reason_of(&params) {
+                        Some(r) => format!("{r}: OK to change these files?"),
+                        None => "OK to change files in this channel's folder?".to_string(),
+                    };
+                    (question, detail)
                 }
                 _ => return, // Unknown server requests are left unanswered by design: hoocode times them out.
             };
@@ -1059,6 +1064,30 @@ fn written(item: &Value) -> Option<(Vec<Document>, bool)> {
         }
         _ => None,
     }
+}
+
+/// An approval's reason, as the agent wrote it, without a closing full stop.
+fn reason_of(params: &Value) -> Option<String> {
+    let r = params.get("reason").and_then(Value::as_str)?.trim();
+    let r = r.trim_end_matches(['.', '?', '!']).trim();
+    (!r.is_empty()).then(|| r.to_string())
+}
+
+/// The steps of a `turn/plan/updated` notification: the agent's own to-do list. A step counts
+/// as done once hoocode marks it `completed`.
+fn plan_steps(params: &Value) -> Option<Vec<hoomate_protocol::Step>> {
+    let plan = params.get("plan").and_then(Value::as_array)?;
+    Some(
+        plan.iter()
+            .filter_map(|p| {
+                let text = p.get("step").and_then(Value::as_str)?.trim();
+                (!text.is_empty()).then(|| hoomate_protocol::Step {
+                    text: text.to_string(),
+                    done: p.get("status").and_then(Value::as_str) == Some("completed"),
+                })
+            })
+            .collect(),
+    )
 }
 
 /// A finished item as one line for the task's thread.
@@ -1212,14 +1241,38 @@ mod tests {
             }
         );
 
+        // The agent's own plan becomes the task's checklist, in its words.
+        server.send(json!({"jsonrpc":"2.0","method":"turn/plan/updated","params":{"threadId":"th1","turnId":"u1",
+            "explanation":null,"plan":[{"step":"Find seed kits","status":"completed"},
+            {"step":"Write the list","status":"inProgress"},{"step":"  ","status":"pending"}]}}));
+        assert_eq!(
+            events.recv().unwrap(),
+            EngineEvent::Plan {
+                task_id: "t1".into(),
+                steps: vec![
+                    hoomate_protocol::Step {
+                        text: "Find seed kits".into(),
+                        done: true
+                    },
+                    hoomate_protocol::Step {
+                        text: "Write the list".into(),
+                        done: false
+                    },
+                ]
+            }
+        );
+
         server.send(json!({"jsonrpc":"2.0","id":7,"method":"item/fileChange/requestApproval",
             "params":{"threadId":"th1","turnId":"u1","itemId":"i2","startedAtMs":1,"reason":"Write seed-kits.md"}}));
         let EngineEvent::Asks { task_id, ask } = events.recv().unwrap() else {
             panic!("expected an ask")
         };
         assert_eq!(task_id, "t1");
-        assert_eq!(ask.question, "Change these files?");
-        assert_eq!(ask.detail, "Write seed-kits.md");
+        assert_eq!(
+            ask.question,
+            "Write seed-kits.md: OK to change these files?"
+        );
+        assert_eq!(ask.detail, "Files in /w/garden");
         eng.answer("t1", &ask.id, APPROVE_TASK).unwrap();
         let resp = server.next();
         assert_eq!(resp["id"], 7);

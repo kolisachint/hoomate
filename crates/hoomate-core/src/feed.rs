@@ -271,6 +271,32 @@ pub fn activity_summary(n: usize) -> String {
     }
 }
 
+/// "2 need you, 1 working, 0 stopped, 3 done.": the open tasks by state, for Home's morning
+/// line. Closed tasks are left out; a task waiting in line counts as working.
+pub fn counts_line(ws: &Workspace) -> String {
+    let (mut needs, mut working, mut stopped, mut done) = (0, 0, 0, 0);
+    for t in ws.tasks().iter().filter(|t| !t.closed) {
+        match t.state {
+            TaskState::NeedsYou => needs += 1,
+            TaskState::Working => working += 1,
+            TaskState::Stopped => stopped += 1,
+            TaskState::Done => done += 1,
+        }
+    }
+    format!("{needs} need you, {working} working, {stopped} stopped, {done} done.")
+}
+
+/// Home's first line in the morning: "Good morning. 2 need you, 1 working, …".
+pub fn morning_line(ws: &Workspace) -> String {
+    format!("Good morning. {}", counts_line(ws))
+}
+
+/// Whether the morning line shows at `hour` (0–23, local) for the chosen hour: from then until
+/// noon. `None`: the person turned it off.
+pub fn morning_line_shows(chosen: Option<u8>, hour: u8) -> bool {
+    chosen.is_some_and(|from| hour >= from && hour < 12)
+}
+
 /// The lines at the top of the task view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskHead {
@@ -372,6 +398,18 @@ mod tests {
             place: Place::Channel(ch.into()),
             message: m,
         });
+    }
+
+    #[test]
+    fn the_morning_line_counts_open_tasks_by_state() {
+        let ws = ws();
+        let line = morning_line(&ws);
+        assert!(line.starts_with("Good morning. "), "{line}");
+        assert!(line.ends_with(" done."), "{line}");
+        assert!(morning_line_shows(Some(8), 9));
+        assert!(!morning_line_shows(Some(8), 7));
+        assert!(!morning_line_shows(Some(8), 13));
+        assert!(!morning_line_shows(None, 9));
     }
 
     /// garden: t2 waits on ask a2 (item i1); hoomate: t4 done (item i2); home: a plain line.
