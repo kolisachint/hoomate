@@ -67,7 +67,13 @@ fn current_line(ws: &Workspace, t: &Task) -> String {
             .map(|(_, s)| format!("{s}…"))
             .unwrap_or_else(|| {
                 let _ = ws;
-                "Starting…".into()
+                if t.session.is_none() {
+                    "Starting…".into()
+                } else if !t.steps.is_empty() && t.steps.iter().all(|s| s.done) {
+                    "Wrapping up…".into()
+                } else {
+                    "Working…".into()
+                }
             }),
     }
 }
