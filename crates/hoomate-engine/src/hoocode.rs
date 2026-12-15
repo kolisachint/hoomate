@@ -465,7 +465,8 @@ impl HoocodeEngine {
 
     /// Opens the conversation's session: reopens `brief.resume` when given (falling back to a
     /// new session if hoocode no longer has it), else starts a new one. Reports `Started`.
-    fn open(&mut self, brief: &TaskBrief) -> Result<(), EngineError> {
+    /// True when the session is new.
+    fn open(&mut self, brief: &TaskBrief) -> Result<bool, EngineError> {
         let conn = self.server(&brief.folder)?;
         // A channel agent reads and calls hoomate's tools; it never changes the folder. Its tools
         // and limits live in hoocode's memory only, so they go again with every resume.
@@ -510,6 +511,7 @@ impl HoocodeEngine {
                 }
             }
         }
+        let fresh = reopened.is_none();
         let r = match reopened {
             Some(r) => r,
             None => {
@@ -554,7 +556,7 @@ impl HoocodeEngine {
                 thread,
             },
         });
-        Ok(())
+        Ok(fresh)
     }
 }
 
@@ -678,8 +680,11 @@ impl Engine for HoocodeEngine {
 
     fn send(&mut self, brief: TaskBrief) -> Result<(), EngineError> {
         let known = lock(&self.book).threads.contains_key(&brief.task_id);
-        if !known {
-            self.open(&brief)?;
+        if !known && self.open(&brief)? {
+            // hoocode 1.0.14 takes `developerInstructions` but never gives them to the model,
+            // so a new session's first message carries them too.
+            let first = format!("{}\n\n---\n\n{}", instructions(&brief), brief.prompt);
+            return self.start_turn(&brief.task_id, &first);
         }
         self.start_turn(&brief.task_id, &brief.prompt)
     }
@@ -1535,6 +1540,9 @@ mod tests {
         s.send(json!({"jsonrpc":"2.0","id":start["id"],"result":{"thread":{"id":"th2"}}}));
         let turn = s.next();
         assert_eq!(turn["method"], "turn/start");
+        // hoocode 1.0.14 drops developerInstructions, so a new session's first message has them.
+        let first = turn["params"]["input"][0]["text"].as_str().unwrap();
+        assert!(first.starts_with(said), "{first}");
         s.send(json!({"jsonrpc":"2.0","id":turn["id"],"result":{"turn":{"id":"u1"}}}));
         sender.join().unwrap().unwrap();
         assert_eq!(

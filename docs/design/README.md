@@ -187,6 +187,7 @@ setup.
 | 2026-12-15 | A model with no reasoning efforts starts sessions on its own effort when Settings name one it refuses | Otherwise every session fails with such a model |
 | 2026-12-15 | `scripts/e2e/run.sh` drives a real host and hoocode through groups, channels and a task, with a mock model on every PR and the live OpenCode model on the `e2e:live` label | One repeatable end-to-end check; the live run spends model credit, so it is opt-in |
 | 2026-12-15 | Phone alerts (ntfy) go out for Needs you, Done and Stopped; the Notifications switches are for the device they are on. Fixed in the prototype, not the code | That is how the code already works, and the host does not know a device's switches |
+| 2026-12-15 | A new session's first message carries the standing instructions (role, plan with TodoWrite, approvals); `developerInstructions` is still sent | The live run showed hoocode 1.0.14 takes `developerInstructions` but never gives them to the model, so workers made no plan |
 
 ## Deferred
 
