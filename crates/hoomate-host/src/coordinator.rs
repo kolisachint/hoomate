@@ -124,6 +124,9 @@ pub struct Host {
     /// channel id -> tasks the agent started or messaged in its running turn, with the line
     /// that carries each one's card if the agent says nothing.
     cards: HashMap<String, Vec<(String, String)>>,
+    /// Tasks started over whose new session has not reported yet. The old session's last
+    /// events can still be on their way, so the task's events wait for its new `Started`.
+    restarting: std::collections::HashSet<String>,
     /// task id -> files it made since its last result: the ones hoocode named as results, else
     /// the ones it wrote.
     written: HashMap<String, Made>,
@@ -150,6 +153,7 @@ impl Host {
             settings: Settings::default(),
             queue: VecDeque::new(),
             cards: HashMap::new(),
+            restarting: Default::default(),
             written: HashMap::new(),
             settings_file: None,
             legacy_ntfy: None,
@@ -246,6 +250,12 @@ impl Host {
         let tasks: Vec<Task> = self.store.ws.tasks().to_vec();
         let mut requeue = Vec::new();
         for mut t in tasks {
+            // Before v0.1.12 the checklist was the agent's commands and file changes; it is
+            // now the agent's own plan, so those old lines go.
+            if t.steps.iter().any(|s| is_old_activity_step(&s.text)) {
+                t.steps.retain(|s| !is_old_activity_step(&s.text));
+                self.put_as_is(t.clone());
+            }
             match (&t.state, t.ask.as_ref().map(|a| a.kind)) {
                 // Before v0.2 a finished task asked for a review: now it is done.
                 (_, Some(AskKind::Review)) => {
@@ -574,6 +584,14 @@ impl Host {
                 // Reply on a task's item in the channel: the words show there, "↳ to" the
                 // task, and go on to its agent.
                 let t = self.task(&task_id)?;
+                if t.ask.as_ref().is_some_and(|a| a.kind == AskKind::Approval) {
+                    return Some(HostMessage::Refused {
+                        reason: format!(
+                            "{} is waiting for your approval. Answer it first, then reply.",
+                            t.title
+                        ),
+                    });
+                }
                 match self.save_files(&t.channel_id, &attachments) {
                     Ok(files) => {
                         if !text.trim().is_empty() {
@@ -1040,6 +1058,7 @@ impl Host {
         self.engine(EngineCmd::Forget {
             task_id: task_id.into(),
         });
+        self.restarting.insert(task_id.to_string());
         t.session = None;
         let mut brief = self.first_brief(&t);
         brief.resume = None;
@@ -1074,6 +1093,14 @@ impl Host {
             self.agent_event(&channel, e);
             return;
         }
+        if self.restarting.contains(&key) {
+            if matches!(e, EngineEvent::Started { .. }) {
+                self.restarting.remove(&key);
+            } else {
+                // The old session's last words: the task has started over without them.
+                return;
+            }
+        }
         match e {
             EngineEvent::Started { task_id, session } => {
                 if let Some(mut t) = self.task(&task_id) {
@@ -1099,7 +1126,10 @@ impl Host {
                 }
             }
             EngineEvent::Plan { task_id, steps } => {
-                if let Some(mut t) = self.task(&task_id) {
+                // A plan matters while the task runs; a late one must not change a finished task.
+                if let Some(mut t) = self.task(&task_id).filter(|t| {
+                    !t.closed && matches!(t.state, TaskState::Working | TaskState::NeedsYou)
+                }) {
                     let every = self.store.ws.settings.agents.post
                         == hoomate_protocol::PostToChannel::Everything;
                     if every {
@@ -1113,7 +1143,7 @@ impl Host {
                             self.say(
                                 Place::Channel(t.channel_id.clone()),
                                 Author::Activity,
-                                &format!("✓ {step} · {}", t.title),
+                                &format!("{step} · {}", t.title),
                                 Some(&task_id),
                             );
                         }
@@ -1471,6 +1501,7 @@ impl Host {
             }
             return;
         }
+        self.restarting.remove(task_id);
         if let Some(mut t) = self.task(task_id) {
             if t.state != TaskState::Working {
                 // An answer or a stop that came too late changes nothing.
@@ -1578,6 +1609,13 @@ pub fn slug(name: &str) -> String {
 }
 
 mod reorganise;
+
+/// A checklist line that came from an agent's command or file change before v0.1.12.
+fn is_old_activity_step(text: &str) -> bool {
+    ["Ran ", "Changed ", "Error: ", "Declined:"]
+        .iter()
+        .any(|p| text.starts_with(p))
+}
 
 #[cfg(test)]
 mod tests;

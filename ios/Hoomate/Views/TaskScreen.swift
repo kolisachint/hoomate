@@ -188,7 +188,7 @@ struct TaskScreen: View {
                 if block.activity {
                     let open = unfolded.contains(block.id)
                     Button {
-                        if open { unfolded.remove(block.id) } else { unfolded.insert(block.id) }
+                        if open { _ = unfolded.remove(block.id) } else { _ = unfolded.insert(block.id) }
                     } label: {
                         Text("\(open ? "▾" : "▸") Activity · \(block.summary)")
                             .font(.footnote)

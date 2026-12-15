@@ -16,8 +16,10 @@ on:
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
+# Adding any other label (ci:macos, release:patch) must not cancel a run, so a label
+# event gets a group of its own.
 concurrency:
-  group: e2e-${{ github.ref }}
+  group: e2e-${{ github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name || 'code' }}
   cancel-in-progress: true
 
 permissions:
@@ -44,10 +46,15 @@ jobs:
         env:
           MODE: ${{ matrix.mode }}
           EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           HAS_KEY: ${{ secrets.OPENCODE_API_KEY != '' }}
         run: |
           run=true
+          # Adding the e2e:live label runs the live model only; the mock already ran.
+          if [ "$MODE" = mock ] && [ "$ACTION" = labeled ]; then
+            run=false
+          fi
           if [ "$MODE" = live ]; then
             if [ "$EVENT" != workflow_dispatch ] && ! echo "$LABELS" | grep -q '"e2e:live"'; then
               run=false
@@ -98,13 +105,22 @@ jobs:
           OPENCODE_API_KEY: ${{ matrix.mode == 'live' && secrets.OPENCODE_API_KEY || '' }}
         run: |
           set +e
-          scripts/e2e/run.sh "$MODE" 2>&1 | tee e2e-report.txt
+          # The report is posted on the PR, so the key is taken out of it before it is saved.
+          scripts/e2e/run.sh "$MODE" 2>&1 \
+            | python3 -u -c 'import os, sys
+          key = os.environ.get("OPENCODE_API_KEY", "")
+          for line in sys.stdin:
+              sys.stdout.write(line.replace(key, "***") if key else line)' \
+            | tee e2e-report.txt
           status=${PIPESTATUS[0]}
           echo "status=$status" >> "$GITHUB_OUTPUT"
           exit "$status"
 
       - name: Post the report on the pull request
-        if: always() && steps.go.outputs.run == 'true' && github.event_name == 'pull_request'
+        # A fork PR's token cannot comment, so its report stays in the job log.
+        if: >-
+          always() && steps.go.outputs.run == 'true' && github.event_name == 'pull_request'
+          && github.event.pull_request.head.repo.full_name == github.repository
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -119,8 +135,8 @@ jobs:
           {
             echo "### E2E ($MODE model) $verdict at ${SHA:0:7}"
             echo
-            echo '```'
+            echo '~~~~~~~~'
             tail -n 120 e2e-report.txt
-            echo '```'
+            echo '~~~~~~~~'
           } > comment.md
           gh api "repos/$REPO/issues/$PR/comments" -F body=@comment.md >/dev/null

@@ -173,6 +173,9 @@ impl Book {
         }
         self.turns.remove(task_id);
         self.used.remove(task_id);
+        // Its open asks and tool calls belong to the old thread: nothing can answer them now.
+        self.asks.retain(|_, o| o.task != task_id);
+        self.calls.retain(|_, (owner, _)| owner != task_id);
         gone
     }
 
@@ -490,7 +493,14 @@ impl HoocodeEngine {
         };
         let mut reopened = None;
         if let Some(thread) = brief.resume.as_deref().filter(|t| !t.is_empty()) {
-            match conn.request("thread/resume", with(json!({ "threadId": thread }))) {
+            let resume = with(json!({ "threadId": thread }));
+            let answer = match conn.request("thread/resume", resume.clone()) {
+                Err(e) if refuses_effort(&e) => {
+                    conn.request("thread/resume", without_effort(resume))
+                }
+                r => r,
+            };
+            match answer {
                 Ok(r) => reopened = Some(r),
                 Err(_) => {
                     let _ = self.events.send(EngineEvent::Did {
@@ -510,13 +520,9 @@ impl HoocodeEngine {
                 match conn.request("thread/start", start.clone()) {
                     // A model without reasoning efforts refuses Settings' effort: start on the
                     // model's own instead of failing the task.
-                    Err(e) if refuses_effort(&e) => {
-                        let mut start = start;
-                        if let Some(o) = start.as_object_mut() {
-                            o.remove("effort");
-                        }
-                        conn.request("thread/start", start).map_err(EngineError)?
-                    }
+                    Err(e) if refuses_effort(&e) => conn
+                        .request("thread/start", without_effort(start))
+                        .map_err(EngineError)?,
                     r => r.map_err(EngineError)?,
                 }
             }
@@ -1078,6 +1084,14 @@ fn written(item: &Value) -> Option<(Vec<Document>, bool)> {
 /// Whether hoocode refused a session because the model has no such reasoning effort.
 fn refuses_effort(error: &str) -> bool {
     error.contains("effort ") && error.contains("is not supported")
+}
+
+/// Session parameters without the reasoning effort, for a model that has none.
+fn without_effort(mut params: Value) -> Value {
+    if let Some(o) = params.as_object_mut() {
+        o.remove("effort");
+    }
+    params
 }
 
 /// An approval's reason, as the agent wrote it, without a closing full stop.

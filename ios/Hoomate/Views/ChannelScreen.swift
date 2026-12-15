@@ -41,7 +41,7 @@ struct ChannelScreen: View {
                         if block.activity {
                             let open = unfolded.contains(block.id)
                             ActivityFold(summary: block.summary, open: open) {
-                                if open { unfolded.remove(block.id) } else { unfolded.insert(block.id) }
+                                if open { _ = unfolded.remove(block.id) } else { _ = unfolded.insert(block.id) }
                             } lines: {
                                 ForEach(block.entries, id: \.message.id) { row($0, actions) }
                             }

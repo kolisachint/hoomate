@@ -1290,15 +1290,12 @@ fn the_checklist_is_the_agents_own_plan() {
     // "Every step": each step posts once, when it is done.
     let posted: Vec<String> = feed(&h, &c)
         .iter()
-        .filter(|m| m.text.starts_with('✓'))
+        .filter(|m| m.author == Author::Activity && m.text.ends_with("· Plan the trip"))
         .map(|m| m.text.clone())
         .collect();
     assert_eq!(
         posted,
-        vec![
-            "✓ Find trains · Plan the trip",
-            "✓ Book seats · Plan the trip"
-        ]
+        vec!["Find trains · Plan the trip", "Book seats · Plan the trip"]
     );
 }
 
@@ -1374,4 +1371,32 @@ fn a_reply_on_a_task_item_shows_in_the_channel() {
         text: "and quiet".into(),
     });
     assert_eq!(feed(&h, &c).len(), before);
+}
+
+#[test]
+fn boot_drops_old_command_lines_from_the_checklist() {
+    let (mut h, eng) = host();
+    let c = home(&h);
+    ask(&mut h, &c, "/task a");
+    let _: Vec<_> = eng.try_iter().collect();
+    let mut old = h.store.ws.tasks()[0].clone();
+    let step = |text: &str| hoomate_protocol::Step {
+        text: text.into(),
+        done: true,
+    };
+    old.state = TaskState::Done;
+    old.steps = vec![
+        step("Ran ls -la"),
+        step("Changed plan.md"),
+        step("Find trains"),
+        step("Error: boom"),
+    ];
+    h.store.commit(Change::Task { task: old });
+    h.boot("laptop");
+    let texts: Vec<&str> = h.store.ws.tasks()[0]
+        .steps
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(texts, ["Find trains"]);
 }
