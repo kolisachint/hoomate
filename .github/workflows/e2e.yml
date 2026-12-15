@@ -1,0 +1,126 @@
+name: E2E
+
+# Runs scripts/e2e/run.sh: a real hoomate host driving the real hoocode, through groups,
+# channels and one task from ask to result, as a person would.
+#
+# - mock: on every pull request, with hoocode's mock model. Free and repeatable.
+# - live: with the OpenCode Go model, only when the PR carries the label e2e:live or the
+#   workflow is run by hand, because it spends model credit. It reads the key from the
+#   OPENCODE_API_KEY secret, which fork PRs never get; the key is never printed.
+#
+# Each run posts its report on the pull request, so the result can be read without the logs.
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+  HOOCODE_VERSION: "1.0.14"
+
+jobs:
+  e2e:
+    if: github.event.action != 'labeled' || github.event.label.name == 'e2e:live'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [mock, live]
+    steps:
+      - name: Decide whether this mode runs
+        id: go
+        env:
+          MODE: ${{ matrix.mode }}
+          EVENT: ${{ github.event_name }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          HAS_KEY: ${{ secrets.OPENCODE_API_KEY != '' }}
+        run: |
+          run=true
+          if [ "$MODE" = live ]; then
+            if [ "$EVENT" != workflow_dispatch ] && ! echo "$LABELS" | grep -q '"e2e:live"'; then
+              run=false
+            fi
+            if [ "$HAS_KEY" != true ]; then
+              echo "No OPENCODE_API_KEY secret here; the live run is skipped."
+              run=false
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        if: steps.go.outputs.run == 'true'
+
+      - name: hoocode's mock model
+        if: steps.go.outputs.run == 'true' && matrix.mode == 'mock'
+        uses: actions/checkout@v7
+        with:
+          repository: kolisachint/hoocode
+          ref: v${{ env.HOOCODE_VERSION }}
+          path: hoocode-src
+          sparse-checkout: scripts/eval
+
+      - uses: actions/setup-node@v7
+        if: steps.go.outputs.run == 'true'
+        with:
+          node-version: 22
+
+      - name: Install hoocode
+        if: steps.go.outputs.run == 'true'
+        run: npm install -g "hoocode@$HOOCODE_VERSION"
+
+      - name: Toolchain (rust-toolchain.toml)
+        if: steps.go.outputs.run == 'true'
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.go.outputs.run == 'true'
+        with:
+          key: e2e
+
+      - name: Run the end-to-end check
+        id: run
+        if: steps.go.outputs.run == 'true'
+        env:
+          MODE: ${{ matrix.mode }}
+          HOOCODE_SRC: ${{ github.workspace }}/hoocode-src
+          OPENCODE_API_KEY: ${{ matrix.mode == 'live' && secrets.OPENCODE_API_KEY || '' }}
+        run: |
+          set +e
+          scripts/e2e/run.sh "$MODE" 2>&1 | tee e2e-report.txt
+          status=${PIPESTATUS[0]}
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+      - name: Post the report on the pull request
+        if: always() && steps.go.outputs.run == 'true' && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          MODE: ${{ matrix.mode }}
+          STATUS: ${{ steps.run.outputs.status }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [ -f e2e-report.txt ] || echo "The run stopped before it wrote a report." > e2e-report.txt
+          verdict=passed
+          [ "$STATUS" = 0 ] || verdict="failed (exit ${STATUS:-?})"
+          {
+            echo "### E2E ($MODE model) $verdict at ${SHA:0:7}"
+            echo
+            echo '```'
+            tail -n 120 e2e-report.txt
+            echo '```'
+          } > comment.md
+          gh api "repos/$REPO/issues/$PR/comments" -F body=@comment.md >/dev/null
