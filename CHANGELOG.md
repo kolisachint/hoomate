@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Closing or starting over a task that waits on you stops its agent; a reply on a task item
   shows in the channel.
 - If the model refuses Settings' effort, the task starts on the model's own effort.
+- The agents get hoomate's instructions (make a plan, ask in plain words) on hoocode 1.0.15
+  and newer; with an older hoocode they come in the task's first message.
 - A new end-to-end check runs the real host and hoocode through groups, channels and a task
   on every pull request; the design is in `docs/design/prototype/hoomate-v6.0.html`.
 

@@ -1554,7 +1554,7 @@ mod tests {
         s.send(json!({"jsonrpc":"2.0","id":start["id"],"result":{"thread":{"id":"th2"}}}));
         let turn = s.next();
         assert_eq!(turn["method"], "turn/start");
-        // hoocode 1.0.14 drops developerInstructions, so a new session's first message has them.
+        // Before hoocode 1.0.15 developerInstructions are dropped, so a new session's first message has them.
         let first = turn["params"]["input"][0]["text"].as_str().unwrap();
         assert!(first.starts_with(said), "{first}");
         s.send(json!({"jsonrpc":"2.0","id":turn["id"],"result":{"turn":{"id":"u1"}}}));
