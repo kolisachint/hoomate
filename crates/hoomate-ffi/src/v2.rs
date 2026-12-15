@@ -7,8 +7,8 @@ use hoomate_core::{Workspace, feed, summary};
 use hoomate_protocol::{self as model, AskMode, ClientMessage, ItemKind};
 
 use crate::{
-    AskInfo, ChannelInfo, FileToSend, HoomateClient, HoomateError, MessageInfo, TaskInfo, ask_info,
-    attachments_of, channel_info, messages, task_info,
+    AskInfo, ChannelInfo, FileToSend, HoomateClient, HoomateError, MessageInfo, TaskInfo, Writer,
+    ask_info, attachments_of, channel_info, messages, task_info,
 };
 
 /// What a feed item is about.
@@ -68,6 +68,18 @@ pub struct ThreadBlock {
     pub messages: Vec<MessageInfo>,
 }
 
+/// One block of a channel's feed: an entry, or a run of tool activity folded under one line
+/// ("▸ Activity · 3 steps"), so no raw command shows until the person opens it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FeedBlock {
+    /// The first entry's message id, so the app remembers which blocks are open.
+    pub id: String,
+    pub activity: bool,
+    /// For an activity block: "3 steps".
+    pub summary: String,
+    pub entries: Vec<FeedEntry>,
+}
+
 /// The composer's override menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum ComposeMode {
@@ -101,6 +113,35 @@ impl HoomateClient {
         self.with(|ws| entries(ws, feed::home(ws)))
     }
 
+    /// A channel's feed (Home's mixed feed for Home), oldest first, with runs of activity lines
+    /// folded into one block each.
+    pub fn feed_blocks(&self, channel_id: String) -> Vec<FeedBlock> {
+        self.with(|ws| {
+            let Some(c) = ws.channel(&channel_id) else {
+                return Vec::new();
+            };
+            let list = if c.home {
+                entries(ws, feed::home(ws))
+            } else {
+                let info = channel_info(ws, c);
+                messages(
+                    ws,
+                    Some(&channel_id),
+                    ws.messages(&model::Place::Channel(channel_id.clone())),
+                )
+                .into_iter()
+                .map(|message| FeedEntry {
+                    channel_id: info.id.clone(),
+                    channel_name: info.name.clone(),
+                    channel_emoji: info.emoji.clone(),
+                    message,
+                })
+                .collect()
+            };
+            fold_feed(list)
+        })
+    }
+
     /// The workspace list: each group with its channels (Home left out; it has its own row).
     /// `emoji` is the person's "Use emoji for states" setting, for the line under each channel.
     pub fn workspace_groups(&self, emoji: bool) -> Vec<WorkspaceGroup> {
@@ -127,6 +168,13 @@ impl HoomateClient {
     /// The line under the 🏠 Home row: every channel's open tasks by state.
     pub fn home_line(&self) -> String {
         self.with(summary::home_line)
+    }
+
+    /// Home's morning line ("Good morning. 2 need you, 1 working, …"), or None when it does not
+    /// show now: `chosen_hour` is the device's "Morning line in Home" hour (None: Off) and
+    /// `hour` the local hour now (0–23). It shows from the chosen hour until noon.
+    pub fn morning_line(&self, chosen_hour: Option<u8>, hour: u8) -> Option<String> {
+        feed::morning_line_shows(chosen_hour, hour).then(|| self.with(feed::morning_line))
     }
 
     /// The channel's live tasks for the Active tray above the composer, newest first.
@@ -245,6 +293,27 @@ fn entries(ws: &Workspace, list: Vec<feed::Entry<'_>>) -> Vec<FeedEntry> {
             })
         })
         .collect()
+}
+
+/// Folds each run of plain activity lines (no item on them) into one block.
+fn fold_feed(list: Vec<FeedEntry>) -> Vec<FeedBlock> {
+    let mut out: Vec<FeedBlock> = Vec::new();
+    for e in list {
+        let activity = e.message.writer == Writer::Activity && e.message.item.is_none();
+        match out.last_mut() {
+            Some(last) if activity && last.activity => last.entries.push(e),
+            _ => out.push(FeedBlock {
+                id: e.message.id.clone(),
+                activity,
+                summary: String::new(),
+                entries: vec![e],
+            }),
+        }
+    }
+    for b in out.iter_mut().filter(|b| b.activity) {
+        b.summary = feed::activity_summary(b.entries.len());
+    }
+    out
 }
 
 /// The item a feed message carries, resolved by `hoomate_core::feed::entry`.
@@ -447,6 +516,52 @@ mod tests {
             ("garden", "garden")
         );
         assert!(list[0].message.item.as_ref().unwrap().live);
+    }
+
+    #[test]
+    fn runs_of_activity_fold_into_one_block() {
+        let line = |id: &str, writer: Writer| FeedEntry {
+            channel_id: "garden".into(),
+            channel_name: "garden".into(),
+            channel_emoji: "🌱".into(),
+            message: crate::MessageInfo {
+                id: id.into(),
+                writer,
+                text: id.into(),
+                at_ms: 0,
+                task_id: None,
+                card: false,
+                item: None,
+                attachments: vec![],
+            },
+        };
+        let blocks = fold_feed(vec![
+            line("a", Writer::You),
+            line("b", Writer::Activity),
+            line("c", Writer::Activity),
+            line("d", Writer::Coordinator),
+            line("e", Writer::Activity),
+        ]);
+        let shape: Vec<(&str, bool, &str, usize)> = blocks
+            .iter()
+            .map(|b| {
+                (
+                    b.id.as_str(),
+                    b.activity,
+                    b.summary.as_str(),
+                    b.entries.len(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                ("a", false, "", 1),
+                ("b", true, "2 steps", 2),
+                ("d", false, "", 1),
+                ("e", true, "1 step", 1),
+            ]
+        );
     }
 
     #[test]

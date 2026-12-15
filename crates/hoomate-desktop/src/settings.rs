@@ -238,8 +238,11 @@ pub struct SettingsView {
     /// A line at the top: what the host refused, or what was saved.
     notice: Option<(bool, String)>,
     name: Entity<Field>,
+    description: Entity<Field>,
     folder: Entity<Field>,
     instructions: Entity<Field>,
+    /// The channel agent's session line was copied (reset when another channel opens).
+    session_copied: bool,
     instructions_path: String,
     instructions_dirty: bool,
     new_group: Entity<Field>,
@@ -258,6 +261,7 @@ impl SettingsView {
             cx.new(|cx| Field::new("", theme, cx).scrolling().placeholder(ph))
         };
         let name = field(cx, "Channel name");
+        let description = field(cx, "What this channel is for");
         let folder = field(cx, "~/hoomate/channels/…");
         let instructions = cx.new(|cx| {
             Field::new("", theme, cx)
@@ -271,6 +275,12 @@ impl SettingsView {
         let ntfy_topic = field(cx, "Topic (your phone subscribes to it)");
 
         cx.subscribe_in(&name, window, |this, _, e: &FieldEvent, _, cx| {
+            if let FieldEvent::Done = e {
+                this.save_channel(cx);
+            }
+        })
+        .detach();
+        cx.subscribe_in(&description, window, |this, _, e: &FieldEvent, _, cx| {
             if let FieldEvent::Done = e {
                 this.save_channel(cx);
             }
@@ -357,8 +367,10 @@ impl SettingsView {
             menu: None,
             notice: None,
             name,
+            description,
             folder,
             instructions,
+            session_copied: false,
             instructions_path: String::new(),
             instructions_dirty: false,
             new_group,
@@ -392,6 +404,7 @@ impl SettingsView {
         self.theme = theme;
         for f in [
             &self.name,
+            &self.description,
             &self.folder,
             &self.instructions,
             &self.new_group,
@@ -503,7 +516,10 @@ impl SettingsView {
         self.menu = None;
         self.instructions_path.clear();
         self.instructions_dirty = false;
+        self.session_copied = false;
         self.name.update(cx, |f, cx| f.set_text(&c.name, cx));
+        self.description
+            .update(cx, |f, cx| f.set_text(&c.description, cx));
         self.folder.update(cx, |f, cx| f.set_text(&c.folder, cx));
         self.instructions.update(cx, |f, cx| f.set_text("", cx));
         self.send(ClientMessage::ReadInstructions {
@@ -531,9 +547,11 @@ impl SettingsView {
             return;
         };
         let name = self.name.read(cx).text().trim().to_string();
+        let description = self.description.read(cx).text().trim().to_string();
         let folder = self.folder.read(cx).text().trim().to_string();
         self.edit_channel(&id, cx, |c| {
             c.name = name;
+            c.description = description;
             c.folder = folder;
         });
         self.notice = Some((true, "Saved.".into()));
@@ -1289,7 +1307,7 @@ impl SettingsView {
             ))
             .child(self.row(
                 "Morning line in Home",
-                Some("Kept on this machine for the morning line, which comes in a later release."),
+                Some("From this hour until noon, Home starts with a line on how your tasks stand."),
                 self.segments(
                     "morning",
                     mornings
@@ -1816,6 +1834,11 @@ impl SettingsView {
         if self.picking == Some(Picking::Channel(id.clone())) {
             main = main.child(self.emoji_picker(cx));
         }
+        main = main.child(self.row(
+            "Description",
+            Some("Shown under the channel name. Press Enter to save."),
+            self.input(&self.description, 340.),
+        ));
         if !c.home {
             let gids: Vec<String> = groups.iter().map(|g| g.id.clone()).collect();
             let at = gids.iter().position(|g| *g == c.group_id).unwrap_or(0);
@@ -1981,20 +2004,43 @@ impl SettingsView {
                 ),
             ));
         }
-        let session = match c.session.as_ref() {
-            Some(s) => s.open_command(),
-            None => "Not started yet. It starts with the first ask in the channel.".into(),
-        };
+        let session = c.session.as_ref().map(|s| s.open_command());
+        let copied = self.session_copied;
         main = main.child(
             self.row(
-                "Channel agent session",
-                Some("Run this in a terminal to open it in hoocode."),
-                div()
-                    .max_w(px(320.))
-                    .truncate()
-                    .text_xs()
-                    .text_color(t.muted)
-                    .child(session),
+                "Open in hoocode",
+                Some("For people who use hoocode in a terminal."),
+                match session {
+                    Some(cmd) => div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .max_w(px(260.))
+                                .truncate()
+                                .text_xs()
+                                .font_family(crate::app::mono())
+                                .text_color(t.muted)
+                                .child(cmd.clone()),
+                        )
+                        .child(self.button(
+                            "copy-session",
+                            if copied { "Copied" } else { "Copy" },
+                            false,
+                            true,
+                            cx,
+                            move |this, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(cmd.clone()));
+                                this.session_copied = true;
+                            },
+                        )),
+                    None => div()
+                        .max_w(px(320.))
+                        .text_xs()
+                        .text_color(t.muted)
+                        .child("Not started yet. It starts with the first ask in the channel."),
+                },
             ),
         );
         page = page.child(main);

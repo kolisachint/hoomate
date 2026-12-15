@@ -573,9 +573,7 @@ impl Host {
             } => {
                 // Reply on a task's item in the channel: the words show there, "↳ to" the
                 // task, and go on to its agent.
-                let Some(t) = self.task(&task_id) else {
-                    return None;
-                };
+                let t = self.task(&task_id)?;
                 match self.save_files(&t.channel_id, &attachments) {
                     Ok(files) => {
                         if !text.trim().is_empty() {

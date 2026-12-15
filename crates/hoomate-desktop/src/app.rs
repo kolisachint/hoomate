@@ -8,9 +8,9 @@
 //! │ 🏠 Home        3 │ hoomate: On it.              │ ✓ Read the plan        │
 //! │ 🙋 Needs you   1 │ ┌ 🙋 Needs you · Pick seeds  │ ◉ Compare kits         │
 //! │ ▾ 🗂️ Personal    │ │ 🔐 Change plan.md?         │ ○ Order                │
-//! │   │ 🌱 Garden  1 │ │ [Approve] [Decline]        │ ▸ 3 steps              │
+//! │   │ 🌱 Garden  1 │ │ [Approve] [Decline]        │ ▸ Activity · 3 steps   │
 //! │   │ │ 🙋 Pick… │ └──────────────────────────────│ Reply…                 │
-//! │ ⚙️ Settings   🟢 │ Active · 1   [Ask…] [Auto ▾] │ $ hoocode --session …  │
+//! │ ⚙️ Settings   🟢 │ Active · 1   [Ask…] [Auto ▾] │ Goes to this task's …  │
 //! └──────────────────┴──────────────────────────────┴────────────────────────┘
 //! ```
 //!
@@ -174,12 +174,8 @@ pub struct Hoomate {
     reply_to: Option<String>,
     /// Activity blocks of the task view that are unfolded, by their first line's id.
     unfolded: HashSet<String>,
-    /// The Active tray above the composer is open.
-    copied: bool,
-    /// The channel's session line was copied (reset when the view moves).
-    channel_copied: bool,
-    /// ⓘ in the channel band is open: the folder and the channel's session line.
-    channel_info: bool,
+    /// Approval asks whose raw detail is shown ("Show details ›"), by ask id.
+    details_open: HashSet<String>,
     /// The task shown last, which the task pane's toggle opens again.
     last_task: Option<String>,
     /// Settings › General › On open, show is applied once, with the first snapshot.
@@ -303,9 +299,7 @@ impl Hoomate {
             mode_menu: false,
             reply_to: None,
             unfolded: HashSet::new(),
-            copied: false,
-            channel_copied: false,
-            channel_info: false,
+            details_open: HashSet::new(),
             picked: Picked::default(),
             last_task: None,
             started: false,
@@ -336,7 +330,7 @@ impl Hoomate {
 
     fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
-        let [rename, name, emoji] = self.org.fields();
+        let [rename, name, description, emoji] = self.org.fields();
         for f in [
             &self.composer,
             &self.reply,
@@ -344,6 +338,7 @@ impl Hoomate {
             &self.palette_field,
             rename,
             name,
+            description,
             emoji,
         ] {
             f.update(cx, |f, cx| f.set_theme(theme, cx));
@@ -603,7 +598,6 @@ impl Hoomate {
             self.document = None;
             self.reply_to = None;
             self.mode_menu = false;
-            self.channel_copied = false;
         }
         self.side.selected = Some(match &v {
             View::Home => NodeId::Home,
@@ -679,7 +673,6 @@ impl Hoomate {
         self.document = None;
         self.task = Some(task);
         self.thread_scroll.scroll_to_bottom();
-        self.copied = false;
     }
 
     fn opened(&mut self, open: Open, cx: &mut Context<Self>) {
@@ -1071,7 +1064,7 @@ impl Focusable for Hoomate {
     }
 }
 
-fn mono() -> &'static str {
+pub(crate) fn mono() -> &'static str {
     if cfg!(target_os = "macos") {
         "Menlo"
     } else {

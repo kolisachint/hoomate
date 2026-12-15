@@ -8,14 +8,15 @@
 //! so an item settles everywhere at once.
 
 use gpui::{
-    AnyElement, ClickEvent, ClipboardItem, Context, Focusable, FontWeight, IntoElement,
-    SharedString, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, Focusable, FontWeight, IntoElement, SharedString, div,
+    prelude::*, px,
 };
 use hoomate_core::Workspace;
 use hoomate_core::feed::{self, AskOwner, Entry};
 use hoomate_core::sidebar::{state_emoji, state_label};
 use hoomate_protocol::{
-    Ask, AskKind, AskMode, Author, ClientMessage, Document, ItemKind, OptionStyle, Task, TaskState,
+    Ask, AskKind, AskMode, Author, ClientMessage, Document, ItemKind, Message, OptionStyle, Task,
+    TaskState,
 };
 
 use super::{Composer, Hoomate, Pane, View, mono, now_ms, tilde};
@@ -129,11 +130,27 @@ impl Hoomate {
         let open_ask =
             feed::open_ask(&self.ws, self.task.as_deref(), &entries).map(|(_, a)| a.id.clone());
         let mut list: Vec<AnyElement> = Vec::new();
-        for (i, e) in entries.iter().enumerate() {
+        let mut i = 0;
+        while i < entries.len() {
+            let e = &entries[i];
+            // A run of tool activity folds to "▸ Activity · N steps".
+            if e.message.author == Author::Activity {
+                let start = i;
+                while i < entries.len()
+                    && entries[i].message.author == Author::Activity
+                    && entries[i].channel == e.channel
+                {
+                    i += 1;
+                }
+                let lines: Vec<&Message> = entries[start..i].iter().map(|e| e.message).collect();
+                list.push(self.feed_activity(start, &lines, cx));
+                continue;
+            }
             let shown = show_channel(e);
             if let Some(el) = self.render_entry(i, e, shown, open_ask.as_deref(), cx) {
                 list.push(el);
             }
+            i += 1;
         }
         if list.is_empty() {
             list.push(
@@ -147,6 +164,11 @@ impl Hoomate {
                     })
                     .into_any_element(),
             );
+        }
+        if self.view == View::Home
+            && let Some(line) = self.morning_line(home.as_deref(), cx)
+        {
+            list.insert(0, line);
         }
         let feed_box = div()
             .id("feed")
@@ -168,15 +190,7 @@ impl Hoomate {
         } else {
             self.keyboard_home(feed_box, cx)
         };
-        let folder = channel.as_ref().map(|c| tilde(&c.folder));
-        let session = match &self.view {
-            View::NeedsYou => None,
-            _ => self
-                .composer_channel()
-                .and_then(|c| self.ws.channel(&c).and_then(|c| c.session.clone()))
-                .map(|s| s.open_command()),
-        };
-        let copied = self.channel_copied;
+        let settings_for = channel.as_ref().map(|c| c.id.clone());
         let composing = self.view != View::NeedsYou;
         div()
             .flex_1()
@@ -217,19 +231,18 @@ impl Hoomate {
                             .text_color(t.muted)
                             .child(desc),
                     )
-                    .when(folder.is_some(), |d| {
+                    .when_some(settings_for, |d, id| {
                         d.child(
                             chrome::icon_button(
                                 "channel-info",
                                 "info.svg",
-                                self.channel_info,
-                                "Folder and session",
+                                false,
+                                "Channel settings",
                                 t,
                             )
                             .on_click(cx.listener(
-                                |this, _: &ClickEvent, _, cx| {
-                                    this.channel_info = !this.channel_info;
-                                    cx.notify();
+                                move |_, _: &ClickEvent, _, cx| {
+                                    crate::settings::open_channel(cx, id.clone());
                                 },
                             )),
                         )
@@ -238,14 +251,6 @@ impl Hoomate {
                         d.child(self.task_toggle(cx))
                     }),
             )
-            .when(self.channel_info && folder.is_some(), |d| {
-                d.child(self.channel_info_panel(
-                    folder.clone().unwrap_or_default(),
-                    session,
-                    copied,
-                    cx,
-                ))
-            })
             .when(
                 !matches!(self.status, hoomate_client::Status::Connected { .. }),
                 |d| {
@@ -256,7 +261,7 @@ impl Hoomate {
                             .bg(t.panel)
                             .text_xs()
                             .text_color(t.muted)
-                            .child("Offline. What you send waits until the laptop answers."),
+                            .child("Offline. What you type stays here until the laptop is back."),
                     )
                 },
             )
@@ -278,86 +283,97 @@ impl Hoomate {
             })
     }
 
-    /// What ⓘ opens under the channel band: the folder, and the line that opens the channel's
-    /// own session in hoocode.
-    fn channel_info_panel(
-        &self,
-        folder: String,
-        session: Option<String>,
-        copied: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    /// The morning line at the top of Home, from the hour chosen in Settings › Notifications
+    /// until noon: "Good morning. 2 need you, 1 working, 0 stopped, 3 done."
+    fn morning_line(&self, home: Option<&str>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme;
-        let row = |label: &'static str| {
+        let notify = &cx.global::<crate::device::DeviceSettings>().notify;
+        let hour = (crate::notify::local_minute() / 60) as u8;
+        if !feed::morning_line_shows(notify.morning_hour(), hour) {
+            return None;
+        }
+        let at = notify
+            .morning
+            .map(hoomate_protocol::clock)
+            .unwrap_or_default();
+        Some(
             div()
                 .flex()
-                .items_center()
-                .gap(px(8.))
-                .min_h(px(28.))
+                .gap(px(10.))
+                .child(self.avatar(home.unwrap_or_default()))
                 .child(
                     div()
-                        .w(px(64.))
-                        .flex_none()
-                        .text_color(t.muted)
-                        .child(label),
-                )
-        };
-        div()
-            .px(px(24.))
-            .py(px(8.))
-            .border_b_1()
-            .border_color(t.border)
-            .bg(t.panel)
-            .flex()
-            .flex_col()
-            .text_xs()
-            .child(
-                row("Folder").child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(mono())
-                        .text_color(t.text)
-                        .child(folder),
-                ),
-            )
-            .child(
-                row("Session").child(match session {
-                    Some(cmd) => div()
                         .flex_1()
                         .min_w_0()
                         .flex()
-                        .items_center()
+                        .flex_col()
                         .gap(px(4.))
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .font_family(mono())
-                                .text_color(t.text)
-                                .child(format!("$ {cmd}")),
+                                .flex()
+                                .items_baseline()
+                                .gap(px(6.))
+                                .text_xs()
+                                .text_color(t.muted)
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text)
+                                        .child("Home agent"),
+                                )
+                                .child(at),
                         )
                         .child(
-                            chrome::icon_button(
-                                "copy-channel-session",
-                                if copied { "check.svg" } else { "copy.svg" },
-                                false,
-                                "Copy the session line",
-                                t,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _: &ClickEvent, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));
-                                    this.channel_copied = true;
-                                    cx.notify();
-                                },
-                            )),
+                            div()
+                                .text_sm()
+                                .text_color(t.text)
+                                .child(feed::morning_line(&self.ws)),
                         ),
-                    None => div().text_color(t.muted).child("No session yet"),
-                }),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// A run of tool activity in the feed: "▸ Activity · 3 steps", which unfolds to its lines.
+    fn feed_activity(&self, i: usize, lines: &[&Message], cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let key = lines.first().map(|m| m.id.clone()).unwrap_or_default();
+        let open = self.unfolded.contains(&key);
+        div()
+            .pl(px(38.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(
+                div()
+                    .id(("feed-activity", i))
+                    .text_xs()
+                    .text_color(t.muted)
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(t.text))
+                    .child(format!(
+                        "{} Activity · {}",
+                        if open { "▾" } else { "▸" },
+                        feed::activity_summary(lines.len())
+                    ))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if !this.unfolded.remove(&key) {
+                            this.unfolded.insert(key.clone());
+                        }
+                        cx.notify();
+                    })),
             )
+            .when(open, |d| {
+                d.children(lines.iter().map(|m| {
+                    div()
+                        .pl(px(14.))
+                        .text_xs()
+                        .text_color(t.muted)
+                        .child(format!("✓ {}", m.text))
+                }))
+            })
+            .into_any_element()
     }
 
     /// The avatar and head of an agent line: "Garden plan agent", "in 🌱 Garden plan" in Home and
@@ -417,14 +433,8 @@ impl Hoomate {
         let t = self.theme;
         let m = e.message;
         match m.author {
-            Author::Activity => Some(
-                div()
-                    .pl(px(38.))
-                    .text_xs()
-                    .text_color(t.muted)
-                    .child(format!("✓ {}", m.text))
-                    .into_any_element(),
-            ),
+            // Folded by the caller into "▸ Activity · N steps".
+            Author::Activity => None,
             Author::You => {
                 let to = m.task_id.as_ref().and_then(|id| self.ws.task(id));
                 let files = self.sent_files(i, e.channel, m.task_id.as_deref(), &m.attachments, cx);
@@ -799,19 +809,38 @@ impl Hoomate {
                         .child(ask.question.clone()),
                 ),
         );
+        // The raw command or files stay behind "Show details ›", closed by default.
         if !ask.detail.is_empty() {
-            d = d.child(
-                div()
-                    .p(px(8.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(t.border)
-                    .bg(t.bg)
-                    .text_xs()
-                    .font_family(mono())
-                    .text_color(t.text)
-                    .child(ask.detail.clone()),
-            );
+            let open = self.details_open.contains(&ask.id);
+            let aid = ask.id.clone();
+            d = d.child(div().flex().child(self.link(
+                SharedString::from(format!("ask-detail-{i}-{}", ask.id)),
+                if open {
+                    "Hide details"
+                } else {
+                    "Show details ›"
+                },
+                cx,
+                move |this, _, _| {
+                    if !this.details_open.remove(&aid) {
+                        this.details_open.insert(aid.clone());
+                    }
+                },
+            )));
+            if open {
+                d = d.child(
+                    div()
+                        .p(px(8.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(t.bg)
+                        .text_xs()
+                        .font_family(mono())
+                        .text_color(t.text)
+                        .child(ask.detail.clone()),
+                );
+            }
         }
         if ask.kind == AskKind::Approval {
             let mut row = div().flex().flex_wrap().gap(px(8.));

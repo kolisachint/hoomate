@@ -94,6 +94,8 @@ pub(super) struct Organise {
     shape: Rc<Workspace>,
     rename: Entity<Field>,
     name: Entity<Field>,
+    /// New channel's optional description.
+    description: Entity<Field>,
     emoji: Entity<Field>,
 }
 
@@ -104,6 +106,7 @@ impl Organise {
         };
         let rename = field(cx, "Name");
         let name = field(cx, "Name");
+        let description = field(cx, "e.g. Beds, seeds and the watering plan");
         let emoji = field(cx, "Or type any emoji");
         cx.subscribe_in(
             &rename,
@@ -117,6 +120,16 @@ impl Organise {
         .detach();
         cx.subscribe_in(
             &name,
+            window,
+            |this, _, e: &FieldEvent, window, cx| match e {
+                FieldEvent::Done => this.create(window, cx),
+                FieldEvent::Cancel => this.organise_close(window, cx),
+                FieldEvent::Changed => {}
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &description,
             window,
             |this, _, e: &FieldEvent, window, cx| match e {
                 FieldEvent::Done => this.create(window, cx),
@@ -147,12 +160,13 @@ impl Organise {
             shape: Rc::new(Workspace::default()),
             rename,
             name,
+            description,
             emoji,
         }
     }
 
-    pub(super) fn fields(&self) -> [&Entity<Field>; 3] {
-        [&self.rename, &self.name, &self.emoji]
+    pub(super) fn fields(&self) -> [&Entity<Field>; 4] {
+        [&self.rename, &self.name, &self.description, &self.emoji]
     }
 
     pub(super) fn set_shape(&mut self, ws: &Workspace) {
@@ -373,6 +387,7 @@ impl Hoomate {
         self.org.menu = None;
         self.org.renaming = None;
         self.org.name.update(cx, |f, cx| f.set_text("", cx));
+        self.org.description.update(cx, |f, cx| f.set_text("", cx));
         self.org.emoji.update(cx, |f, cx| f.set_text("", cx));
         self.org.modal = Some(Modal::New {
             channel,
@@ -413,7 +428,7 @@ impl Hoomate {
                 folder: None,
                 group_id: Some(group_id),
                 emoji,
-                description: String::new(),
+                description: self.org.description.read(cx).text().trim().to_string(),
                 group_emoji: String::new(),
             }
         } else {
@@ -839,7 +854,13 @@ impl Hoomate {
             .gap(px(8.))
             .child(self.heading(if channel { "New channel" } else { "New group" }))
             .child(label("Name"))
-            .child(self.field_box(&self.org.name))
+            .child(self.field_box(&self.org.name));
+        if channel {
+            sheet = sheet
+                .child(label("Description (optional)"))
+                .child(self.field_box(&self.org.description));
+        }
+        sheet = sheet
             .child(label("Emoji"))
             .child(self.emoji_grid(emoji, 16, cx))
             .child(self.field_box(&self.org.emoji));
