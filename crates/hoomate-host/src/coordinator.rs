@@ -979,6 +979,9 @@ impl Host {
         t.state = TaskState::Stopped;
         t.ask = None;
         t.failure = None;
+        if t.summary == STARTING || t.summary == "Working on it." {
+            t.summary = "Stopped.".into();
+        }
         self.activity(task_id, note);
         self.item(
             &t,

@@ -502,15 +502,24 @@ impl HoocodeEngine {
         }
         let r = match reopened {
             Some(r) => r,
-            None => conn
-                .request(
-                    "thread/start",
-                    with(json!({
-                        "cwd": brief.folder,
-                        "developerInstructions": instructions(brief),
-                    })),
-                )
-                .map_err(EngineError)?,
+            None => {
+                let start = with(json!({
+                    "cwd": brief.folder,
+                    "developerInstructions": instructions(brief),
+                }));
+                match conn.request("thread/start", start.clone()) {
+                    // A model without reasoning efforts refuses Settings' effort: start on the
+                    // model's own instead of failing the task.
+                    Err(e) if refuses_effort(&e) => {
+                        let mut start = start;
+                        if let Some(o) = start.as_object_mut() {
+                            o.remove("effort");
+                        }
+                        conn.request("thread/start", start).map_err(EngineError)?
+                    }
+                    r => r.map_err(EngineError)?,
+                }
+            }
         };
         let thread = r
             .pointer("/thread/id")
@@ -1066,6 +1075,11 @@ fn written(item: &Value) -> Option<(Vec<Document>, bool)> {
     }
 }
 
+/// Whether hoocode refused a session because the model has no such reasoning effort.
+fn refuses_effort(error: &str) -> bool {
+    error.contains("effort ") && error.contains("is not supported")
+}
+
 /// An approval's reason, as the agent wrote it, without a closing full stop.
 fn reason_of(params: &Value) -> Option<String> {
     let r = params.get("reason").and_then(Value::as_str)?.trim();
@@ -1142,6 +1156,14 @@ fn describe_item(task_id: &str, item: &Value) -> Option<EngineEvent> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn an_unsupported_effort_is_recognised() {
+        assert!(super::refuses_effort(
+            "effort medium is not supported by mock-model; supported efforts: off"
+        ));
+        assert!(!super::refuses_effort("the turn failed"));
+    }
 
     #[test]
     fn an_old_hoocode_is_refused() {
