@@ -275,6 +275,8 @@ pub struct PaletteItem {
     pub kind: PaletteKind,
     /// The channel, task or command id.
     pub id: String,
+    /// A task's state emoji, a channel's emoji; empty for a command.
+    pub emoji: String,
     pub title: String,
     pub detail: String,
     /// The heading the row sits under while browsing.
@@ -389,6 +391,41 @@ impl HoomateClient {
                 .as_ref()
                 .map(|w| w.name.clone())
                 .unwrap_or_default()
+        })
+    }
+
+    /// The line under the workstation's name: "host 0.2.4 · hoocode 1.0.14".
+    pub fn workstation_detail(&self) -> String {
+        self.client.with_workspace(|ws| {
+            ws.workstation
+                .as_ref()
+                .map(hoomate_core::summary::workstation_detail)
+                .unwrap_or_default()
+        })
+    }
+
+    /// The host's version and its hoocode's; empty where the host has not said.
+    pub fn host_versions(&self) -> HostVersions {
+        self.client.with_workspace(|ws| {
+            let w = ws.workstation.as_ref();
+            HostVersions {
+                host: w.map(|w| w.host_version.clone()).unwrap_or_default(),
+                hoocode: w.map(|w| w.hoocode_version.clone()).unwrap_or_default(),
+            }
+        })
+    }
+
+    /// The lines at the top of a task's view, worked out in the core.
+    pub fn task_head(&self, task_id: String, now_ms: i64) -> Option<TaskHeadInfo> {
+        self.client.with_workspace(|ws| {
+            let t = ws.task(&task_id)?;
+            let head = hoomate_core::feed::task_head(ws, t, now_ms);
+            Some(TaskHeadInfo {
+                state: head.state.to_string(),
+                rest: head.rest,
+                back: head.back,
+                progress: hoomate_core::feed::progress_label(t),
+            })
         })
     }
 
@@ -535,6 +572,7 @@ fn palette_items(ws: &Workspace, query: &str, commands: &[PaletteCommand]) -> Ve
             PaletteItem {
                 kind,
                 id,
+                emoji: i.emoji,
                 title: i.title,
                 detail: i.detail,
                 section: i.section.to_string(),
@@ -671,16 +709,8 @@ pub(crate) fn task_info(ws: &Workspace, t: &model::Task) -> TaskInfo {
 
 /// The documents on the newest result the task posted in its channel.
 fn task_documents(ws: &Workspace, t: &model::Task) -> Vec<DocumentInfo> {
-    ws.messages(&model::Place::Channel(t.channel_id.clone()))
-        .iter()
-        .rev()
-        .filter(|m| m.task_id.as_deref() == Some(t.id.as_str()))
-        .find_map(|m| {
-            m.item
-                .as_ref()
-                .filter(|i| i.kind == model::ItemKind::Result)
-        })
-        .map(|i| i.documents.iter().map(document_info).collect())
+    hoomate_core::feed::task_result(ws, t)
+        .map(|(_, docs)| docs.iter().map(document_info).collect())
         .unwrap_or_default()
 }
 
@@ -778,6 +808,7 @@ mod tests {
             queued: false,
             failure: None,
             named_by_you: false,
+            started_by: None,
         };
         let group = |id: &str| model::Group {
             id: id.into(),

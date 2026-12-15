@@ -89,6 +89,8 @@ mod tests {
             workstation: Workstation {
                 id: "w1".into(),
                 name: "laptop".into(),
+                host_version: String::new(),
+                hoocode_version: String::new(),
             },
         });
         for (id, state) in tasks {
@@ -108,6 +110,7 @@ mod tests {
                     queued: false,
                     failure: None,
                     named_by_you: false,
+                    started_by: None,
                 },
             });
         }

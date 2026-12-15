@@ -223,7 +223,7 @@ impl Hoomate {
 
     // ---- the menus ------------------------------------------------------------------------
 
-    fn open_menu(&mut self, node: Node, at: Point<Pixels>, cx: &mut Context<Self>) {
+    pub(super) fn open_menu(&mut self, node: Node, at: Point<Pixels>, cx: &mut Context<Self>) {
         let lines = rules::menu(&self.ws, &node);
         if lines.is_empty() {
             return;

@@ -175,8 +175,12 @@ pub struct Hoomate {
     copied: bool,
     /// The channel's session line was copied (reset when the view moves).
     channel_copied: bool,
+    /// ⓘ in the channel band is open: the folder and the channel's session line.
+    channel_info: bool,
     /// The task shown last, which the task pane's toggle opens again.
     last_task: Option<String>,
+    /// Settings › General › On open, show is applied once, with the first snapshot.
+    started: bool,
     /// The resize edge under the pointer (a floating Linux window).
     edge: Option<gpui::ResizeEdge>,
     /// Set at each frame: the pane at the window's top left (it leaves the traffic lights room on
@@ -296,7 +300,9 @@ impl Hoomate {
             unfolded: HashSet::new(),
             copied: false,
             channel_copied: false,
+            channel_info: false,
             last_task: None,
+            started: false,
             edge: None,
             left_pane: Pane::Sidebar,
             right_pane: Pane::Channel,
@@ -956,6 +962,22 @@ impl Hoomate {
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_task_pane(cx)))
     }
 
+    /// × at the right of the task band: hides the task pane, like ⇧⌘\.
+    fn task_close_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        chrome::icon_button(
+            "close-task-pane",
+            "close.svg",
+            false,
+            if cfg!(target_os = "macos") {
+                "Close pane  ⇧⌘\\"
+            } else {
+                "Close pane  Ctrl+Shift+\\"
+            },
+            self.theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_task_pane(cx)))
+    }
+
     fn button(
         &self,
         id: impl Into<SharedString>,
@@ -1088,6 +1110,24 @@ impl Render for Hoomate {
             && self.ws.rev > 0
         {
             self.task = None;
+        }
+        // On open, show: once, when the first snapshot is in.
+        if !self.started && self.ws.rev > 0 {
+            self.started = true;
+            let d = cx.global::<DeviceSettings>();
+            match hoomate_core::nav::start(&self.ws, d.open_to, d.last_channel.as_deref()) {
+                hoomate_core::nav::Start::Home => {}
+                hoomate_core::nav::Start::NeedsYou => self.show_view(View::NeedsYou),
+                hoomate_core::nav::Start::Channel(c) => self.show_view(View::Channel(c)),
+            }
+        }
+        // "Last channel" remembers the channel shown, on this machine.
+        if let View::Channel(c) = &self.view
+            && self.started
+            && cx.global::<DeviceSettings>().last_channel.as_ref() != Some(c)
+        {
+            let c = c.clone();
+            cx.defer(move |cx| DeviceSettings::update(cx, |d| d.last_channel = Some(c)));
         }
         // An archived channel leaves the view too.
         if let View::Channel(c) = &self.view

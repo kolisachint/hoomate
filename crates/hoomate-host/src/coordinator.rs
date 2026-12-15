@@ -32,11 +32,14 @@ use hoomate_engine::{
 };
 use hoomate_protocol::{
     Ask, AskKind, AskMode, Author, Change, Channel, ClientMessage, Document, FeedItem, HostMessage,
-    ItemKind, Message, Place, Task, TaskState, Workstation,
+    ItemKind, Message, Place, StartedBy, Task, TaskState, Workstation,
 };
 use serde_json::Value;
 
 use crate::alert::Alerts;
+
+/// This host's version, shown on the workstation card.
+pub const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 use crate::store::Store;
 
 /// Work for the engine thread.
@@ -175,13 +178,23 @@ impl Host {
     /// tasks that waited in line wait again, and state from before v0.2 is brought up to date.
     pub fn boot(&mut self, name: &str) {
         self.load_settings();
-        if self.store.ws.workstation.is_none() {
-            self.store.commit(Change::Workstation {
+        match &self.store.ws.workstation {
+            None => self.store.commit(Change::Workstation {
                 workstation: Workstation {
                     id: "w1".into(),
                     name: name.into(),
+                    host_version: HOST_VERSION.into(),
+                    hoocode_version: String::new(),
                 },
-            });
+            }),
+            Some(w) if w.host_version != HOST_VERSION => {
+                let workstation = Workstation {
+                    host_version: HOST_VERSION.into(),
+                    ..w.clone()
+                };
+                self.store.commit(Change::Workstation { workstation });
+            }
+            Some(_) => {}
         }
         if self.store.ws.home().is_none() {
             let id = self.store.id("c");
@@ -715,6 +728,11 @@ impl Host {
             queued: false,
             failure: None,
             named_by_you: false,
+            started_by: Some(if author == Author::You {
+                StartedBy::You
+            } else {
+                StartedBy::Agent
+            }),
         };
         self.say(Place::Task(task_id.clone()), author, prompt, None);
         self.put(task);

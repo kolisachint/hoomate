@@ -129,6 +129,23 @@ final class Store {
         return client?.hostName() ?? ""
     }
 
+    /// "host 0.2.4 · hoocode 1.0.14", or "This laptop" before the host says.
+    var workstationDetail: String {
+        _ = revision
+        return client?.workstationDetail() ?? ""
+    }
+
+    /// The lines at the top of a task's view, worked out in the core.
+    func taskHead(_ id: String) -> TaskHeadInfo? {
+        _ = revision
+        return client?.taskHead(taskId: id, nowMs: Store.nowMs)
+    }
+
+    var hostVersions: HostVersions {
+        _ = revision
+        return client?.hostVersions() ?? HostVersions(host: "", hoocode: "")
+    }
+
     var needsYou: Int {
         _ = revision
         return Int(client?.needsYou() ?? 0)

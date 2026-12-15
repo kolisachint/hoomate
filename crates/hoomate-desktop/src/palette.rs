@@ -249,6 +249,9 @@ impl Hoomate {
                     .cursor_pointer()
                     .when(on, |d| d.bg(t.selection))
                     .hover(|s| s.bg(t.hover))
+                    .when(!item.emoji.is_empty(), |d| {
+                        d.child(div().flex_none().w(px(18.)).child(item.emoji.clone()))
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -362,6 +365,7 @@ mod tests {
     fn a_row_is_found_among_its_headings() {
         let item = |section: &'static str| Item {
             pick: Pick::Command(String::new()),
+            emoji: String::new(),
             title: String::new(),
             detail: String::new(),
             section,

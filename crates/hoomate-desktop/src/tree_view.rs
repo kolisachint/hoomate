@@ -2,7 +2,7 @@
 //! channels one step in, open tasks one more step in) with thin guide lines, and a footer with
 //! ⚙️ Settings and the connection dot. Its rows come from `hoomate_core::sidebar`.
 
-use gpui::{ClickEvent, Context, FontWeight, Hsla, IntoElement, div, prelude::*, px};
+use gpui::{ClickEvent, Context, FontWeight, Hsla, IntoElement, div, prelude::*, px, svg};
 use hoomate_client::Status;
 use hoomate_core::reorganise::Node;
 use hoomate_core::sidebar::{self, Badge, NodeId, Row, RowKind};
@@ -54,7 +54,7 @@ impl Hoomate {
             .ws
             .workstation
             .as_ref()
-            .map(|w| (w.name.clone(), "This laptop".to_string()))
+            .map(|w| (w.name.clone(), hoomate_core::summary::workstation_detail(w)))
             .unwrap_or_else(|| ("hoomate".into(), String::new()));
         let (status_color, status_text) = match &self.status {
             Status::Connected { .. } => (t.green, "Connected".to_string()),
@@ -132,17 +132,24 @@ impl Hoomate {
                     .map(chrome::drag_window)
                     .child(self.sidebar_toggle(cx)),
             )
-            // The workstation. One for now, so a plain header: the switcher comes with more.
+            // The workstation. One for now: the chevron opens its page in Settings.
             .child(
                 div()
+                    .id("workstation")
                     .mx(px(8.))
                     .px(px(8.))
-                    .h(px(40.))
+                    .h(px(42.))
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap(px(8.))
-                    .child(div().text_lg().child("🖥️"))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.hover))
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                        crate::settings::open_section(cx, "workstation");
+                    }))
+                    .child(div().text_base().child("🖥️"))
                     .child(
                         div()
                             .flex_1()
@@ -158,8 +165,17 @@ impl Hoomate {
                                     .child(host),
                             )
                             .when(!detail.is_empty(), |d| {
-                                d.child(div().text_xs().text_color(t.muted).child(detail))
+                                d.child(
+                                    div().text_xs().text_color(t.muted).truncate().child(detail),
+                                )
                             }),
+                    )
+                    .child(
+                        svg()
+                            .path("chevron-down.svg")
+                            .size(px(14.))
+                            .flex_none()
+                            .text_color(t.muted),
                     ),
             )
             .child(
@@ -181,9 +197,23 @@ impl Hoomate {
                     .text_color(t.muted)
                     .cursor_pointer()
                     .hover(|s| s.bg(t.hover))
-                    .child("🔍")
+                    .child(
+                        svg()
+                            .path("search.svg")
+                            .size(px(14.))
+                            .flex_none()
+                            .text_color(t.muted),
+                    )
                     .child(div().flex_1().child("Search"))
-                    .child(div().text_xs().child(key("⌘K", "Ctrl+K")))
+                    .child(
+                        div()
+                            .px(px(5.))
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(t.border)
+                            .text_xs()
+                            .child(key("⌘K", "Ctrl K")),
+                    )
                     .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
                         window.dispatch_action(Box::new(OpenPalette), cx);
                     })),
@@ -256,12 +286,19 @@ impl Hoomate {
             .id(("fold", i))
             .w(px(12.))
             .flex_none()
-            .text_xs()
-            .text_color(t.muted)
-            .child(match row.fold {
-                Some(true) => "▸",
-                Some(false) => "▾",
-                None => "",
+            .flex()
+            .items_center()
+            .when_some(row.fold, |d, folded| {
+                d.child(
+                    svg()
+                        .path(if folded {
+                            "chevron-right.svg"
+                        } else {
+                            "chevron-down.svg"
+                        })
+                        .size(px(11.))
+                        .text_color(t.muted),
+                )
             })
             .when(row.fold.is_some(), |d| {
                 d.cursor_pointer()
@@ -275,7 +312,7 @@ impl Hoomate {
             });
         let (color, weight) = match row.kind {
             RowKind::Home | RowKind::NeedsYou => (t.text, FontWeight::MEDIUM),
-            RowKind::Group => (t.text, FontWeight::SEMIBOLD),
+            RowKind::Group => (t.muted, FontWeight::SEMIBOLD),
             RowKind::Channel => (t.text, FontWeight::NORMAL),
             RowKind::Task { closed: true, .. } | RowKind::Closed { .. } => {
                 (t.muted, FontWeight::NORMAL)

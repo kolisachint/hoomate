@@ -22,7 +22,8 @@ pub enum Input {
     /// A request, and where its answer goes (a refusal, or what it asked to read).
     Client(ClientMessage, Option<Sender<HostMessage>>),
     /// hoocode's models, from the engine thread.
-    Models(Vec<ModelChoice>),
+    /// The models hoocode offers, and the hoocode version it reported.
+    Models(Vec<ModelChoice>, String),
     /// A client opened a document: the answer goes to that client only.
     OpenDocument {
         channel_id: String,
@@ -171,7 +172,9 @@ fn spawn_engine(
                         continue;
                     }
                     EngineCmd::ListModels { folder } => {
-                        if out.send(Input::Models(engine.models(&folder))).is_err() {
+                        let models = engine.models(&folder);
+                        let version = engine.hoocode_version().unwrap_or_default();
+                        if out.send(Input::Models(models, version)).is_err() {
                             return;
                         }
                         continue;
@@ -233,7 +236,10 @@ fn core(mut host: Host, rx: Receiver<Input>, name: String) {
                     let _ = reply.send(answer);
                 }
             }
-            Input::Models(models) => host.set_models(models),
+            Input::Models(models, version) => {
+                host.set_models(models);
+                host.set_hoocode_version(&version);
+            }
             Input::OpenDocument {
                 channel_id,
                 path,

@@ -299,6 +299,7 @@ mod tests {
             closed: false,
             queued: false,
             failure: None,
+            started_by: None,
         }
     }
 

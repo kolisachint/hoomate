@@ -58,6 +58,9 @@ impl AssetSource for Assets {
             }
             "close.svg" => r#"<path d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5"/>"#,
             // A window with its left third set apart: the sidebar.
+            "more.svg" => {
+                r#"<circle cx="3.5" cy="8" r="0.6" fill="black"/><circle cx="8" cy="8" r="0.6" fill="black"/><circle cx="12.5" cy="8" r="0.6" fill="black"/>"#
+            }
             "sidebar-left.svg" => {
                 r#"<rect x="2.5" y="3.5" width="11" height="9" rx="2"/><path d="M6 3.5V12.5"/>"#
             }
@@ -465,6 +468,7 @@ mod tests {
             "close.svg",
             "sidebar-left.svg",
             "sidebar-right.svg",
+            "more.svg",
             "copy.svg",
             "check.svg",
         ] {

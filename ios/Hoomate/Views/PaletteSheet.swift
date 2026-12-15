@@ -77,6 +77,15 @@ struct PaletteSheet: View {
 
     @ViewBuilder
     private func icon(_ item: PaletteItem) -> some View {
+        if !item.emoji.isEmpty {
+            Text(item.emoji).frame(width: 20)
+        } else {
+            fallbackIcon(item)
+        }
+    }
+
+    @ViewBuilder
+    private func fallbackIcon(_ item: PaletteItem) -> some View {
         switch item.kind {
         case .channel:
             Image(systemName: "number").foregroundStyle(.secondary).frame(width: 20)

@@ -309,6 +309,7 @@ pub(crate) mod tests {
             queued: false,
             failure: None,
             named_by_you: false,
+            started_by: None,
         }
     }
 
@@ -330,6 +331,8 @@ pub(crate) mod tests {
                 workstation: Some(Workstation {
                     id: "w".into(),
                     name: "MacBook".into(),
+                    host_version: String::new(),
+                    hoocode_version: String::new(),
                 }),
                 groups: vec![
                     Group {

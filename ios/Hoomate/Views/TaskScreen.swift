@@ -25,25 +25,26 @@ struct TaskScreen: View {
     private func content(_ task: TaskInfo) -> some View {
         let channel = store.channel(task.channelId)
         let place = "\(channel?.emoji ?? "") \(task.channelName)"
+        let head = store.taskHead(task.id)
         let blocks = store.taskThread(taskId)
         return ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    HStack(spacing: 6) {
-                        Text("\(task.stateEmoji) \(task.stateLabel)")
-                            .foregroundStyle(Palette.color(task.state))
-                            .fontWeight(.medium)
-                        Text("· in \(place) · \(ago(thenMs: task.updatedAtMs, nowMs: Store.nowMs))")
+                    (Text("\(task.stateEmoji) \(head?.state ?? task.stateLabel)")
+                        .foregroundColor(Palette.color(task.state))
+                        .fontWeight(.medium)
+                        + Text(head?.rest ?? "")
+                        .foregroundColor(.secondary))
+                        .font(.subheadline)
+                        .accessibilityIdentifier("task.state")
+                    if let back = head?.back {
+                        Text(back)
+                            .font(.footnote)
                             .foregroundStyle(.secondary)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(Color(.secondarySystemBackground)))
                     }
-                    .font(.subheadline)
-                    .accessibilityIdentifier("task.state")
-                    Text("↩ Results and asks go back to \(place). Use this view to look closer or take over.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(Color(.secondarySystemBackground)))
                     if !task.summary.isEmpty {
                         Text(task.summary)
                     }
@@ -131,7 +132,8 @@ struct TaskScreen: View {
             if !task.documents.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Documents so far")
-                        .font(.subheadline.weight(.semibold))
+                        .font(.caption.weight(.semibold))
+                        .textCase(.uppercase)
                         .foregroundStyle(.secondary)
                     DocumentChips(documents: task.documents) { open($0, of: task) }
                 }
@@ -147,8 +149,9 @@ struct TaskScreen: View {
     private func progress(_ task: TaskInfo) -> some View {
         let done = task.steps.filter(\.done).count
         return VStack(alignment: .leading, spacing: 6) {
-            Text("Progress · \(done) of \(task.steps.count)")
+            Text(store.taskHead(task.id)?.progress ?? "Progress · \(done) of \(task.steps.count)")
                 .font(.caption.weight(.semibold))
+                .textCase(.uppercase)
                 .foregroundStyle(.secondary)
             ForEach(Array(task.steps.enumerated()), id: \.offset) { _, step in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -176,6 +179,7 @@ struct TaskScreen: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Conversation with the worker")
                 .font(.caption.weight(.semibold))
+                .textCase(.uppercase)
                 .foregroundStyle(.secondary)
             ForEach(blocks, id: \.id) { block in
                 if block.activity {

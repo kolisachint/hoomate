@@ -25,7 +25,9 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use hoomate_protocol::{Ask, AskKind, AskOption, Document, ModelChoice, OptionStyle, SessionRef};
+use hoomate_protocol::{
+    Ask, AskKind, AskOption, AskWhen, Document, ModelChoice, OptionStyle, SessionRef,
+};
 use serde_json::{Value, json};
 
 use crate::appserver::{Connection, Incoming};
@@ -191,23 +193,33 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// states and per-thread sandbox and approval settings.
 pub const HOOCODE_MIN: (u32, u32, u32) = (1, 0, 12);
 
-/// Refuses a hoocode older than [`HOOCODE_MIN`], read from its `userAgent`
-/// ("hoocode/1.0.12 …"). A user agent without a version is let through.
-fn check_version(agent: &str) -> Result<(), EngineError> {
-    let Some(version) = agent
+/// The first hoocode with the `on-first-request` approval policy (Settings' "Ask once per
+/// task"). An older one gets `on-request` instead.
+pub const HOOCODE_ONCE: (u32, u32, u32) = (1, 0, 14);
+
+/// A hoocode's version, read from its `userAgent` ("hoocode/1.0.12 …"): the text and its
+/// numbers. `None` when the user agent carries no version.
+fn version_of(agent: &str) -> Option<(String, (u32, u32, u32))> {
+    let version = agent
         .strip_prefix("hoocode/")
-        .and_then(|v| v.split_whitespace().next())
-    else {
-        return Ok(());
-    };
+        .and_then(|v| v.split_whitespace().next())?;
     let mut parts = version
         .split(['.', '-', '+'])
         .map(|p| p.parse::<u32>().ok());
     let (Some(Some(a)), Some(Some(b)), Some(Some(c))) = (parts.next(), parts.next(), parts.next())
     else {
+        return None;
+    };
+    Some((version.to_string(), (a, b, c)))
+}
+
+/// Refuses a hoocode older than [`HOOCODE_MIN`], read from its `userAgent`. A user agent
+/// without a version is let through.
+fn check_version(agent: &str) -> Result<(), EngineError> {
+    let Some((version, v)) = version_of(agent) else {
         return Ok(());
     };
-    if (a, b, c) < HOOCODE_MIN {
+    if v < HOOCODE_MIN {
         let (x, y, z) = HOOCODE_MIN;
         return Err(EngineError(format!(
             "hoomate needs hoocode {x}.{y}.{z} or newer, and this laptop has {version}. Update hoocode and try again."
@@ -243,9 +255,18 @@ pub struct HoocodeEngine {
     servers: HashMap<String, Server>,
     spawner: Spawner,
     idle_after: Duration,
+    /// The version the last hoocode started reported, if it said.
+    hoocode: Option<(String, (u32, u32, u32))>,
 }
 
 impl HoocodeEngine {
+    /// Whether the hoocode last started takes `on-first-request`. Unknown: yes.
+    fn supports_once(&self) -> bool {
+        self.hoocode
+            .as_ref()
+            .is_none_or(|(_, v)| *v >= HOOCODE_ONCE)
+    }
+
     /// Runs `bin app-server` (normally `hoocode`) in each channel folder.
     pub fn new(bin: impl Into<PathBuf>, events: Sender<EngineEvent>) -> Self {
         let bin = bin.into();
@@ -279,6 +300,7 @@ impl HoocodeEngine {
             servers: HashMap::new(),
             spawner,
             idle_after: IDLE_AFTER,
+            hoocode: None,
         }
     }
 
@@ -314,7 +336,11 @@ impl HoocodeEngine {
                 }),
             )
             .map_err(|e| EngineError(format!("hoocode would not start: {e}")))?;
-        check_version(hello["userAgent"].as_str().unwrap_or(""))?;
+        let agent = hello["userAgent"].as_str().unwrap_or("");
+        check_version(agent)?;
+        if let Some(v) = version_of(agent) {
+            self.hoocode = Some(v);
+        }
         conn.notify("initialized", json!({}))
             .map_err(|e| EngineError(e.to_string()))?;
         self.servers.insert(folder.to_string(), server);
@@ -441,7 +467,7 @@ impl HoocodeEngine {
         // A channel agent reads and calls hoomate's tools; it never changes the folder. Its tools
         // and limits live in hoocode's memory only, so they go again with every resume.
         // Model, effort and (for a task) the approvals from Settings go the same way.
-        let mut limits = session_params(brief);
+        let mut limits = session_params(brief, self.supports_once());
         if brief.role == Role::Coordinator
             && let Some(o) = limits.as_object_mut()
         {
@@ -522,7 +548,7 @@ impl HoocodeEngine {
 /// worker gets the approval policy and the sandbox; a channel's coordinator keeps hoocode's own
 /// (the host declines its approvals). hoocode keeps the policy in memory only, so it is sent
 /// again on every resume.
-fn session_params(brief: &TaskBrief) -> Value {
+fn session_params(brief: &TaskBrief, once: bool) -> Value {
     let s = &brief.settings;
     let mut p = json!({});
     if let Some(m) = s.model.as_deref().filter(|m| !m.is_empty()) {
@@ -532,7 +558,11 @@ fn session_params(brief: &TaskBrief) -> Value {
         p["effort"] = json!(e);
     }
     if brief.role == Role::Worker {
-        p["approvalPolicy"] = json!(s.approvals.ask.approval_policy());
+        let ask = match s.approvals.ask {
+            AskWhen::Once if !once => AskWhen::Risky,
+            ask => ask,
+        };
+        p["approvalPolicy"] = json!(ask.approval_policy());
         p["sandbox"] = json!(s.approvals.files.sandbox());
     }
     p
@@ -612,6 +642,10 @@ fn role_instructions(brief: &TaskBrief) -> String {
 impl Engine for HoocodeEngine {
     fn set_idle_after(&mut self, idle: Duration) {
         self.idle_after = idle;
+    }
+
+    fn hoocode_version(&self) -> Option<String> {
+        self.hoocode.as_ref().map(|(text, _)| text.clone())
     }
 
     fn models(&mut self, folder: &str) -> Vec<ModelChoice> {
@@ -1580,7 +1614,7 @@ mod tests {
             title: "Home".into(),
             ..Default::default()
         };
-        let p = session_params(&brief);
+        let p = session_params(&brief, true);
         assert!(p.get("approvalPolicy").is_none() && p.get("sandbox").is_none());
         assert!(!instructions(&brief).contains("Always ask"));
     }

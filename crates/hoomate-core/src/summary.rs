@@ -1,9 +1,24 @@
 //! The short lines under the iPhone workspace rows: a channel's open tasks by state, and Home's
 //! line for every channel. The same words the prototype shows, worked out once.
 
-use hoomate_protocol::TaskState;
+use hoomate_protocol::{TaskState, Workstation};
 
 use crate::Workspace;
+
+/// The line under the workstation's name: "host 0.2.4 · hoocode 1.0.14", either part left out
+/// when the host has not said it, and "This laptop" when it said neither.
+pub fn workstation_detail(w: &Workstation) -> String {
+    let parts: Vec<String> = [("host", &w.host_version), ("hoocode", &w.hoocode_version)]
+        .into_iter()
+        .filter(|(_, v)| !v.is_empty())
+        .map(|(name, v)| format!("{name} {v}"))
+        .collect();
+    if parts.is_empty() {
+        "This laptop".into()
+    } else {
+        parts.join(" · ")
+    }
+}
 
 /// Open (not closed) tasks by state. `needs_you` also counts the channel agent's own question.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -82,6 +97,21 @@ mod tests {
     use super::*;
     use crate::workspace::tests::{sample, task};
     use hoomate_protocol::Change;
+
+    #[test]
+    fn the_workstation_line_names_what_the_host_said() {
+        let mut w = Workstation {
+            id: "w".into(),
+            name: "MacBook Air".into(),
+            host_version: String::new(),
+            hoocode_version: String::new(),
+        };
+        assert_eq!(workstation_detail(&w), "This laptop");
+        w.host_version = "0.2.4".into();
+        assert_eq!(workstation_detail(&w), "host 0.2.4");
+        w.hoocode_version = "1.0.14".into();
+        assert_eq!(workstation_detail(&w), "host 0.2.4 · hoocode 1.0.14");
+    }
 
     /// The sample, with its Done task still open (not yet closed).
     fn open_sample() -> Workspace {
