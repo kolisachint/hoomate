@@ -1,20 +1,13 @@
 import HoomateCore
 import SwiftUI
 
-/// One page in Settings: the Mac's five sections and the phone's Workstation page.
+/// One page in Settings, from the core's list (the Mac adds General and Keyboard).
 struct SettingsSection: Identifiable {
     let id: String
     let emoji: String
     let name: String
 
-    static let all = [
-        SettingsSection(id: "workstation", emoji: "🖥️", name: "Workstation"),
-        SettingsSection(id: "channels", emoji: "🗂️", name: "Channels"),
-        SettingsSection(id: "agents", emoji: "🤖", name: "Agents"),
-        SettingsSection(id: "approvals", emoji: "🛡️", name: "Approvals"),
-        SettingsSection(id: "notifications", emoji: "🔔", name: "Notifications"),
-        SettingsSection(id: "appearance", emoji: "🎨", name: "Appearance"),
-    ]
+    static let all = phoneSettingsPages().map { SettingsSection(id: $0.id, emoji: $0.emoji, name: $0.name) }
 
     static func named(_ id: String) -> SettingsSection? { all.first { $0.id == id } }
 }
@@ -57,6 +50,7 @@ struct SettingsSectionScreen: View {
             case "workstation": WorkstationPage()
             case "channels": ChannelsPage()
             case "appearance": AppearancePage()
+            case "about": AboutPage()
             default: HostSettingsPage(sectionId: sectionId)
             }
         }
@@ -75,7 +69,8 @@ private struct WorkstationPage: View {
             Section {
                 InfoRow(label: "Host", value: store.hostName.isEmpty ? "Not known yet" : store.hostName)
                 InfoRow(label: "Connection", value: connection)
-                InfoRow(label: "This app", value: "hoomate-ios \(Store.version)")
+                InfoRow(label: "hoomate host", value: known(store.hostVersions.host))
+                InfoRow(label: "hoocode", value: known(store.hostVersions.hoocode))
             }
             Section {
                 Button("Pair again", role: .destructive) { confirming = true }
@@ -89,12 +84,31 @@ private struct WorkstationPage: View {
         }
     }
 
+    private func known(_ v: String) -> String { v.isEmpty ? "Not known yet" : v }
+
     private var connection: String {
         switch store.conn {
         case .connecting: "Connecting…"
         case .connected: "Connected"
         case .offline(let reason): "Offline: \(reason)"
         case .refused(let reason): "Refused: \(reason)"
+        }
+    }
+}
+
+/// Versions: this app, the host and its hoocode.
+private struct AboutPage: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        List {
+            Section {
+                InfoRow(label: "This app", value: "hoomate-ios \(Store.version)")
+                InfoRow(label: "hoomate host", value: store.hostVersions.host.isEmpty ? "Not known yet" : store.hostVersions.host)
+                InfoRow(label: "hoocode", value: store.hostVersions.hoocode.isEmpty ? "Not known yet" : store.hostVersions.hoocode)
+            } footer: {
+                Text("Settings that apply to every device are saved on the host.")
+            }
         }
     }
 }
@@ -333,11 +347,11 @@ private struct HostSettingsPage: View {
     @ViewBuilder private func approvals(_ s: HostSettings) -> some View {
         Section {
             Picker("When a task wants to run a command or change files", selection: bind(\.ask)) {
-                Text("Ask every time").tag(AskChoice.always)
-                Text("Ask only for risky steps").tag(AskChoice.risky)
-                Text("Don't ask").tag(AskChoice.never)
+                ForEach(askChoices(), id: \.label) { c in Text(c.label).tag(c.choice) }
             }
             .pickerStyle(.inline)
+        } footer: {
+            Text(askChoices().first { $0.choice == s.ask }?.help ?? "")
         }
         Section {
             ForEach(Array(alwaysAskLabels().enumerated()), id: \.offset) { i, label in
@@ -356,9 +370,7 @@ private struct HostSettingsPage: View {
         }
         Section {
             Picker("File access", selection: bind(\.files)) {
-                Text("Read only").tag(FilesChoice.readOnly)
-                Text("Channel folder only").tag(FilesChoice.channelFolder)
-                Text("Full access").tag(FilesChoice.full)
+                ForEach(filesChoices(), id: \.label) { c in Text(c.label).tag(c.choice) }
             }
         } footer: {
             Text("File access limits what hoocode's own file edits can change. It does not limit shell commands. Channels can set their own approvals on the Mac.")

@@ -157,6 +157,10 @@ pub trait Engine: Send {
     fn models(&mut self, _folder: &str) -> Vec<hoomate_protocol::ModelChoice> {
         Vec::new()
     }
+    /// The version of hoocode last started, such as "1.0.14". `None` before the first start.
+    fn hoocode_version(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The answer buttons of an approval: the same three everywhere.

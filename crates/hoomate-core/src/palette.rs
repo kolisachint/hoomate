@@ -27,6 +27,8 @@ pub enum Pick {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub pick: Pick,
+    /// The row's emoji: a task's state, a channel's own; empty for a command.
+    pub emoji: String,
     pub title: String,
     /// The second line: a task's channel and state, a channel's group, a command's key.
     pub detail: String,
@@ -102,6 +104,7 @@ pub fn items(ws: &Workspace, query: &str, commands: &[Command]) -> Vec<Item> {
                 score(&text, &t.title),
                 Item {
                     pick: Pick::Task(t.id.clone()),
+                    emoji: crate::sidebar::state_emoji(t.state).into(),
                     title: t.title.clone(),
                     detail: format!("{channel} · {}", t.state.label()),
                     section,
@@ -117,6 +120,11 @@ pub fn items(ws: &Workspace, query: &str, commands: &[Command]) -> Vec<Item> {
                 score(&text, &channel_name(c)),
                 Item {
                     pick: Pick::Channel(c.id.clone()),
+                    emoji: if c.home {
+                        "🏠".into()
+                    } else {
+                        Workspace::channel_emoji(c).into()
+                    },
                     title: channel_name(c),
                     detail: group,
                     section: CHANNELS,
@@ -131,6 +139,7 @@ pub fn items(ws: &Workspace, query: &str, commands: &[Command]) -> Vec<Item> {
                 command(&text, &c.title).then_some(0),
                 Item {
                     pick: Pick::Command(c.id.clone()),
+                    emoji: String::new(),
                     title: c.title.clone(),
                     detail: c.key.clone(),
                     section: COMMANDS,
@@ -291,6 +300,18 @@ mod tests {
             .unwrap();
         let channel = ws.channel(&t.channel_id).map(channel_name).unwrap();
         assert_eq!(row.detail, format!("{channel} · {}", t.state.label()));
+        assert_eq!(row.emoji, crate::sidebar::state_emoji(t.state));
+    }
+
+    #[test]
+    fn rows_carry_their_emoji() {
+        let ws = sample();
+        let all = items(&ws, "", &[]);
+        let emoji = |p: Pick| all.iter().find(|i| i.pick == p).unwrap().emoji.clone();
+        assert_eq!(emoji(Pick::Channel("home".into())), "🏠");
+        assert_eq!(emoji(Pick::Channel("garden".into())), "📁");
+        let typed = items(&ws, ">", &cmds());
+        assert!(typed.iter().all(|i| i.emoji.is_empty()));
     }
 
     #[test]

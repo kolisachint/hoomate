@@ -137,8 +137,9 @@ struct ChannelScreen: View {
             }
             Composer(
                 placeholder: target != nil ? "Reply to the task" : "Message \(channel?.name ?? "")"
-            ) { text in
-                let sent = store.say(channel: channelId, text: text, mode: mode, task: replyTo)
+            ) { text, files in
+                let sent = store.say(
+                    channel: channelId, text: text, mode: mode, task: replyTo, files: files)
                 if sent {
                     mode = .auto
                     replyTo = nil

@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: attach files to a message (2026-12-15)
+- 📎 in the channel and task composers on the desktop and the iPhone: pick files (or photos on
+  the iPhone), see them as chips with ✕, and send them with or without words. 10 files at
+  most, 5 MB together.
+- The host keeps them in the channel's folder under `attachments/` and tells the agent where
+  they are; the files show as chips under your message, and a picture opens in the viewer.
+- `hoomate ask --file PATH` sends files from the command line.
+- No hoocode change: its read tool opens the files.
+
+### Changed: closer to the v5 prototype on the desktop and the iPhone (2026-12-15)
+- The workstation card shows the host's and hoocode's versions; click it for **Settings ›
+  Workstation**.
+- New **Settings** pages on the desktop: **General** (open on Home, the last channel, or Needs
+  you), **Workstation** and **Keyboard**. The iPhone gets **About**.
+- Approvals gain **Ask once per task**: the first risky step asks, the rest of the task runs.
+  It needs hoocode 1.0.14 or newer; with an older hoocode it asks for risky steps instead.
+- The task view says who started the task, shows the documents so far, and keeps its session
+  line under the conversation with a copy button. Its band has **Close task**, ⋯ and ×.
+- The channel's folder and session line move under ⓘ in the channel band.
+- Search rows show the emoji of each task and channel.
+- Text sizes on the desktop: Small 13, Default 14, Large 16.
+
 ### Added: read result files in the document viewer (2026-12-14)
 - A **Done** item shows a chip for each file the task made. Click or tap it to read the file.
 - On the desktop the viewer takes the task pane's place: 📄 and the file name, **Read**,

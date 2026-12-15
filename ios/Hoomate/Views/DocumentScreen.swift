@@ -79,6 +79,23 @@ struct DocumentScreen: View {
                 }
                 .accessibilityIdentifier("document.text")
             }
+        case .picture(let data):
+            if let image = UIImage(data: data) {
+                ScrollView([.horizontal, .vertical]) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity)
+                        .padding(16)
+                }
+                .accessibilityLabel(documentName(path: path))
+                .accessibilityIdentifier("document.picture")
+            } else {
+                Text("Could not show \(documentName(path: path))")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .padding(16)
+            }
         case .refused(let reason):
             VStack(alignment: .leading, spacing: 4) {
                 Text("Could not open \(documentName(path: path))").foregroundStyle(.red)

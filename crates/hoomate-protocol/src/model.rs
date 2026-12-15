@@ -10,6 +10,13 @@ pub struct Workstation {
     pub id: String,
     /// The laptop's name as the person knows it, such as "MacBook Pro".
     pub name: String,
+    /// The host's version, such as "0.2.3". Empty from a host before v0.2.4.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub host_version: String,
+    /// The version of hoocode the host runs, such as "1.0.14". Empty until the host has
+    /// started hoocode once.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hoocode_version: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -204,6 +211,17 @@ pub struct Task {
     /// The person renamed the task. Names you set win: the agent never renames it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub named_by_you: bool,
+    /// Who started the task. `None` for a task from a host before v0.2.4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<StartedBy>,
+}
+
+/// Who started a task: the person, or the channel's agent on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartedBy {
+    You,
+    Agent,
 }
 
 impl Task {
@@ -241,6 +259,9 @@ pub struct Message {
     /// actions. `text` is the item's words: the question, the result, or the reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<FeedItem>,
+    /// Files the person sent with these words, as saved: relative to the channel folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
 }
 
 /// What a feed item is about.

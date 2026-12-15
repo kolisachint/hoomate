@@ -23,20 +23,24 @@
 //! done frees its place. Channel agents don't count.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
+use hoomate_core::attach;
 use hoomate_engine::{
     ANSWER_ONLY, ASK_FIRST, DECLINE, EngineEvent, REOPEN_FAILED, Role, TaskBrief, channel_key,
     channel_of, tools,
 };
 use hoomate_protocol::{
-    Ask, AskKind, AskMode, Author, Change, Channel, ClientMessage, Document, FeedItem, HostMessage,
-    ItemKind, Message, Place, Task, TaskState, Workstation,
+    Ask, AskKind, AskMode, Attachment, Author, Change, Channel, ClientMessage, Document, FeedItem,
+    HostMessage, ItemKind, Message, Place, StartedBy, Task, TaskState, Workstation,
 };
 use serde_json::Value;
 
 use crate::alert::Alerts;
+
+/// This host's version, shown on the workstation card.
+pub const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 use crate::store::Store;
 
 /// Work for the engine thread.
@@ -175,13 +179,23 @@ impl Host {
     /// tasks that waited in line wait again, and state from before v0.2 is brought up to date.
     pub fn boot(&mut self, name: &str) {
         self.load_settings();
-        if self.store.ws.workstation.is_none() {
-            self.store.commit(Change::Workstation {
+        match &self.store.ws.workstation {
+            None => self.store.commit(Change::Workstation {
                 workstation: Workstation {
                     id: "w1".into(),
                     name: name.into(),
+                    host_version: HOST_VERSION.into(),
+                    hoocode_version: String::new(),
                 },
-            });
+            }),
+            Some(w) if w.host_version != HOST_VERSION => {
+                let workstation = Workstation {
+                    host_version: HOST_VERSION.into(),
+                    ..w.clone()
+                };
+                self.store.commit(Change::Workstation { workstation });
+            }
+            Some(_) => {}
         }
         if self.store.ws.home().is_none() {
             let id = self.store.id("c");
@@ -284,6 +298,49 @@ impl Host {
         self.post(place, author, text, task_id, None)
     }
 
+    /// The person's words with the files they sent (saved, relative to the channel folder).
+    fn say_with_files(&mut self, place: Place, text: &str, files: &[String]) -> String {
+        let id = self.store.id("m");
+        let message = Message {
+            id: id.clone(),
+            author: Author::You,
+            text: text.into(),
+            at: self.now(),
+            task_id: None,
+            item: None,
+            attachments: files.to_vec(),
+        };
+        self.store.commit(Change::Message { place, message });
+        id
+    }
+
+    /// Saves the files sent with a message in the channel's folder, under `attachments/`, and
+    /// returns where each went (relative to the folder), or the reason in plain words.
+    fn save_files(&self, channel_id: &str, files: &[Attachment]) -> Result<Vec<String>, String> {
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        let folder = self.folder_of(channel_id);
+        if folder.is_empty() {
+            return Err("This channel has no folder to keep files in.".into());
+        }
+        let decoded = attach::decode(files)?;
+        let root = Path::new(&folder);
+        let dir = root.join(attach::FOLDER);
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("The files could not be saved in {}: {e}", dir.display()))?;
+        let mut saved: Vec<String> = Vec::with_capacity(decoded.len());
+        for (name, bytes) in decoded {
+            let rel = attach::place(&name, |p| {
+                saved.iter().any(|s| s == p) || root.join(p).exists()
+            });
+            std::fs::write(root.join(&rel), bytes)
+                .map_err(|e| format!("{name} could not be saved: {e}"))?;
+            saved.push(rel);
+        }
+        Ok(saved)
+    }
+
     fn post(
         &mut self,
         place: Place,
@@ -300,6 +357,7 @@ impl Host {
             at: self.now(),
             task_id: task_id.map(str::to_string),
             item,
+            attachments: Vec::new(),
         };
         self.store.commit(Change::Message { place, message });
         id
@@ -502,13 +560,31 @@ impl Host {
                 text,
                 task_id: None,
                 mode,
-            } => self.ask(&channel_id, &text, mode),
+                attachments,
+            } => match self.save_files(&channel_id, &attachments) {
+                Ok(files) => self.ask(&channel_id, &text, mode, &files),
+                Err(reason) => return Some(HostMessage::Refused { reason }),
+            },
             ClientMessage::Ask {
                 text,
                 task_id: Some(task_id),
+                attachments,
                 ..
             }
-            | ClientMessage::Reply { task_id, text } => self.reply(&task_id, &text, Author::You),
+            | ClientMessage::Reply {
+                task_id,
+                text,
+                attachments,
+            } => {
+                let channel_id = self
+                    .task(&task_id)
+                    .map(|t| t.channel_id)
+                    .unwrap_or_default();
+                match self.save_files(&channel_id, &attachments) {
+                    Ok(files) => self.reply(&task_id, &text, Author::You, &files),
+                    Err(reason) => return Some(HostMessage::Refused { reason }),
+                }
+            }
             ClientMessage::Answer {
                 task_id,
                 ask_id,
@@ -537,7 +613,7 @@ impl Host {
                     .task(&task_id)
                     .is_some_and(|t| t.state == TaskState::Stopped)
                 {
-                    self.reply(&task_id, "Go on.", Author::You);
+                    self.reply(&task_id, "Go on.", Author::You, &[]);
                 }
             }
             ClientMessage::Restart { task_id } => self.restart(&task_id),
@@ -563,15 +639,15 @@ impl Host {
         None
     }
 
-    fn ask(&mut self, channel_id: &str, text: &str, mode: AskMode) {
+    fn ask(&mut self, channel_id: &str, text: &str, mode: AskMode, files: &[String]) {
         let text = text.trim();
         let Some(channel) = self.store.ws.channel(channel_id).cloned() else {
             return;
         };
-        if text.is_empty() {
+        if text.is_empty() && files.is_empty() {
             return;
         }
-        self.say(Place::Channel(channel.id.clone()), Author::You, text, None);
+        self.say_with_files(Place::Channel(channel.id.clone()), text, files);
         if text == "/new" {
             self.engine(EngineCmd::Forget {
                 task_id: channel_key(&channel.id),
@@ -602,8 +678,13 @@ impl Host {
         }
         let slash = text.strip_prefix("/task").map(str::trim);
         if let Some(rest) = slash.or((mode == AskMode::Task).then_some(text)) {
-            if !rest.is_empty() {
-                let id = self.start_task(&channel, &title_of(rest), rest, Author::You);
+            if !rest.is_empty() || !files.is_empty() {
+                let title = if rest.is_empty() {
+                    format!("Look at {}", attach::shown_name(&files[0]))
+                } else {
+                    title_of(rest)
+                };
+                let id = self.start_task(&channel, &title, rest, Author::You, files);
                 self.say(
                     Place::Channel(channel.id.clone()),
                     Author::Coordinator,
@@ -628,11 +709,12 @@ impl Host {
             self.engine(EngineCmd::AnswerText {
                 task_id: channel_key(&channel.id),
                 ask_id: ask.id,
-                text: text.into(),
+                text: attach::with_note(text, files),
             });
             return;
         }
-        let prompt = format!("{}\n\n{text}", self.context(&channel.id, mode));
+        let words = attach::with_note(text, files);
+        let prompt = format!("{}\n\n{words}", self.context(&channel.id, mode));
         self.engine(EngineCmd::Turn(TaskBrief {
             task_id: channel_key(&channel.id),
             title: channel.name.clone(),
@@ -697,6 +779,7 @@ impl Host {
         title: &str,
         prompt: &str,
         author: Author,
+        files: &[String],
     ) -> String {
         let task_id = self.store.id("t");
         let now = self.now();
@@ -715,14 +798,23 @@ impl Host {
             queued: false,
             failure: None,
             named_by_you: false,
+            started_by: Some(if author == Author::You {
+                StartedBy::You
+            } else {
+                StartedBy::Agent
+            }),
         };
-        self.say(Place::Task(task_id.clone()), author, prompt, None);
+        if files.is_empty() {
+            self.say(Place::Task(task_id.clone()), author, prompt, None);
+        } else {
+            self.say_with_files(Place::Task(task_id.clone()), prompt, files);
+        }
         self.put(task);
         self.worker_turn(TaskBrief {
             task_id: task_id.clone(),
             title: title.to_string(),
             folder: channel.folder.clone(),
-            prompt: prompt.to_string(),
+            prompt: attach::with_note(prompt, files),
             role: Role::Worker,
             resume: None,
             settings: self.store.ws.settings.for_channel(channel),
@@ -732,20 +824,25 @@ impl Host {
 
     /// Words for a task's session: the person's reply, or a follow-up the agent passes on. A
     /// reply to a finished task asks for a change: it opens again.
-    fn reply(&mut self, task_id: &str, text: &str, author: Author) {
+    fn reply(&mut self, task_id: &str, text: &str, author: Author, files: &[String]) {
         let text = text.trim();
         let Some(mut t) = self.task(task_id) else {
             return;
         };
-        if text.is_empty() {
+        if text.is_empty() && files.is_empty() {
             return;
         }
-        self.say(Place::Task(t.id.clone()), author, text, None);
+        if files.is_empty() {
+            self.say(Place::Task(t.id.clone()), author, text, None);
+        } else {
+            self.say_with_files(Place::Task(t.id.clone()), text, files);
+        }
+        let words = attach::with_note(text, files);
         // Waiting in line: the words go with the turn that starts it.
         if t.queued {
             if let Some(b) = self.queue.iter_mut().find(|b| b.task_id == t.id) {
                 b.prompt.push_str("\n\n");
-                b.prompt.push_str(text);
+                b.prompt.push_str(&words);
             }
             return;
         }
@@ -761,7 +858,7 @@ impl Host {
             self.engine(EngineCmd::AnswerText {
                 task_id: task_id.into(),
                 ask_id: a.id,
-                text: text.into(),
+                text: words.clone(),
             });
             return;
         }
@@ -779,7 +876,7 @@ impl Host {
             task_id: t.id.clone(),
             title: t.title.clone(),
             folder: self.folder_of(&t.channel_id),
-            prompt: text.into(),
+            prompt: words,
             role: Role::Worker,
             resume: t
                 .session
@@ -1233,7 +1330,7 @@ impl Host {
                     t if t.is_empty() => title_of(&brief),
                     t => cut(&t, 60),
                 };
-                let id = self.start_task(channel, &title, &brief, Author::Coordinator);
+                let id = self.start_task(channel, &title, &brief, Author::Coordinator, &[]);
                 let line = "On it. Running this as a task.".to_string();
                 self.cards
                     .entry(channel.id.clone())
@@ -1255,7 +1352,7 @@ impl Host {
                 if text.is_empty() {
                     return ("task_message needs text.".into(), false);
                 }
-                self.reply(&t.id, &text, Author::Coordinator);
+                self.reply(&t.id, &text, Author::Coordinator, &[]);
                 let line = format!("I passed that to the task: {}.", t.title);
                 self.cards
                     .entry(channel.id.clone())

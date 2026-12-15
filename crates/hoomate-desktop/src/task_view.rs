@@ -9,11 +9,10 @@ use gpui::{
 use hoomate_core::feed::{self, AskOwner, Block};
 use hoomate_core::sidebar::state_emoji;
 use hoomate_protocol::{
-    AskKind, Author, ClientMessage, Document, ItemKind, Message, OptionStyle, Place, Task,
-    TaskState,
+    AskKind, Author, ClientMessage, Document, Message, OptionStyle, Place, Task, TaskState,
 };
 
-use super::{Hoomate, Pane, mono, now_ms};
+use super::{Composer, Hoomate, Pane, mono, now_ms};
 use crate::chrome::{self, BAND, Tip};
 
 /// What the reply field says, by where the task stands.
@@ -25,25 +24,82 @@ pub(super) fn reply_hint(task: &Task) -> &'static str {
     }
 }
 
+/// An uppercase label over a part of the task view ("PROGRESS · 2 OF 5").
+fn section_label(text: impl Into<gpui::SharedString>, t: crate::theme::Theme) -> gpui::Div {
+    div()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(t.muted)
+        .child(text.into())
+}
+
 impl Hoomate {
+    /// The line that opens the task's session in hoocode, with a copy button.
+    fn session_box(&self, cmd: String, copied: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(section_label("SESSION", t))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .pl(px(10.))
+                    .pr(px(4.))
+                    .py(px(4.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.panel)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .font_family(mono())
+                            .text_color(t.muted)
+                            .child(format!("$ {cmd}")),
+                    )
+                    .child(
+                        chrome::icon_button(
+                            "copy-session",
+                            if copied { "check.svg" } else { "copy.svg" },
+                            false,
+                            "Copy the session line",
+                            t,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));
+                                this.copied = true;
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The colour of the task's state word: amber waits on you, accent works, red failed.
+    fn state_color(&self, task: &Task) -> gpui::Hsla {
+        let t = self.theme;
+        match task.state {
+            _ if task.closed => t.muted,
+            TaskState::NeedsYou => t.amber,
+            TaskState::Working => t.accent,
+            TaskState::Stopped if task.failure.is_some() => t.red,
+            TaskState::Stopped => t.muted,
+            TaskState::Done => t.green,
+        }
+    }
+
     /// The task's last result item in its channel's feed: its words and its documents.
     fn result_of<'a>(&'a self, task: &Task) -> Option<(&'a str, &'a [Document])> {
-        self.ws
-            .messages(&Place::Channel(task.channel_id.clone()))
-            .iter()
-            .rev()
-            .find(|m| {
-                m.task_id.as_deref() == Some(task.id.as_str())
-                    && m.item.as_ref().is_some_and(|i| i.kind == ItemKind::Result)
-            })
-            .map(|m| {
-                let docs = m
-                    .item
-                    .as_ref()
-                    .map(|i| i.documents.as_slice())
-                    .unwrap_or(&[]);
-                (m.text.as_str(), docs)
-            })
+        feed::task_result(&self.ws, task).map(|(m, docs)| (m.text.as_str(), docs))
     }
 
     /// The card at the top of the task: 🙋 its ask, ⏸️ its stop, or ✅ its result.
@@ -153,7 +209,6 @@ impl Hoomate {
         }
         let t = self.theme;
         let steps = feed::checklist(task);
-        let done = steps.iter().filter(|(m, _)| *m == feed::Mark::Done).count();
         let mut list = div().flex().flex_col().gap(px(4.));
         for (mark, text) in steps {
             let color = match mark {
@@ -192,21 +247,22 @@ impl Hoomate {
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.muted)
-                        .child(format!("Progress · {done} of {}", task.steps.len())),
-                )
+                .child(section_label(feed::progress_label(task).to_uppercase(), t))
                 .child(list)
                 .into_any_element(),
         )
     }
 
     /// One message of the conversation with the worker.
-    fn thread_message(&self, m: &Message) -> AnyElement {
+    fn thread_message(
+        &self,
+        i: usize,
+        task: &Task,
+        m: &Message,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.theme;
+        let files = self.sent_files(i, &task.channel_id, Some(&task.id), &m.attachments, cx);
         let who = match m.author {
             Author::You => "You",
             Author::Worker => "Worker",
@@ -238,8 +294,9 @@ impl Hoomate {
                     })
                     .text_sm()
                     .text_color(t.text)
-                    .child(m.text.clone()),
+                    .when(!m.text.is_empty(), |d| d.child(m.text.clone())),
             )
+            .children(files)
             .into_any_element()
     }
 
@@ -296,27 +353,24 @@ impl Hoomate {
         let mut convo = div().flex().flex_col().gap(px(12.));
         for (i, b) in feed::thread(&messages).iter().enumerate() {
             convo = convo.child(match b {
-                Block::Message(m) => self.thread_message(m),
+                Block::Message(m) => self.thread_message(i, task, m, cx),
                 Block::Activity { id, lines } => self.activity_block(i, id, lines, cx),
             });
         }
-        let channel = self.ws.channel(&task.channel_id);
-        let channel_name = channel
-            .map(|c| format!("{} {}", hoomate_core::Workspace::channel_emoji(c), c.name))
-            .unwrap_or_default();
-        let state_word = if task.closed {
-            "Closed"
+        let head = feed::task_head(&self.ws, task, now_ms());
+        let state_color = self.state_color(task);
+        // While the task is open, the documents its newest result made so far.
+        let docs: Vec<Document> = if task.state == TaskState::Done {
+            Vec::new()
         } else {
-            hoomate_core::sidebar::state_label(task)
+            self.result_of(task)
+                .map(|(_, d)| d.to_vec())
+                .unwrap_or_default()
         };
-        let sub = format!(
-            "{state_word} · in {channel_name} · started {}",
-            hoomate_core::time::ago(task.created_at, now_ms())
-        );
         let session = task.session.as_ref().map(|s| s.open_command());
         let session_id = task.session.as_ref().map(|s| s.id.clone());
         let copied = self.copied;
-        let (stop_id, close_id) = (task.id.clone(), task.id.clone());
+        let (stop_id, close_id, menu_id) = (task.id.clone(), task.id.clone(), task.id.clone());
         let stoppable = matches!(task.state, TaskState::Working | TaskState::NeedsYou);
         let wide = !self.show_channel;
         div()
@@ -373,7 +427,7 @@ impl Hoomate {
                             },
                         ))
                     })
-                    .when(!task.closed && task.state == TaskState::Done, |d| {
+                    .when(!task.closed, |d| {
                         d.child(self.button(
                             "task-close",
                             "Close task",
@@ -386,7 +440,18 @@ impl Hoomate {
                             },
                         ))
                     })
-                    .child(self.task_toggle(cx)),
+                    .child(
+                        chrome::icon_button("task-more", "more.svg", false, "More", t).on_click(
+                            cx.listener(move |this, e: &ClickEvent, _, cx| {
+                                this.open_menu(
+                                    hoomate_core::reorganise::Node::Task(menu_id.clone()),
+                                    e.position(),
+                                    cx,
+                                )
+                            }),
+                        ),
+                    )
+                    .child(self.task_close_pane(cx)),
             )
             .child(
                 div()
@@ -406,7 +471,24 @@ impl Hoomate {
                                     .flex()
                                     .flex_col()
                                     .gap(px(16.))
-                                    .child(div().text_xs().text_color(t.muted).child(sub))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .text_xs()
+                                            .text_color(t.muted)
+                                            .child(
+                                                div()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(state_color)
+                                                    .child(format!(
+                                                        "{} {}",
+                                                        state_emoji(task.state),
+                                                        head.state
+                                                    )),
+                                            )
+                                            .child(head.rest),
+                                    )
                                     .child(
                                         div()
                                             .px(px(10.))
@@ -415,11 +497,25 @@ impl Hoomate {
                                             .bg(t.panel)
                                             .text_xs()
                                             .text_color(t.muted)
-                                            .child(format!(
-                                                "↩ Results and asks go back to {channel_name}. Use this view to look closer or take over."
-                                            )),
+                                            .child(head.back),
                                     )
                                     .children(self.state_card(task, cx))
+                                    .when(!docs.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(8.))
+                                                .child(section_label("DOCUMENTS SO FAR", t))
+                                                .children(self.document_chips(
+                                                    9_100,
+                                                    &task.channel_id,
+                                                    Some(&task.id),
+                                                    &docs,
+                                                    cx,
+                                                )),
+                                        )
+                                    })
                                     .children(self.checklist_block(task))
                                     .when(!messages.is_empty(), |d| {
                                         d.child(
@@ -427,15 +523,15 @@ impl Hoomate {
                                                 .flex()
                                                 .flex_col()
                                                 .gap(px(10.))
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(t.muted)
-                                                        .child("Conversation with the worker"),
-                                                )
+                                                .child(section_label(
+                                                    "CONVERSATION WITH THE WORKER",
+                                                    t,
+                                                ))
                                                 .child(convo),
                                         )
+                                    })
+                                    .when_some(session, |d, cmd| {
+                                        d.child(self.session_box(cmd, copied, cx))
                                     }),
                             ),
                     )
@@ -447,82 +543,48 @@ impl Hoomate {
             )
             // The reply goes straight to the task's session.
             .child(
-                div()
-                    .px(px(20.))
-                    .pt(px(8.))
-                    .pb(px(10.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .px(px(12.))
-                            .min_h(px(44.))
-                            .rounded(px(10.))
-                            .border_1()
-                            .border_color(t.border)
-                            .bg(t.surface)
-                            .text_sm()
-                            .text_color(t.text)
-                            .child(self.reply.clone())
-                            .child(self.button(
-                                "reply",
-                                "Send",
-                                OptionStyle::Default,
-                                cx,
-                                |this, _, cx| this.send_reply(cx),
-                            )),
-                    )
-                    .when_some(session_id, |d, id| {
-                        d.child(
+                div().px(px(16.)).pt(px(8.)).pb(px(12.)).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(t.surface)
+                        .text_sm()
+                        .text_color(t.text)
+                        .children(self.picked_row(Composer::Task, cx))
+                        .child(self.reply.clone())
+                        .child(
                             div()
-                                .text_xs()
-                                .text_color(t.muted)
-                                .child(format!("Goes straight to session {id}")),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .px(px(20.))
-                    .py(px(10.))
-                    .border_t_1()
-                    .border_color(t.border)
-                    .bg(t.panel)
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .font_family(mono())
-                            .text_color(t.muted)
-                            .child(match &session {
-                                Some(c) => format!("Session  $ {c}"),
-                                None => "No session yet".into(),
-                            }),
-                    )
-                    .when_some(session, |d, cmd| {
-                        d.child(
-                            div()
-                                .id("copy-session")
-                                .text_xs()
-                                .text_color(t.accent)
-                                .cursor_pointer()
-                                .child(if copied { "Copied" } else { "Copy" })
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));
-                                    this.copied = true;
-                                    cx.notify();
-                                })),
-                        )
-                    }),
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(self.attach_button(Composer::Task, cx))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(t.muted)
+                                        .child(match session_id {
+                                            Some(id) => format!("Goes straight to session {id}"),
+                                            None => "Goes to the worker once it starts".into(),
+                                        }),
+                                )
+                                .child(self.button(
+                                    "reply",
+                                    "Send",
+                                    OptionStyle::Primary,
+                                    cx,
+                                    |this, _, cx| this.send_reply(cx),
+                                )),
+                        ),
+                ),
             )
     }
 }

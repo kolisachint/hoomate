@@ -48,6 +48,8 @@ use crate::document::{self, DocumentEvent, DocumentView};
 use crate::field::{Field, FieldEvent};
 use crate::theme::Theme;
 
+#[path = "attach_view.rs"]
+mod attach_view;
 #[path = "feed_view.rs"]
 mod feed_view;
 #[path = "organise_view.rs"]
@@ -58,6 +60,7 @@ mod palette;
 mod task_view;
 #[path = "tree_view.rs"]
 mod tree_view;
+use attach_view::{Composer, Picked};
 use organise_view::{NewChannel, NewGroup, Organise};
 use palette::{OpenPalette, PaletteState};
 
@@ -175,8 +178,12 @@ pub struct Hoomate {
     copied: bool,
     /// The channel's session line was copied (reset when the view moves).
     channel_copied: bool,
+    /// ⓘ in the channel band is open: the folder and the channel's session line.
+    channel_info: bool,
     /// The task shown last, which the task pane's toggle opens again.
     last_task: Option<String>,
+    /// Settings › General › On open, show is applied once, with the first snapshot.
+    started: bool,
     /// The resize edge under the pointer (a floating Linux window).
     edge: Option<gpui::ResizeEdge>,
     /// Set at each frame: the pane at the window's top left (it leaves the traffic lights room on
@@ -187,6 +194,8 @@ pub struct Hoomate {
     own_buttons: bool,
     /// The sidebar's menus, rename, emoji picker and New channel and New group sheets.
     org: Organise,
+    /// Files picked in the composers, not yet sent.
+    picked: Picked,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -296,7 +305,10 @@ impl Hoomate {
             unfolded: HashSet::new(),
             copied: false,
             channel_copied: false,
+            channel_info: false,
+            picked: Picked::default(),
             last_task: None,
+            started: false,
             edge: None,
             left_pane: Pane::Sidebar,
             right_pane: Pane::Channel,
@@ -461,9 +473,14 @@ impl Hoomate {
         let Some(channel) = self.composer_channel() else {
             return;
         };
-        if self.composer.read(cx).text().trim().is_empty() || self.client_offline() {
+        let empty = self.composer.read(cx).text().trim().is_empty();
+        if (empty && self.picked.channel.is_empty()) || self.client_offline() {
             return;
         }
+        let Some(attachments) = self.picked.take(Composer::Channel) else {
+            cx.notify();
+            return;
+        };
         let text = self.composer.update(cx, |f, cx| f.take(cx));
         let task_id = self.reply_to.take();
         // A message passed on to a task needs no override: the task already exists.
@@ -473,6 +490,7 @@ impl Hoomate {
             self.mode
         };
         self.send(ClientMessage::Ask {
+            attachments,
             channel_id: channel,
             text,
             task_id,
@@ -488,11 +506,17 @@ impl Hoomate {
         let Some(task) = self.task.clone() else {
             return;
         };
-        if self.reply.read(cx).text().trim().is_empty() || self.client_offline() {
+        let empty = self.reply.read(cx).text().trim().is_empty();
+        if (empty && self.picked.task.is_empty()) || self.client_offline() {
             return;
         }
+        let Some(attachments) = self.picked.take(Composer::Task) else {
+            cx.notify();
+            return;
+        };
         let text = self.reply.update(cx, |f, cx| f.take(cx));
         self.send(ClientMessage::Reply {
+            attachments,
             task_id: task,
             text,
         });
@@ -746,7 +770,15 @@ impl Hoomate {
                     channel_id,
                     path,
                     text,
-                } => (channel_id, path, DocState::Ready { text }),
+                    picture,
+                } => {
+                    let state = if picture.is_empty() {
+                        DocState::Ready { text }
+                    } else {
+                        DocState::Picture { bytes: picture }
+                    };
+                    (channel_id, path, state)
+                }
                 Event::DocumentRefused {
                     channel_id,
                     path,
@@ -956,6 +988,22 @@ impl Hoomate {
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_task_pane(cx)))
     }
 
+    /// × at the right of the task band: hides the task pane, like ⇧⌘\.
+    fn task_close_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        chrome::icon_button(
+            "close-task-pane",
+            "close.svg",
+            false,
+            if cfg!(target_os = "macos") {
+                "Close pane  ⇧⌘\\"
+            } else {
+                "Close pane  Ctrl+Shift+\\"
+            },
+            self.theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_task_pane(cx)))
+    }
+
     fn button(
         &self,
         id: impl Into<SharedString>,
@@ -1088,6 +1136,24 @@ impl Render for Hoomate {
             && self.ws.rev > 0
         {
             self.task = None;
+        }
+        // On open, show: once, when the first snapshot is in.
+        if !self.started && self.ws.rev > 0 {
+            self.started = true;
+            let d = cx.global::<DeviceSettings>();
+            match hoomate_core::nav::start(&self.ws, d.open_to, d.last_channel.as_deref()) {
+                hoomate_core::nav::Start::Home => {}
+                hoomate_core::nav::Start::NeedsYou => self.show_view(View::NeedsYou),
+                hoomate_core::nav::Start::Channel(c) => self.show_view(View::Channel(c)),
+            }
+        }
+        // "Last channel" remembers the channel shown, on this machine.
+        if let View::Channel(c) = &self.view
+            && self.started
+            && cx.global::<DeviceSettings>().last_channel.as_ref() != Some(c)
+        {
+            let c = c.clone();
+            cx.defer(move |cx| DeviceSettings::update(cx, |d| d.last_channel = Some(c)));
         }
         // An archived channel leaves the view too.
         if let View::Channel(c) = &self.view

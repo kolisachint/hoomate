@@ -1,12 +1,15 @@
 //! Reading a document a client opens: a result file in a channel's folder.
 //!
 //! The phone is not on the laptop, so every client gets the text from the host (one path for
-//! all apps). Only text files inside the channel folder can be read, and only up to
-//! [`MAX_BYTES`]. A path that leaves the folder, by `..` or by a link, is refused.
+//! all apps). Only files inside the channel folder can be read: text up to [`MAX_BYTES`], and a
+//! picture (a file the person sent, say) up to [`attach::MAX_BYTES`], as its bytes. A path that
+//! leaves the folder, by `..` or by a link, is refused.
 
 use std::fs;
 use std::io::Read;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
+
+use hoomate_core::attach;
 
 /// The largest document the host sends.
 pub const MAX_BYTES: u64 = 2 * 1024 * 1024;
@@ -37,14 +40,43 @@ impl std::fmt::Display for DocError {
                 bytes.div_ceil(1024 * 1024),
                 MAX_BYTES / (1024 * 1024)
             ),
-            DocError::NotText => f.write_str("the file is not text"),
+            DocError::NotText => f.write_str(
+                "this kind of file can't be shown here; it's saved in the channel folder",
+            ),
             DocError::Io(e) => write!(f, "could not read the file: {e}"),
         }
     }
 }
 
+/// What an opened file holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Opened {
+    Text(String),
+    /// A picture's bytes (PNG, JPEG, GIF or WebP).
+    Picture(Vec<u8>),
+}
+
+/// Opens `rel` (relative to `folder`): a picture by its name and first bytes, else text.
+pub fn open(folder: &Path, rel: &str) -> Result<Opened, DocError> {
+    if attach::is_picture(rel) {
+        let file = inside(folder, rel)?;
+        let bytes = read_up_to(&file, attach::MAX_BYTES as u64)?;
+        if attach::picture_kind(&bytes).is_some() {
+            return Ok(Opened::Picture(bytes));
+        }
+    }
+    read(folder, rel).map(Opened::Text)
+}
+
 /// Reads `rel` (relative to `folder`) as text.
 pub fn read(folder: &Path, rel: &str) -> Result<String, DocError> {
+    let file = inside(folder, rel)?;
+    let bytes = read_up_to(&file, MAX_BYTES)?;
+    String::from_utf8(bytes).map_err(|_| DocError::NotText)
+}
+
+/// The file `rel` names, once it is known to be a file inside `folder`.
+fn inside(folder: &Path, rel: &str) -> Result<PathBuf, DocError> {
     let rel_path = Path::new(rel);
     if rel.trim().is_empty()
         || !rel_path
@@ -62,19 +94,25 @@ pub fn read(folder: &Path, rel: &str) -> Result<String, DocError> {
     if !meta.is_file() {
         return Err(DocError::Missing);
     }
-    if meta.len() > MAX_BYTES {
+    Ok(file)
+}
+
+/// The whole file, when it is `max` bytes or less.
+fn read_up_to(file: &Path, max: u64) -> Result<Vec<u8>, DocError> {
+    let meta = fs::metadata(file).map_err(|_| DocError::Missing)?;
+    if meta.len() > max {
         return Err(DocError::TooBig { bytes: meta.len() });
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
-    fs::File::open(&file)
-        .and_then(|f| f.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+    fs::File::open(file)
+        .and_then(|f| f.take(max + 1).read_to_end(&mut bytes))
         .map_err(|e| DocError::Io(e.to_string()))?;
-    if bytes.len() as u64 > MAX_BYTES {
+    if bytes.len() as u64 > max {
         return Err(DocError::TooBig {
             bytes: bytes.len() as u64,
         });
     }
-    String::from_utf8(bytes).map_err(|_| DocError::NotText)
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -153,5 +191,24 @@ mod tests {
         ));
         fs::write(d.path().join("pic.png"), [0xff, 0xfe, 0x00, 0x81]).unwrap();
         assert_eq!(read(d.path(), "pic.png"), Err(DocError::NotText));
+    }
+
+    #[test]
+    fn a_picture_opens_as_its_bytes() {
+        let d = folder("picture");
+        let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
+        fs::write(d.path().join("bed.PNG"), &png).unwrap();
+        assert_eq!(open(d.path(), "bed.PNG"), Ok(Opened::Picture(png)));
+        // Named like a picture but not one: read as text, as before.
+        fs::write(d.path().join("fake.png"), "just words").unwrap();
+        assert_eq!(
+            open(d.path(), "fake.png"),
+            Ok(Opened::Text("just words".into()))
+        );
+        assert_eq!(
+            open(d.path(), "notes/plan.md"),
+            Ok(Opened::Text("# Plan\n\n- one\n".into()))
+        );
+        assert_eq!(open(d.path(), "../x.png"), Err(DocError::Outside));
     }
 }

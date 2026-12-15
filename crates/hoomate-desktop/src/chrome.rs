@@ -58,6 +58,13 @@ impl AssetSource for Assets {
             }
             "close.svg" => r#"<path d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5"/>"#,
             // A window with its left third set apart: the sidebar.
+            "more.svg" => {
+                r#"<circle cx="3.5" cy="8" r="0.6" fill="black"/><circle cx="8" cy="8" r="0.6" fill="black"/><circle cx="12.5" cy="8" r="0.6" fill="black"/>"#
+            }
+            // A paperclip: attach files to a message.
+            "attach.svg" => {
+                r#"<path d="M11.5 7.5L7.2 11.8A2.5 2.5 0 0 1 3.7 8.3L8.6 3.4A1.7 1.7 0 0 1 11 5.8L6.4 10.4A0.8 0.8 0 0 1 5.3 9.3L9.2 5.4"/>"#
+            }
             "sidebar-left.svg" => {
                 r#"<rect x="2.5" y="3.5" width="11" height="9" rx="2"/><path d="M6 3.5V12.5"/>"#
             }
@@ -465,6 +472,8 @@ mod tests {
             "close.svg",
             "sidebar-left.svg",
             "sidebar-right.svg",
+            "more.svg",
+            "attach.svg",
             "copy.svg",
             "check.svg",
         ] {

@@ -22,7 +22,8 @@ pub enum Input {
     /// A request, and where its answer goes (a refusal, or what it asked to read).
     Client(ClientMessage, Option<Sender<HostMessage>>),
     /// hoocode's models, from the engine thread.
-    Models(Vec<ModelChoice>),
+    /// The models hoocode offers, and the hoocode version it reported.
+    Models(Vec<ModelChoice>, String),
     /// A client opened a document: the answer goes to that client only.
     OpenDocument {
         channel_id: String,
@@ -171,7 +172,9 @@ fn spawn_engine(
                         continue;
                     }
                     EngineCmd::ListModels { folder } => {
-                        if out.send(Input::Models(engine.models(&folder))).is_err() {
+                        let models = engine.models(&folder);
+                        let version = engine.hoocode_version().unwrap_or_default();
+                        if out.send(Input::Models(models, version)).is_err() {
                             return;
                         }
                         continue;
@@ -233,7 +236,10 @@ fn core(mut host: Host, rx: Receiver<Input>, name: String) {
                     let _ = reply.send(answer);
                 }
             }
-            Input::Models(models) => host.set_models(models),
+            Input::Models(models, version) => {
+                host.set_models(models);
+                host.set_hoocode_version(&version);
+            }
             Input::OpenDocument {
                 channel_id,
                 path,
@@ -272,11 +278,19 @@ fn open_document(host: &Host, channel_id: String, path: String, out: Sender<Host
     let _ = thread::Builder::new()
         .name("hoomate-document".into())
         .spawn(move || {
-            let m = match crate::documents::read(std::path::Path::new(&folder), &path) {
-                Ok(text) => HostMessage::Document {
+            use crate::documents::Opened;
+            let m = match crate::documents::open(std::path::Path::new(&folder), &path) {
+                Ok(Opened::Text(text)) => HostMessage::Document {
                     channel_id,
                     path,
                     text,
+                    picture: String::new(),
+                },
+                Ok(Opened::Picture(bytes)) => HostMessage::Document {
+                    channel_id,
+                    path,
+                    text: String::new(),
+                    picture: hoomate_core::attach::base64_encode(&bytes),
                 },
                 Err(e) => HostMessage::DocumentRefused {
                     channel_id,

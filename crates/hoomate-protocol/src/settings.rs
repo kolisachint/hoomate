@@ -90,6 +90,10 @@ impl Default for Approvals {
 pub enum AskWhen {
     /// Before every command and file change (hoocode `untrusted`).
     Always,
+    /// Once per task: the first time a step would be asked about, then not again once the
+    /// person approves one (hoocode `on-first-request`, 1.0.14 and newer). A change to
+    /// hoocode's own project config still asks.
+    Once,
     /// Only for risky steps (hoocode `on-request`).
     #[default]
     Risky,
@@ -102,6 +106,7 @@ impl AskWhen {
     pub fn approval_policy(self) -> &'static str {
         match self {
             AskWhen::Always => "untrusted",
+            AskWhen::Once => "on-first-request",
             AskWhen::Risky => "on-request",
             AskWhen::Never => "never",
         }

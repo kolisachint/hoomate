@@ -13,6 +13,7 @@ use crate::{HoomateClient, HoomateError};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum AskChoice {
     Always,
+    Once,
     Risky,
     Never,
 }
@@ -98,6 +99,105 @@ pub fn always_ask_labels() -> Vec<String> {
         .iter()
         .map(|(w, _)| sentence(w))
         .collect()
+}
+
+/// The host's version and the hoocode it runs. Empty: not known yet.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HostVersions {
+    pub host: String,
+    pub hoocode: String,
+}
+
+/// The lines at the top of a task's view.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TaskHeadInfo {
+    /// "Needs you", "Queued"…, drawn in the state's colour.
+    pub state: String,
+    /// " · in 🪶 Inkuno · started by the agent · 6m".
+    pub rest: String,
+    /// "↩ Results and asks go back to …".
+    pub back: String,
+    /// "Progress · 2 of 5".
+    pub progress: String,
+}
+
+/// One Settings page the phone shows.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SettingsPage {
+    pub id: String,
+    pub emoji: String,
+    pub name: String,
+}
+
+/// The Settings pages the phone shows, in order (the Mac also has General and Keyboard).
+#[uniffi::export]
+pub fn phone_settings_pages() -> Vec<SettingsPage> {
+    choices::SECTIONS
+        .iter()
+        .filter(|s| s.3 == choices::Shows::Both)
+        .map(|(id, emoji, name, _)| SettingsPage {
+            id: id.to_string(),
+            emoji: emoji.to_string(),
+            name: name.to_string(),
+        })
+        .collect()
+}
+
+/// One approvals choice: its words and the line that explains it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AskOptionChoice {
+    pub choice: AskChoice,
+    pub label: String,
+    pub help: String,
+}
+
+/// One file access choice and its words.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FilesOptionChoice {
+    pub choice: FilesChoice,
+    pub label: String,
+}
+
+/// "When a task wants to run a command or change files", in order.
+#[uniffi::export]
+pub fn ask_choices() -> Vec<AskOptionChoice> {
+    choices::ASK
+        .iter()
+        .map(|(a, label)| AskOptionChoice {
+            choice: ask_choice(*a),
+            label: label.to_string(),
+            help: choices::ask_help(*a).to_string(),
+        })
+        .collect()
+}
+
+/// "File access", in order.
+#[uniffi::export]
+pub fn files_choices() -> Vec<FilesOptionChoice> {
+    choices::FILES
+        .iter()
+        .map(|(f, label)| FilesOptionChoice {
+            choice: files_choice(*f),
+            label: label.to_string(),
+        })
+        .collect()
+}
+
+fn ask_choice(a: AskWhen) -> AskChoice {
+    match a {
+        AskWhen::Always => AskChoice::Always,
+        AskWhen::Once => AskChoice::Once,
+        AskWhen::Risky => AskChoice::Risky,
+        AskWhen::Never => AskChoice::Never,
+    }
+}
+
+fn files_choice(f: FileAccess) -> FilesChoice {
+    match f {
+        FileAccess::ReadOnly => FilesChoice::ReadOnly,
+        FileAccess::ChannelFolder => FilesChoice::ChannelFolder,
+        FileAccess::Full => FilesChoice::Full,
+    }
 }
 
 /// The "Close idle sessions after" choices.
@@ -282,17 +382,9 @@ pub(crate) fn from_settings(s: &Settings) -> HostSettings {
         effort: a.effort.clone(),
         max_running: a.max_running,
         idle_minutes: a.idle_minutes,
-        ask: match p.ask {
-            AskWhen::Always => AskChoice::Always,
-            AskWhen::Risky => AskChoice::Risky,
-            AskWhen::Never => AskChoice::Never,
-        },
+        ask: ask_choice(p.ask),
         always_ask: p.always_ask.items().iter().map(|(_, on)| *on).collect(),
-        files: match p.files {
-            FileAccess::ReadOnly => FilesChoice::ReadOnly,
-            FileAccess::ChannelFolder => FilesChoice::ChannelFolder,
-            FileAccess::Full => FilesChoice::Full,
-        },
+        files: files_choice(p.files),
         ntfy_server: s.alerts.ntfy_server.clone(),
         ntfy_topic: s.alerts.ntfy_topic.clone(),
         quiet_from: s.alerts.quiet.map(|q| clock(q.from)),
@@ -316,6 +408,7 @@ pub(crate) fn to_settings(mut base: Settings, h: HostSettings) -> Result<Setting
     let p = &mut base.approvals;
     p.ask = match h.ask {
         AskChoice::Always => AskWhen::Always,
+        AskChoice::Once => AskWhen::Once,
         AskChoice::Risky => AskWhen::Risky,
         AskChoice::Never => AskWhen::Never,
     };

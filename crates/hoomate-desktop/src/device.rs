@@ -71,6 +71,10 @@ pub struct DeviceSettings {
     pub density: Density,
     pub text_size: TextSize,
     pub notify: Notify,
+    /// Settings › General › On open, show: an index into `hoomate_core::choices::OPEN_TO`.
+    pub open_to: usize,
+    /// The channel shown last, for "Last channel".
+    pub last_channel: Option<String>,
 }
 
 impl Default for DeviceSettings {
@@ -82,6 +86,8 @@ impl Default for DeviceSettings {
             density: Density::Comfortable,
             text_size: TextSize::Default,
             notify: Notify::default(),
+            open_to: 1,
+            last_channel: None,
         }
     }
 }
@@ -117,9 +123,9 @@ impl DeviceSettings {
     /// The rem size: gpui's text_sm and text_xs scale with it.
     pub fn rem(&self) -> Pixels {
         match self.text_size {
-            TextSize::Small => px(14.),
-            TextSize::Default => px(16.),
-            TextSize::Large => px(18.),
+            TextSize::Small => px(13.),
+            TextSize::Default => px(14.),
+            TextSize::Large => px(16.),
         }
     }
 

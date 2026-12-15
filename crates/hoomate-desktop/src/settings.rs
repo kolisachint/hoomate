@@ -13,9 +13,9 @@ use gpui::{
 };
 use hoomate_client::{Client, Event, Status};
 use hoomate_core::Workspace;
+use hoomate_core::choices::{ASK, FILES, IDLE, KEYS, OPEN_TO, SECTIONS, ask_help};
 use hoomate_protocol::{
-    AgentSettings, AskWhen, Channel, ClientMessage, FileAccess, Group, ModelChoice, PostToChannel,
-    QuietHours, Settings,
+    AgentSettings, Channel, ClientMessage, Group, ModelChoice, PostToChannel, QuietHours, Settings,
 };
 
 use crate::device::{Density, DeviceSettings, TextSize, ThemeChoice};
@@ -90,6 +90,17 @@ pub fn take_refusals() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The page the next Settings window (or the open one) shows.
+static WANT_SECTION: Mutex<Option<Section>> = Mutex::new(None);
+
+/// Opens Settings on a page, by its id in `hoomate_core::choices::SECTIONS`.
+pub fn open_section(cx: &mut App, id: &str) {
+    if let (Some(s), Ok(mut w)) = (Section::by_id(id), WANT_SECTION.lock()) {
+        *w = Some(s);
+    }
+    open(cx);
+}
+
 /// Opens Settings › Channels on a channel (the sidebar's "Channel settings").
 pub fn open_channel(cx: &mut App, channel_id: String) {
     if let Ok(mut w) = WANT_CHANNEL.lock() {
@@ -144,33 +155,56 @@ pub fn open(cx: &mut App) {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Section {
+    General,
+    Workstation,
     Channels,
     Agents,
     Approvals,
     Notifications,
     Appearance,
+    Keyboard,
     About,
 }
 
 impl Section {
-    const ALL: [Section; 6] = [
+    /// In the order of `hoomate_core::choices::SECTIONS`.
+    const ALL: [Section; 9] = [
+        Section::General,
+        Section::Workstation,
         Section::Channels,
         Section::Agents,
         Section::Approvals,
         Section::Notifications,
         Section::Appearance,
+        Section::Keyboard,
         Section::About,
     ];
 
-    fn title(self) -> (&'static str, &'static str) {
+    fn id(self) -> &'static str {
         match self {
-            Section::Channels => ("🗂️", "Channels"),
-            Section::Agents => ("🤖", "Agents"),
-            Section::Approvals => ("🛡️", "Approvals"),
-            Section::Notifications => ("🔔", "Notifications"),
-            Section::Appearance => ("🎨", "Appearance"),
-            Section::About => ("ℹ️", "About"),
+            Section::General => "general",
+            Section::Workstation => "workstation",
+            Section::Channels => "channels",
+            Section::Agents => "agents",
+            Section::Approvals => "approvals",
+            Section::Notifications => "notifications",
+            Section::Appearance => "appearance",
+            Section::Keyboard => "keyboard",
+            Section::About => "about",
         }
+    }
+
+    fn by_id(id: &str) -> Option<Section> {
+        Section::ALL.into_iter().find(|s| s.id() == id)
+    }
+
+    /// Emoji and name, from the core's list.
+    fn title(self) -> (&'static str, &'static str) {
+        SECTIONS
+            .iter()
+            .find(|s| s.0 == self.id())
+            .map(|s| (s.1, s.2))
+            .unwrap_or(("", ""))
     }
 }
 
@@ -178,14 +212,6 @@ impl Section {
 const EMOJI: [&str; 24] = [
     "🏠", "💼", "🏡", "🌱", "📚", "🧪", "🛠️", "💡", "🎨", "🎵", "✈️", "🧾", "💰", "❤️", "📦", "🗂️",
     "🤖", "📝", "🚀", "🔒", "🧠", "📈", "🎮", "🍳",
-];
-
-/// The idle choices, in minutes (0: never).
-const IDLE: [(u32, &str); 4] = [
-    (15, "15 min"),
-    (30, "30 min"),
-    (120, "2 hours"),
-    (0, "Never"),
 ];
 
 /// What the emoji picker is for.
@@ -407,6 +433,11 @@ impl SettingsView {
         {
             self.section = Section::Channels;
             self.open_channel(&id, cx);
+            changed = true;
+        }
+        if let Some(section) = WANT_SECTION.lock().ok().and_then(|mut w| w.take()) {
+            self.section = section;
+            self.channel = None;
             changed = true;
         }
         for e in take_inbox() {
@@ -990,16 +1021,6 @@ fn model_name(models: &[ModelChoice], id: &str) -> String {
         .unwrap_or_else(|| id.to_string())
 }
 
-const ASK: [(AskWhen, &str); 3] = [
-    (AskWhen::Always, "Ask every time"),
-    (AskWhen::Risky, "Ask only for risky steps"),
-    (AskWhen::Never, "Don't ask"),
-];
-const FILES: [(FileAccess, &str); 3] = [
-    (FileAccess::ReadOnly, "Read only"),
-    (FileAccess::ChannelFolder, "Channel folder only"),
-    (FileAccess::Full, "Full access"),
-];
 /// One of the notification toggles: id, label, now, and how to set it.
 type NotifyToggle = (
     &'static str,
@@ -1190,7 +1211,7 @@ impl SettingsView {
                 self.group_box()
                     .child(self.row(
                         "When a task wants to run a command or change files",
-                        None,
+                        Some(ask_help(ap.ask)),
                         self.segments(
                             "ask",
                             ASK.iter().map(|(_, l)| l.to_string()).collect(),
@@ -1382,6 +1403,85 @@ impl SettingsView {
                         |_, i, cx| DeviceSettings::update(cx, |s| s.text_size = SIZES[i].0),
                     ),
                 )),
+        )
+    }
+
+    fn general(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let d = cx.global::<DeviceSettings>().clone();
+        div().child(self.group_box().child(self.row(
+            "On open, show",
+            Some("Last channel opens the channel you had open, else Home."),
+            self.segments(
+                "open-to",
+                OPEN_TO.iter().map(|o| o.to_string()).collect(),
+                Some(d.open_to.min(OPEN_TO.len() - 1)),
+                cx,
+                |_, i, cx| DeviceSettings::update(cx, |s| s.open_to = i),
+            ),
+        )))
+    }
+
+    fn workstation(&self) -> gpui::Div {
+        let w = self.ws.workstation.as_ref();
+        let name = w
+            .map(|w| w.name.clone())
+            .unwrap_or_else(|| "Not known yet".into());
+        let known = |v: Option<&String>| {
+            v.filter(|v| !v.is_empty())
+                .cloned()
+                .unwrap_or_else(|| "Not known yet".into())
+        };
+        let host = known(w.map(|w| &w.host_version));
+        let hoocode = known(w.map(|w| &w.hoocode_version));
+        let status = match &self.status {
+            Status::Connected { .. } => "Connected".to_string(),
+            Status::Connecting => "Connecting…".to_string(),
+            Status::Offline { reason } => format!("Offline: {reason}"),
+            Status::Refused { reason } => reason.clone(),
+        };
+        let info = |s: String| div().text_sm().text_color(self.theme.muted).child(s);
+        div().child(
+            self.group_box()
+                .child(self.row("Name", None, info(name)))
+                .child(self.row("Connection", None, info(status)))
+                .child(self.row("hoomate host", None, info(host)))
+                .child(self.row(
+                    "hoocode",
+                    Some("\"Ask once per task\" needs hoocode 1.0.14 or newer."),
+                    info(hoocode),
+                ))
+                .child(self.row("Data folder", None, info("~/.hoomate".into()))),
+        )
+    }
+
+    fn keyboard(&self) -> gpui::Div {
+        let t = self.theme;
+        let mac = cfg!(target_os = "macos");
+        div().child(
+            self.group_box()
+                .children(KEYS.iter().map(|(on_mac, other, words)| {
+                    div()
+                        .px(px(14.))
+                        .py(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .border_b_1()
+                        .border_color(t.border)
+                        .child(div().flex_1().text_sm().child(*words))
+                        .child(
+                            div()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(t.border)
+                                .bg(t.surface)
+                                .text_xs()
+                                .text_color(t.muted)
+                                .child(if mac { *on_mac } else { *other }),
+                        )
+                })),
         )
     }
 
@@ -1851,7 +1951,7 @@ impl SettingsView {
             let (id_1, ap_1) = (id.clone(), ap.clone());
             main = main.child(self.row(
                 "When a task wants to run a command or change files",
-                None,
+                Some(ask_help(ap.ask)),
                 self.segments(
                     "ch-ask",
                     ASK.iter().map(|(_, l)| l.to_string()).collect(),
@@ -1984,6 +2084,9 @@ impl Render for SettingsView {
                 Section::Approvals => self.approvals(cx),
                 Section::Notifications => self.notifications(cx),
                 Section::Appearance => self.appearance(cx),
+                Section::General => self.general(cx),
+                Section::Workstation => self.workstation(),
+                Section::Keyboard => self.keyboard(),
                 Section::About => self.about(),
             }
         };
@@ -2042,7 +2145,7 @@ impl Render for SettingsView {
                         "Saved on the host: every device you pair sees the same."
                     } else if self.section == Section::Notifications {
                         "Notifications are kept on this machine; iPhone alerts are sent by the host."
-                    } else if self.section == Section::Appearance {
+                    } else if matches!(self.section, Section::Appearance | Section::General) {
                         "Kept on this machine."
                     } else {
                         ""

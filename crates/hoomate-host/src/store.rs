@@ -161,6 +161,8 @@ mod tests {
             workstation: Workstation {
                 id: "w".into(),
                 name: "laptop".into(),
+                host_version: String::new(),
+                hoocode_version: String::new(),
             },
         });
         s.commit(Change::Group {

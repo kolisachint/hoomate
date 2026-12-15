@@ -8,8 +8,14 @@
 //! - [`active`]: the channel's live tasks, for the tray above the composer.
 //! - [`checklist`]: a task's steps with hoocode's glyphs (✓ ◉ ○ ⊗).
 //! - [`thread`]: a task's conversation, with runs of tool activity folded into one block.
+//! - [`task_head`]: the lines at the top of the task view: where it stands, where it lives, who
+//!   started it, and where its results go.
+//! - [`task_result`]: the task's newest result in its channel, with the documents it made.
+//! - [`progress_label`]: "Progress · 2 of 5".
 
-use hoomate_protocol::{Ask, Author, Document, ItemKind, Message, Place, Task, TaskState};
+use hoomate_protocol::{
+    Ask, Author, Document, ItemKind, Message, Place, StartedBy, Task, TaskState,
+};
 
 use crate::Workspace;
 
@@ -265,6 +271,61 @@ pub fn activity_summary(n: usize) -> String {
     }
 }
 
+/// The lines at the top of the task view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskHead {
+    /// "Needs you", "Queued", "Failed", "Closed"…, drawn in the state's colour.
+    pub state: &'static str,
+    /// The rest of the line: " · in 🪶 Inkuno · started by the agent · 6m".
+    pub rest: String,
+    /// "↩ Results and asks go back to 🪶 Inkuno. Use this view to look closer or take over."
+    pub back: String,
+}
+
+/// The lines at the top of the task view. "started by" is left out for a task from a host that
+/// did not say who started it.
+pub fn task_head(ws: &Workspace, t: &Task, now_ms: i64) -> TaskHead {
+    let place = ws
+        .channel(&t.channel_id)
+        .map(|c| format!("{} {}", Workspace::channel_emoji(c), c.name))
+        .unwrap_or_default();
+    let by = match t.started_by {
+        Some(StartedBy::You) => " · started by you",
+        Some(StartedBy::Agent) => " · started by the agent",
+        None => "",
+    };
+    TaskHead {
+        state: crate::sidebar::state_label(t),
+        rest: format!(
+            " · in {place}{by} · {}",
+            crate::time::ago(t.created_at, now_ms)
+        ),
+        back: format!(
+            "↩ Results and asks go back to {place}. Use this view to look closer or take over."
+        ),
+    }
+}
+
+/// The task's newest result in its channel's feed: its message, with the documents it made.
+pub fn task_result<'a>(ws: &'a Workspace, t: &Task) -> Option<(&'a Message, &'a [Document])> {
+    ws.messages(&Place::Channel(t.channel_id.clone()))
+        .iter()
+        .rev()
+        .filter(|m| m.task_id.as_deref() == Some(t.id.as_str()))
+        .find_map(|m| {
+            m.item
+                .as_ref()
+                .filter(|i| i.kind == ItemKind::Result)
+                .map(|i| (m, i.documents.as_slice()))
+        })
+}
+
+/// "Progress · 2 of 5", the label over a task's steps.
+pub fn progress_label(t: &Task) -> String {
+    let done = t.steps.iter().filter(|s| s.done).count();
+    format!("Progress · {done} of {}", t.steps.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,6 +354,7 @@ mod tests {
             at,
             task_id: task.map(Into::into),
             item,
+            attachments: Vec::new(),
         }
     }
 
@@ -493,6 +555,7 @@ mod tests {
             at: 1,
             task_id: None,
             item: None,
+            attachments: Vec::new(),
         };
         let msgs = vec![
             m("a", Author::Worker),
@@ -512,5 +575,83 @@ mod tests {
         }
         assert_eq!(activity_summary(2), "2 steps");
         assert_eq!(activity_summary(1), "1 step");
+    }
+
+    #[test]
+    fn the_task_view_head_says_who_started_it() {
+        let mut ws = sample();
+        let mut t = ws.task("t2").unwrap().clone();
+        let min = 60_000;
+        let head = task_head(&ws, &t, 20 + 6 * min);
+        assert_eq!(head.state, "Needs you");
+        assert_eq!(head.rest, " · in 📁 garden · 6m");
+        assert_eq!(
+            head.back,
+            "↩ Results and asks go back to 📁 garden. Use this view to look closer or take over."
+        );
+        t.started_by = Some(StartedBy::Agent);
+        assert_eq!(
+            task_head(&ws, &t, 20).rest,
+            " · in 📁 garden · started by the agent · now"
+        );
+        t.started_by = Some(StartedBy::You);
+        t.queued = true;
+        t.state = TaskState::Working;
+        ws.apply_unchecked(Change::Task { task: t.clone() });
+        let head = task_head(&ws, &t, 20);
+        assert_eq!(head.state, "Queued");
+        assert_eq!(head.rest, " · in 📁 garden · started by you · now");
+    }
+
+    #[test]
+    fn a_task_result_is_its_newest_one() {
+        let mut ws = ws();
+        let t4 = ws.task("t4").unwrap().clone();
+        let doc = |p: &str| Document {
+            path: p.into(),
+            kind: "markdown".into(),
+            title: String::new(),
+        };
+        let result = |docs| {
+            Some(FeedItem {
+                kind: ItemKind::Result,
+                ask_id: None,
+                documents: docs,
+                settled: None,
+            })
+        };
+        post(
+            &mut ws,
+            "hoomate",
+            msg("r1", 40, Some("t4"), result(vec![doc("old.md")])),
+        );
+        post(
+            &mut ws,
+            "hoomate",
+            msg("r2", 50, Some("t4"), result(vec![doc("new.md")])),
+        );
+        post(&mut ws, "hoomate", msg("x", 60, Some("t4"), None));
+        let (m, docs) = task_result(&ws, &t4).unwrap();
+        assert_eq!(m.id, "r2");
+        assert_eq!(docs[0].path, "new.md");
+        let t1 = ws.task("t1").unwrap().clone();
+        assert!(task_result(&ws, &t1).is_none());
+    }
+
+    #[test]
+    fn progress_counts_done_steps() {
+        let mut t = task("t", "garden", TaskState::Working, 0);
+        assert_eq!(progress_label(&t), "Progress · 0 of 0");
+        t.steps = vec![
+            Step {
+                text: "a".into(),
+                done: true,
+            },
+            Step {
+                text: "b".into(),
+                done: false,
+            },
+        ];
+        assert_eq!(progress_label(&t), "Progress · 1 of 2");
     }
 }

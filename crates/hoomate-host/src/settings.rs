@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use hoomate_engine::channel_key;
 use hoomate_protocol::{
     Change, Channel, ClientMessage, Group, HostMessage, ModelChoice, PhoneAlerts, Settings,
-    TaskState,
+    TaskState, Workstation,
 };
 
 use crate::config::{Ntfy, write_atomic};
@@ -123,6 +123,21 @@ impl Host {
         if !models.is_empty() && models != self.store.ws.models {
             self.store.commit(Change::Models { models });
         }
+    }
+
+    /// The hoocode version the engine saw, for the workstation card.
+    pub fn set_hoocode_version(&mut self, version: &str) {
+        let Some(w) = &self.store.ws.workstation else {
+            return;
+        };
+        if version.is_empty() || w.hoocode_version == version {
+            return;
+        }
+        let workstation = Workstation {
+            hoocode_version: version.to_string(),
+            ..w.clone()
+        };
+        self.store.commit(Change::Workstation { workstation });
     }
 
     /// The Settings requests (see [`ClientMessage`]).
@@ -528,6 +543,7 @@ mod tests {
                 closed: false,
                 queued: false,
                 failure: None,
+                started_by: None,
             },
         });
         let mut arch = now.clone();

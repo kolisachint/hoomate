@@ -94,8 +94,9 @@ pub trait ClientListener: Send + Sync {
     fn on_refused(&self, reason: String);
     /// A channel's standing instructions (its folder's AGENTS.md), as read or just saved.
     fn on_instructions(&self, channel_id: String, path: String, text: String);
-    /// The text of a document this app opened with `open_document`.
-    fn on_document(&self, channel_id: String, path: String, text: String);
+    /// The text of a document this app opened with `open_document`; for a picture, its bytes
+    /// (PNG, JPEG, GIF or WebP) and the text is empty.
+    fn on_document(&self, channel_id: String, path: String, text: String, picture: Vec<u8>);
     /// A document this app opened could not be read; the reason is in plain words.
     fn on_document_refused(&self, channel_id: String, path: String, reason: String);
 }
@@ -227,6 +228,29 @@ pub struct MessageInfo {
     pub card: bool,
     /// A task event drawn as an item with its actions (an ask, a result, a stop).
     pub item: Option<ItemInfo>,
+    /// Files the person sent with these words, as chips that open them.
+    pub attachments: Vec<DocumentInfo>,
+}
+
+/// A file picked to send with a message: the name it had, and its bytes.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FileToSend {
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
+pub(crate) fn attachments_of(files: Vec<FileToSend>) -> Vec<hoomate_protocol::Attachment> {
+    files
+        .iter()
+        .map(|f| hoomate_core::attach::attachment(&f.name, &f.bytes))
+        .collect()
+}
+
+/// Whether files of these sizes fit in one message: `None` when they do, else the reason in
+/// plain words. Ask before reading the files into memory.
+#[uniffi::export]
+pub fn check_files(sizes: Vec<u64>) -> Option<String> {
+    hoomate_core::attach::check_sizes(&sizes).err()
 }
 
 /// A result file: where it is in the channel folder, and the words on its chip.
@@ -275,6 +299,8 @@ pub struct PaletteItem {
     pub kind: PaletteKind,
     /// The channel, task or command id.
     pub id: String,
+    /// A task's state emoji, a channel's emoji; empty for a command.
+    pub emoji: String,
     pub title: String,
     pub detail: String,
     /// The heading the row sits under while browsing.
@@ -358,7 +384,8 @@ impl HoomateClient {
                     channel_id,
                     path,
                     text,
-                } => listener.on_document(channel_id, path, text),
+                    picture,
+                } => listener.on_document(channel_id, path, text, picture),
                 Event::DocumentRefused {
                     channel_id,
                     path,
@@ -389,6 +416,41 @@ impl HoomateClient {
                 .as_ref()
                 .map(|w| w.name.clone())
                 .unwrap_or_default()
+        })
+    }
+
+    /// The line under the workstation's name: "host 0.2.4 · hoocode 1.0.14".
+    pub fn workstation_detail(&self) -> String {
+        self.client.with_workspace(|ws| {
+            ws.workstation
+                .as_ref()
+                .map(hoomate_core::summary::workstation_detail)
+                .unwrap_or_default()
+        })
+    }
+
+    /// The host's version and its hoocode's; empty where the host has not said.
+    pub fn host_versions(&self) -> HostVersions {
+        self.client.with_workspace(|ws| {
+            let w = ws.workstation.as_ref();
+            HostVersions {
+                host: w.map(|w| w.host_version.clone()).unwrap_or_default(),
+                hoocode: w.map(|w| w.hoocode_version.clone()).unwrap_or_default(),
+            }
+        })
+    }
+
+    /// The lines at the top of a task's view, worked out in the core.
+    pub fn task_head(&self, task_id: String, now_ms: i64) -> Option<TaskHeadInfo> {
+        self.client.with_workspace(|ws| {
+            let t = ws.task(&task_id)?;
+            let head = hoomate_core::feed::task_head(ws, t, now_ms);
+            Some(TaskHeadInfo {
+                state: head.state.to_string(),
+                rest: head.rest,
+                back: head.back,
+                progress: hoomate_core::feed::progress_label(t),
+            })
         })
     }
 
@@ -453,6 +515,7 @@ impl HoomateClient {
     /// Ask in a channel: the coordinator starts a task for it.
     pub fn ask(&self, channel_id: String, text: String) -> Result<(), HoomateError> {
         self.send(ClientMessage::Ask {
+            attachments: vec![],
             channel_id,
             text,
             task_id: None,
@@ -461,8 +524,17 @@ impl HoomateClient {
     }
 
     /// Reply in a task's thread.
-    pub fn reply(&self, task_id: String, text: String) -> Result<(), HoomateError> {
-        self.send(ClientMessage::Reply { task_id, text })
+    pub fn reply(
+        &self,
+        task_id: String,
+        text: String,
+        files: Vec<FileToSend>,
+    ) -> Result<(), HoomateError> {
+        self.send(ClientMessage::Reply {
+            task_id,
+            text,
+            attachments: attachments_of(files),
+        })
     }
 
     /// Press an answer button.
@@ -535,6 +607,7 @@ fn palette_items(ws: &Workspace, query: &str, commands: &[PaletteCommand]) -> Ve
             PaletteItem {
                 kind,
                 id,
+                emoji: i.emoji,
                 title: i.title,
                 detail: i.detail,
                 section: i.section.to_string(),
@@ -671,16 +744,8 @@ pub(crate) fn task_info(ws: &Workspace, t: &model::Task) -> TaskInfo {
 
 /// The documents on the newest result the task posted in its channel.
 fn task_documents(ws: &Workspace, t: &model::Task) -> Vec<DocumentInfo> {
-    ws.messages(&model::Place::Channel(t.channel_id.clone()))
-        .iter()
-        .rev()
-        .filter(|m| m.task_id.as_deref() == Some(t.id.as_str()))
-        .find_map(|m| {
-            m.item
-                .as_ref()
-                .filter(|i| i.kind == model::ItemKind::Result)
-        })
-        .map(|i| i.documents.iter().map(document_info).collect())
+    hoomate_core::feed::task_result(ws, t)
+        .map(|(_, docs)| docs.iter().map(document_info).collect())
         .unwrap_or_default()
 }
 
@@ -741,6 +806,14 @@ pub(crate) fn messages(
             card: m.task_id.as_ref().is_some_and(|t| seen.insert(t.clone())),
             task_id: m.task_id.clone(),
             item: channel_id.and_then(|c| item_info(ws, c, m)),
+            attachments: m
+                .attachments
+                .iter()
+                .map(|p| DocumentInfo {
+                    path: p.clone(),
+                    title: hoomate_core::attach::shown_name(p).to_string(),
+                })
+                .collect(),
         })
         .collect();
     out.reverse();
@@ -778,6 +851,7 @@ mod tests {
             queued: false,
             failure: None,
             named_by_you: false,
+            started_by: None,
         };
         let group = |id: &str| model::Group {
             id: id.into(),
@@ -857,6 +931,7 @@ mod tests {
             at: 0,
             task_id: task.map(Into::into),
             item: None,
+            attachments: vec![],
         };
         let ws = sample();
         let out = messages(
@@ -868,6 +943,35 @@ mod tests {
             out.iter().map(|m| m.card).collect::<Vec<_>>(),
             vec![false, false, true]
         );
+    }
+
+    #[test]
+    fn sent_files_show_as_chips_by_file_name() {
+        let m = model::Message {
+            id: "y".into(),
+            author: Author::You,
+            text: "See".into(),
+            at: 0,
+            task_id: None,
+            item: None,
+            attachments: vec!["attachments/plan 2.pdf".into()],
+        };
+        let out = messages(&sample(), None, &[m]);
+        assert_eq!(
+            out[0].attachments,
+            vec![DocumentInfo {
+                path: "attachments/plan 2.pdf".into(),
+                title: "plan 2.pdf".into(),
+            }]
+        );
+        assert_eq!(check_files(vec![10, 20]), None);
+        assert!(check_files(vec![6 * 1024 * 1024]).is_some());
+        let sent = attachments_of(vec![FileToSend {
+            name: "/tmp/a.txt".into(),
+            bytes: b"hi".to_vec(),
+        }]);
+        assert_eq!(sent[0].name, "a.txt");
+        assert_eq!(sent[0].data, "aGk=");
     }
 
     #[test]
@@ -889,6 +993,7 @@ mod tests {
                 documents: vec![doc("notes/plan.md", "Plan"), doc("out/list.csv", "")],
                 settled: None,
             }),
+            attachments: vec![],
         };
         let item = m.item.unwrap();
         assert_eq!(

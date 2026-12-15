@@ -309,6 +309,7 @@ pub(crate) mod tests {
             queued: false,
             failure: None,
             named_by_you: false,
+            started_by: None,
         }
     }
 
@@ -330,6 +331,8 @@ pub(crate) mod tests {
                 workstation: Some(Workstation {
                     id: "w".into(),
                     name: "MacBook".into(),
+                    host_version: String::new(),
+                    hoocode_version: String::new(),
                 }),
                 groups: vec![
                     Group {
@@ -417,6 +420,7 @@ pub(crate) mod tests {
             at: 1,
             task_id: None,
             item: None,
+            attachments: Vec::new(),
         };
         ws.apply_unchecked(Change::Message {
             place: place.clone(),
@@ -466,6 +470,7 @@ pub(crate) mod tests {
                 documents: vec![],
                 settled: None,
             }),
+            attachments: Vec::new(),
         };
         let mut ws = sample();
         ws.messages.insert(

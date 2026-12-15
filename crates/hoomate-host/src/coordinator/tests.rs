@@ -33,6 +33,7 @@ fn ask(h: &mut Host, channel: &str, text: &str) {
 
 fn ask_in(h: &mut Host, channel: &str, text: &str, mode: AskMode) {
     h.client(ClientMessage::Ask {
+        attachments: vec![],
         channel_id: channel.into(),
         text: text.into(),
         task_id: None,
@@ -479,6 +480,7 @@ fn a_task_waits_is_answered_and_finishes_with_a_result() {
     assert!(eng.try_recv().is_err());
     // A reply does not settle an approval.
     h.client(ClientMessage::Reply {
+        attachments: vec![],
         task_id: id.clone(),
         text: "only sea-facing".into(),
     });
@@ -569,6 +571,7 @@ fn a_task_waits_is_answered_and_finishes_with_a_result() {
 
     // A reply to a done task asks for a change: it works again in the same session.
     h.client(ClientMessage::Reply {
+        attachments: vec![],
         task_id: id.clone(),
         text: "Make it four".into(),
     });
@@ -598,6 +601,7 @@ fn a_worker_question_is_answered_in_words() {
         },
     });
     h.client(ClientMessage::Reply {
+        attachments: vec![],
         task_id: id.clone(),
         text: "The second".into(),
     });
@@ -693,6 +697,7 @@ fn tasks_beyond_the_limit_wait_in_line() {
     assert_eq!(third.summary, WAITING_IN_LINE);
     // A reply while it waits goes with its first turn.
     h.client(ClientMessage::Reply {
+        attachments: vec![],
         task_id: ids[2].clone(),
         text: "quickly".into(),
     });
@@ -808,6 +813,7 @@ fn a_reply_after_a_restart_reopens_the_same_session() {
     h.boot("laptop");
     assert_eq!(h.store.ws.tasks()[0].state, TaskState::Stopped);
     h.client(ClientMessage::Reply {
+        attachments: vec![],
         task_id: id.clone(),
         text: "go on".into(),
     });
@@ -1105,6 +1111,7 @@ fn archived_channels_take_no_new_work() {
     let said = "Garden plan is archived. Restore it in Settings › Channels first.";
     assert_eq!(
         refusal(h.client(ClientMessage::Reply {
+            attachments: vec![],
             task_id: t.clone(),
             text: "go on".into(),
         })),
@@ -1113,6 +1120,7 @@ fn archived_channels_take_no_new_work() {
     let before = h.store.ws.tasks().len();
     assert_eq!(
         refusal(h.client(ClientMessage::Ask {
+            attachments: vec![],
             channel_id: garden.id.clone(),
             text: "/task Water".into(),
             task_id: None,
@@ -1124,6 +1132,7 @@ fn archived_channels_take_no_new_work() {
     // Home and live channels still take work.
     assert_eq!(
         h.client(ClientMessage::Ask {
+            attachments: vec![],
             channel_id: home(&h),
             text: "hello".into(),
             task_id: None,
@@ -1131,4 +1140,118 @@ fn archived_channels_take_no_new_work() {
         }),
         None
     );
+}
+
+/// A host whose channels keep real folders under a fresh temp dir.
+fn host_on_disk(name: &str) -> (Host, mpsc::Receiver<EngineCmd>, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("hoomate-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (tx, rx) = mpsc::channel();
+    let mut h = Host::new(Store::in_memory(), tx, Box::new(Silent), Box::new(|| 1000))
+        .with_dirs(dir.join("channels"), dir.join("tasks"));
+    h.boot("laptop");
+    (h, rx, dir)
+}
+
+fn file(name: &str, bytes: &[u8]) -> Attachment {
+    hoomate_core::attach::attachment(name, bytes)
+}
+
+#[test]
+fn files_sent_in_a_channel_are_saved_and_named_to_the_agent() {
+    let (mut h, eng, dir) = host_on_disk("attach-channel");
+    let c = home(&h);
+    let folder = h.store.ws.channel(&c).unwrap().folder.clone();
+    std::fs::create_dir_all(format!("{folder}/attachments")).unwrap();
+    std::fs::write(format!("{folder}/attachments/plan.pdf"), b"older").unwrap();
+    let refused = h.client(ClientMessage::Ask {
+        channel_id: c.clone(),
+        text: "Read the plan".into(),
+        task_id: None,
+        mode: AskMode::Auto,
+        attachments: vec![file("/Users/s/plan.pdf", b"%PDF"), file("bed.png", b"png")],
+    });
+    assert_eq!(refused, None);
+    // An older file keeps its name; the new one gets a number.
+    assert_eq!(
+        std::fs::read(format!("{folder}/attachments/plan 2.pdf")).unwrap(),
+        b"%PDF"
+    );
+    assert_eq!(
+        std::fs::read(format!("{folder}/attachments/plan.pdf")).unwrap(),
+        b"older"
+    );
+    let said = h
+        .store
+        .ws
+        .messages(&Place::Channel(c.clone()))
+        .last()
+        .unwrap();
+    assert_eq!(said.text, "Read the plan");
+    assert_eq!(
+        said.attachments,
+        vec!["attachments/plan 2.pdf", "attachments/bed.png"]
+    );
+    let b = turn(&eng);
+    assert!(
+        b.prompt.contains("Read the plan\n\n<attachments>"),
+        "{}",
+        b.prompt
+    );
+    assert!(
+        b.prompt
+            .contains("- attachments/plan 2.pdf\n- attachments/bed.png\n")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn files_alone_can_start_a_task_and_reach_its_reply() {
+    let (mut h, eng, dir) = host_on_disk("attach-task");
+    let c = home(&h);
+    h.client(ClientMessage::Ask {
+        channel_id: c.clone(),
+        text: String::new(),
+        task_id: None,
+        mode: AskMode::Task,
+        attachments: vec![file("receipt.jpg", b"jpg")],
+    });
+    let t = h.store.ws.tasks()[0].clone();
+    assert_eq!(t.title, "Look at receipt.jpg");
+    let b = turn(&eng);
+    assert!(b.prompt.starts_with("<attachments>"), "{}", b.prompt);
+    let first = &h.store.ws.messages(&Place::Task(t.id.clone()))[0];
+    assert_eq!(first.text, "");
+    assert_eq!(first.attachments, vec!["attachments/receipt.jpg"]);
+    h.client(ClientMessage::Reply {
+        task_id: t.id.clone(),
+        text: "And this one".into(),
+        attachments: vec![file("receipt.jpg", b"jpg2")],
+    });
+    let b = turn(&eng);
+    assert!(
+        b.prompt.contains("- attachments/receipt 2.jpg"),
+        "{}",
+        b.prompt
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn too_many_bytes_are_refused_and_nothing_is_said() {
+    let (mut h, eng, dir) = host_on_disk("attach-big");
+    let c = home(&h);
+    let big = vec![0u8; hoomate_core::attach::MAX_BYTES + 1];
+    let before = h.store.ws.messages(&Place::Channel(c.clone())).len();
+    let answer = h.client(ClientMessage::Ask {
+        channel_id: c.clone(),
+        text: "Here".into(),
+        task_id: None,
+        mode: AskMode::Auto,
+        attachments: vec![file("big.bin", &big)],
+    });
+    assert!(matches!(answer, Some(HostMessage::Refused { reason }) if reason.contains("5 MB")));
+    assert_eq!(h.store.ws.messages(&Place::Channel(c)).len(), before);
+    assert!(eng.try_recv().is_err());
+    let _ = std::fs::remove_dir_all(dir);
 }

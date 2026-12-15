@@ -1,7 +1,75 @@
 //! The choices the Settings screens offer, the same on the Mac and the iPhone: idle
-//! times, and the reasoning efforts a model takes.
+//! times, approvals, file access, and the reasoning efforts a model takes.
 
-use hoomate_protocol::ModelChoice;
+use hoomate_protocol::{AskWhen, FileAccess, ModelChoice};
+
+/// "When a task wants to run a command or change files", in the order the screens list it.
+pub const ASK: [(AskWhen, &str); 4] = [
+    (AskWhen::Always, "Ask every time"),
+    (AskWhen::Once, "Ask once per task"),
+    (AskWhen::Risky, "Ask only for risky steps"),
+    (AskWhen::Never, "Don't ask"),
+];
+
+/// The line under the approvals choice: what the picked one does.
+pub fn ask_help(ask: AskWhen) -> &'static str {
+    match ask {
+        AskWhen::Always => "Every command and file change waits for your yes.",
+        AskWhen::Once => {
+            "The first step that would ask waits for your yes; after one yes the task runs on. A change to hoocode's own settings still asks. Needs hoocode 1.0.14 or newer; older hoocode asks for risky steps."
+        }
+        AskWhen::Risky => "Safe steps run; risky ones wait for your yes.",
+        AskWhen::Never => "Nothing waits for you. Changes to hoocode's own settings are blocked.",
+    }
+}
+
+/// Where a Settings page shows: on both apps, or on the Mac only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shows {
+    Both,
+    Mac,
+}
+
+/// The Settings pages, in order: id, emoji, name and where each shows. The ids are the ones the
+/// apps' UI tests use.
+pub const SECTIONS: [(&str, &str, &str, Shows); 9] = [
+    ("general", "⚙️", "General", Shows::Mac),
+    ("workstation", "🖥️", "Workstation", Shows::Both),
+    ("channels", "🗂️", "Channels", Shows::Both),
+    ("agents", "🤖", "Agents", Shows::Both),
+    ("approvals", "🛡️", "Approvals", Shows::Both),
+    ("notifications", "🔔", "Notifications", Shows::Both),
+    ("appearance", "🎨", "Appearance", Shows::Both),
+    ("keyboard", "⌨️", "Keyboard", Shows::Mac),
+    ("about", "ℹ️", "About", Shows::Both),
+];
+
+/// The keyboard shortcuts the Mac app takes, with their words: the macOS keys, the keys
+/// elsewhere, and what they do.
+pub const KEYS: [(&str, &str, &str); 12] = [
+    ("⌘K", "Ctrl K", "Search and commands"),
+    ("⌘J", "Ctrl J", "Needs you, and back"),
+    ("⌘\\", "Ctrl \\", "Hide or show the sidebar"),
+    ("⇧⌘\\", "Ctrl Shift \\", "Hide or show the task pane"),
+    ("⌘]", "Ctrl ]", "Hide the channel beside an open task"),
+    ("⌘1", "Ctrl 1", "Go to the sidebar"),
+    ("⌘N", "Ctrl N", "Write in this channel"),
+    ("⇧⌘N", "Ctrl Shift N", "New channel"),
+    ("⌘R", "Ctrl R", "Reply to the selected item"),
+    ("⌘W", "Ctrl W", "Close the task"),
+    ("⌘,", "Ctrl ,", "Settings"),
+    ("1 2 3", "1 2 3", "Answer the selected ask"),
+];
+
+/// What the Mac app shows when it opens: Settings › General.
+pub const OPEN_TO: [&str; 3] = ["Home", "Last channel", "Needs you"];
+
+/// "File access", in the order the screens list it.
+pub const FILES: [(FileAccess, &str); 3] = [
+    (FileAccess::ReadOnly, "Read only"),
+    (FileAccess::ChannelFolder, "Channel folder only"),
+    (FileAccess::Full, "Full access"),
+];
 
 /// "Close idle sessions after": minutes and words (0: never).
 pub const IDLE: [(u32, &str); 4] = [
@@ -50,6 +118,42 @@ pub fn model_label(models: &[ModelChoice], model: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sections_are_unique_and_the_phone_skips_mac_pages() {
+        let mut ids: Vec<&str> = SECTIONS.iter().map(|s| s.0).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), SECTIONS.len());
+        let phone: Vec<&str> = SECTIONS
+            .iter()
+            .filter(|s| s.3 == Shows::Both)
+            .map(|s| s.0)
+            .collect();
+        assert!(!phone.contains(&"general") && !phone.contains(&"keyboard"));
+        assert!(phone.contains(&"workstation"));
+    }
+
+    #[test]
+    fn every_ask_and_file_choice_is_listed_once() {
+        for a in [
+            AskWhen::Always,
+            AskWhen::Once,
+            AskWhen::Risky,
+            AskWhen::Never,
+        ] {
+            assert_eq!(ASK.iter().filter(|(x, _)| *x == a).count(), 1);
+            assert!(!ask_help(a).is_empty());
+        }
+        for f in [
+            FileAccess::ReadOnly,
+            FileAccess::ChannelFolder,
+            FileAccess::Full,
+        ] {
+            assert_eq!(FILES.iter().filter(|(x, _)| *x == f).count(), 1);
+        }
+        assert_eq!(ASK[1].1, "Ask once per task");
+    }
 
     fn model(id: &str, efforts: &[&str]) -> ModelChoice {
         ModelChoice {

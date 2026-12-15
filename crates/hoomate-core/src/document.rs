@@ -9,13 +9,17 @@ pub enum DocState {
     Ready {
         text: String,
     },
+    /// A picture (PNG, JPEG, GIF or WebP), as its bytes.
+    Picture {
+        bytes: Vec<u8>,
+    },
     /// The host could not read it; the reason is in plain words.
     Refused {
         reason: String,
     },
 }
 
-/// The open document: which file, and its text once the host sends it.
+/// The open document: which file, and its text (or picture) once the host sends it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenDocument {
     pub channel_id: String,

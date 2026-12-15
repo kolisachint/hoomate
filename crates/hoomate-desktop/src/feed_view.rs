@@ -18,7 +18,7 @@ use hoomate_protocol::{
     Ask, AskKind, AskMode, Author, ClientMessage, Document, ItemKind, OptionStyle, Task, TaskState,
 };
 
-use super::{Hoomate, Pane, View, mono, now_ms, tilde};
+use super::{Composer, Hoomate, Pane, View, mono, now_ms, tilde};
 use crate::chrome::{self, BAND, Tip};
 
 /// The composer's three overrides, in the menu's order.
@@ -217,27 +217,35 @@ impl Hoomate {
                             .text_color(t.muted)
                             .child(desc),
                     )
-                    .when_some(folder, |d, folder| {
+                    .when(folder.is_some(), |d| {
                         d.child(
-                            div()
-                                .id("channel-info")
-                                .flex_none()
-                                .px(px(6.))
-                                .text_sm()
-                                .text_color(t.muted)
-                                .cursor_pointer()
-                                .hover(|s| s.text_color(t.text))
-                                .tooltip(move |_, cx| {
-                                    let s = format!("Folder: {folder}");
-                                    cx.new(|_| Tip(s)).into()
-                                })
-                                .child("ⓘ"),
+                            chrome::icon_button(
+                                "channel-info",
+                                "info.svg",
+                                self.channel_info,
+                                "Folder and session",
+                                t,
+                            )
+                            .on_click(cx.listener(
+                                |this, _: &ClickEvent, _, cx| {
+                                    this.channel_info = !this.channel_info;
+                                    cx.notify();
+                                },
+                            )),
                         )
                     })
                     .when(self.right_pane == Pane::Channel, |d| {
                         d.child(self.task_toggle(cx))
                     }),
             )
+            .when(self.channel_info && folder.is_some(), |d| {
+                d.child(self.channel_info_panel(
+                    folder.clone().unwrap_or_default(),
+                    session,
+                    copied,
+                    cx,
+                ))
+            })
             .when(
                 !matches!(self.status, hoomate_client::Status::Connected { .. }),
                 |d| {
@@ -268,40 +276,88 @@ impl Hoomate {
                 d.children(self.render_tray(cx))
                     .child(self.render_composer(cx))
             })
-            .when_some(session, |d, cmd| {
-                d.child(
+    }
+
+    /// What ⓘ opens under the channel band: the folder, and the line that opens the channel's
+    /// own session in hoocode.
+    fn channel_info_panel(
+        &self,
+        folder: String,
+        session: Option<String>,
+        copied: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let t = self.theme;
+        let row = |label: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .min_h(px(28.))
+                .child(
                     div()
-                        .id("channel-session")
-                        .px(px(24.))
-                        .pb(px(10.))
+                        .w(px(64.))
+                        .flex_none()
+                        .text_color(t.muted)
+                        .child(label),
+                )
+        };
+        div()
+            .px(px(24.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(t.border)
+            .bg(t.panel)
+            .flex()
+            .flex_col()
+            .text_xs()
+            .child(
+                row("Folder").child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono())
+                        .text_color(t.text)
+                        .child(folder),
+                ),
+            )
+            .child(
+                row("Session").child(match session {
+                    Some(cmd) => div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(4.))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_xs()
                                 .font_family(mono())
-                                .text_color(t.muted)
-                                .child(format!("Channel session: $ {cmd}")),
+                                .text_color(t.text)
+                                .child(format!("$ {cmd}")),
                         )
                         .child(
-                            div()
-                                .id("copy-channel-session")
-                                .text_xs()
-                                .text_color(t.accent)
-                                .cursor_pointer()
-                                .child(if copied { "Copied" } else { "Copy" })
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            chrome::icon_button(
+                                "copy-channel-session",
+                                if copied { "check.svg" } else { "copy.svg" },
+                                false,
+                                "Copy the session line",
+                                t,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _: &ClickEvent, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));
                                     this.channel_copied = true;
                                     cx.notify();
-                                })),
+                                },
+                            )),
                         ),
-                )
-            })
+                    None => div().text_color(t.muted).child("No session yet"),
+                }),
+            )
     }
 
     /// The avatar and head of an agent line: "Garden plan agent", "in 🌱 Garden plan" in Home and
@@ -371,6 +427,7 @@ impl Hoomate {
             ),
             Author::You => {
                 let to = m.task_id.as_ref().and_then(|id| self.ws.task(id));
+                let files = self.sent_files(i, e.channel, m.task_id.as_deref(), &m.attachments, cx);
                 Some(
                     div()
                         .flex()
@@ -392,7 +449,12 @@ impl Hoomate {
                                         to.title
                                     )))
                                 })
-                                .child(div().text_sm().text_color(t.text).child(m.text.clone())),
+                                .when(!m.text.is_empty(), |d| {
+                                    d.child(
+                                        div().text_sm().text_color(t.text).child(m.text.clone()),
+                                    )
+                                })
+                                .children(files),
                         )
                         .into_any_element(),
                 )
@@ -991,12 +1053,14 @@ impl Hoomate {
                             ),
                     )
                 })
+                .children(self.picked_row(Composer::Channel, cx))
                 .child(self.composer.clone())
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(8.))
+                        .child(self.attach_button(Composer::Channel, cx))
                         .when(!replying, |d| {
                             d.child(
                                 div()
