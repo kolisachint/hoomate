@@ -634,10 +634,11 @@ fn role_instructions(brief: &TaskBrief) -> String {
     match brief.role {
         Role::Worker => format!(
             "You are the worker for one hoomate task, \"{}\". Work in this folder. \
-             Keep a short plan with your todo tool: three to seven steps, each a few plain words \
-             the person would understand (\"Read the order list\", not a command or a file path), \
-             and mark each step done as you finish it. The person sees only that plan, not your \
-             commands. When you need the person, ask one short question and stop.",
+             Before you use any other tool, call TodoWrite with your plan: three to seven steps, \
+             each a few plain words the person would understand (\"Read the order list\", not a \
+             command or a file path). Call TodoWrite again to mark each step done as you finish \
+             it, even for a small task. The person sees only that plan, not your commands. When \
+             you need the person, ask one short question and stop.",
             brief.title
         ),
         Role::Coordinator => format!(
@@ -1097,6 +1098,11 @@ fn without_effort(mut params: Value) -> Value {
 /// An approval's reason, as the agent wrote it, without a closing full stop.
 fn reason_of(params: &Value) -> Option<String> {
     let r = params.get("reason").and_then(Value::as_str)?.trim();
+    // hoocode's own wording names the tool and its arguments ("Allow: Write /path",
+    // "hoocode tool `x`"): that is detail, not a reason the person would read.
+    if r.starts_with("Allow:") || r.starts_with("hoocode tool") {
+        return None;
+    }
     let r = r.trim_end_matches(['.', '?', '!']).trim();
     (!r.is_empty()).then(|| r.to_string())
 }
@@ -1170,6 +1176,17 @@ fn describe_item(task_id: &str, item: &Value) -> Option<EngineEvent> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn hoocodes_own_tool_wording_is_not_a_reason() {
+        let r = |t: &str| reason_of(&json!({ "reason": t }));
+        assert_eq!(r("Allow: Write /tmp/x/packing.md"), None);
+        assert_eq!(r("hoocode tool `task_start`"), None);
+        assert_eq!(
+            r("Save the plan and notes."),
+            Some("Save the plan and notes".into())
+        );
+    }
 
     #[test]
     fn an_unsupported_effort_is_recognised() {

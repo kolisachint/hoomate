@@ -262,11 +262,15 @@ fn feed_text(ws: &Workspace, channel_id: &str) -> String {
                     out.push_str(&format!("  Agent: {}\n", m.text));
                     if let Some(t) = e.task {
                         let done = t.steps.iter().filter(|s| s.done).count();
+                        let progress = if t.steps.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · {done} of {}", t.steps.len())
+                        };
                         out.push_str(&format!(
-                            "       [{} {} · {done} of {}]\n",
+                            "       [{} {}{progress}]\n",
                             state_emoji(t.state),
-                            t.title,
-                            t.steps.len()
+                            t.title
                         ));
                     }
                 }
@@ -306,6 +310,9 @@ fn thread_text(ws: &Workspace, task_id: &str) -> String {
 }
 
 fn checklist_text(t: &Task) -> String {
+    if t.steps.is_empty() {
+        return "  (no checklist shown)\n".into();
+    }
     let mut out = format!("  {}\n", feed::progress_label(t));
     for (mark, text) in feed::checklist(t) {
         out.push_str(&format!("  {} {text}\n", mark.glyph()));
@@ -564,9 +571,20 @@ fn scenario(run: &mut Run) {
     };
     let tid = task.id.clone();
 
-    let r = run.wait("the task's plan", |ws| {
-        ws.task(&tid).filter(|t| !t.steps.is_empty()).cloned()
-    });
+    // The plan comes first; a task that asks or ends without one has none.
+    let r = run
+        .wait("the task's plan or its first stop", |ws| {
+            ws.task(&tid)
+                .filter(|t| !t.steps.is_empty() || t.state != TaskState::Working)
+                .cloned()
+        })
+        .and_then(|t| {
+            if t.steps.is_empty() {
+                Err(format!("no plan before the task was {:?}", t.state))
+            } else {
+                Ok(t)
+            }
+        });
     let plan = run.record("the task shows its plan", r, |t| {
         t.steps
             .iter()
@@ -592,6 +610,21 @@ fn scenario(run: &mut Run) {
             Err("no approval was asked".to_string())
         };
         run.record("an approval was asked", r, |n| format!("{n} answered"));
+        // The question is plain words; the command or files stay under Show details.
+        let code: Vec<&str> = a
+            .iter()
+            .filter(|(k, ..)| *k == AskKind::Approval)
+            .map(|(_, q, _)| q.as_str())
+            .filter(|q| {
+                q.contains('/') || q.contains('$') || q.contains('`') || q.starts_with("Allow")
+            })
+            .collect();
+        let r = if code.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("code in the question: {}", code.join("; ")))
+        };
+        run.record("the approval question is plain words", r, |_| String::new());
     }
 
     // The checklist is the plan in plain words: no command text in it.
