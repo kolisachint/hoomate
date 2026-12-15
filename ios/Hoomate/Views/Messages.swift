@@ -1,6 +1,8 @@
 import HoomateCore
+import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// What a feed row needs to act: open a task, reply to it, answer an ask.
 struct FeedActions {
@@ -41,7 +43,7 @@ struct FeedRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.leading, 44)
             case .you:
-                YouBubble(message: message)
+                YouBubble(message: message) { actions.openDocument(channelId, $0) }
             case .coordinator, .worker:
                 AgentBlock(
                     emoji: channelEmoji, name: channelName, at: message.atMs,
@@ -279,7 +281,8 @@ struct AskBlock: View {
     }
 }
 
-/// A result's files, one chip each (📄 and the title); a tap opens it in the viewer.
+/// A result's files, or the files the person sent, one chip each (📄 and the title); a tap opens
+/// it in the viewer.
 struct DocumentChips: View {
     let documents: [DocumentInfo]
     let open: (DocumentInfo) -> Void
@@ -334,16 +337,27 @@ struct TaskLink: View {
 private struct YouBubble: View {
     @Environment(Store.self) private var store
     let message: MessageInfo
+    /// Opens a file sent with the message, from the channel's folder.
+    let open: (DocumentInfo) -> Void
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            HStack {
-                Spacer(minLength: 48)
-                Text(message.text)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(RoundedRectangle(cornerRadius: 18).fill(Palette.accent))
+            if !message.text.isEmpty {
+                HStack {
+                    Spacer(minLength: 48)
+                    Text(message.text)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(RoundedRectangle(cornerRadius: 18).fill(Palette.accent))
+                }
+            }
+            if !message.attachments.isEmpty {
+                HStack {
+                    Spacer(minLength: 48)
+                    DocumentChips(documents: message.attachments, open: open)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             if let id = message.taskId, let task = store.task(id) {
                 Text("↳ to \(task.stateEmoji) \(task.title)")
@@ -358,6 +372,8 @@ private struct YouBubble: View {
 /// A message in a task's conversation with the worker.
 struct ThreadLine: View {
     let message: MessageInfo
+    /// Opens a file sent with the message, from the task's channel folder.
+    var open: (DocumentInfo) -> Void = { _ in }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -365,27 +381,100 @@ struct ThreadLine: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .frame(width: 52, alignment: .leading)
-            Text(message.text)
-                .font(message.writer == .activity ? .footnote : .body)
-                .foregroundStyle(message.writer == .activity ? .secondary : .primary)
-                .textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 4) {
+                if !message.text.isEmpty {
+                    Text(message.text)
+                        .font(message.writer == .activity ? .footnote : .body)
+                        .foregroundStyle(message.writer == .activity ? .secondary : .primary)
+                        .textSelection(.enabled)
+                }
+                DocumentChips(documents: message.attachments, open: open)
+            }
             Spacer(minLength: 0)
         }
     }
 }
 
-/// The bottom box: text and Send, with an optional ＋ menu before the field. The text stays when
-/// sending fails.
+/// A file picked to go with the next message, before Send.
+struct PickedFile: Identifiable, Equatable {
+    let id = UUID()
+    let name: String
+    let data: Data
+
+    var isPicture: Bool {
+        ["png", "jpg", "jpeg", "gif", "webp"].contains((name as NSString).pathExtension.lowercased())
+    }
+}
+
+/// The bottom box: text and Send, with an optional ＋ menu before the field and 📎 to attach
+/// photos or files (10 at most, 5 MB together; the host keeps them in the channel's folder). The
+/// text and the files stay when sending fails.
 struct Composer<Leading: View>: View {
     let placeholder: String
-    let send: (String) -> Bool
+    let send: (String, [FileToSend]) -> Bool
     @ViewBuilder var leading: Leading
     @State private var text = ""
+    @State private var files: [PickedFile] = []
+    /// Why the last pick was not added (too many, too big, unreadable).
+    @State private var notice: String?
+    @State private var photos: [PhotosPickerItem] = []
+    @State private var choosingPhotos = false
+    @State private var choosingFiles = false
     @FocusState private var focused: Bool
 
+    private var canSend: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty
+    }
+
     var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !files.isEmpty || notice != nil {
+                pickedRow
+            }
+            bar
+        }
+        .photosPicker(
+            isPresented: $choosingPhotos, selection: $photos, maxSelectionCount: 10, matching: .images
+        )
+        .fileImporter(
+            isPresented: $choosingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true
+        ) { result in
+            switch result {
+            case .success(let urls): addFiles(urls)
+            case .failure: notice = "Could not open those files."
+            }
+        }
+        .onChange(of: photos) { _, items in
+            guard !items.isEmpty else { return }
+            photos = []
+            Task { @MainActor in
+                var picked: [PickedFile] = []
+                for (i, item) in items.enumerated() {
+                    // Photos come as HEIC or the like; the agent reads JPEG.
+                    if let data = try? await item.loadTransferable(type: Data.self),
+                       let jpeg = UIImage(data: data)?.jpegData(compressionQuality: 0.8) {
+                        picked.append(PickedFile(name: "Photo \(i + 1).jpg", data: jpeg))
+                    }
+                }
+                if picked.count < items.count { notice = "Some photos could not be read." }
+                add(picked)
+            }
+        }
+    }
+
+    private var bar: some View {
         HStack(alignment: .bottom, spacing: 8) {
             leading
+            Menu {
+                Button { choosingPhotos = true } label: { Label("Photos", systemImage: "photo.on.rectangle") }
+                Button { choosingFiles = true } label: { Label("Files", systemImage: "folder") }
+            } label: {
+                Image(systemName: "paperclip")
+                    .font(.system(size: 22))
+                    .frame(minWidth: 36, minHeight: 44)
+            }
+            .accessibilityLabel("Attach")
+            .accessibilityIdentifier("composer.attach")
             TextField(placeholder, text: $text, axis: .vertical)
                 .lineLimit(1...5)
                 .focused($focused)
@@ -395,21 +484,96 @@ struct Composer<Leading: View>: View {
                 .accessibilityIdentifier("composer.field")
             Button {
                 let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !line.isEmpty, send(line) { text = "" }
+                guard canSend else { return }
+                let out = files.map { FileToSend(name: $0.name, bytes: $0.data) }
+                if send(line, out) {
+                    text = ""
+                    files = []
+                    notice = nil
+                }
             } label: {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.system(size: 32))
             }
             .frame(minWidth: 44, minHeight: 44)
-            .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(!canSend)
             .accessibilityLabel("Send")
             .accessibilityIdentifier("composer.send")
         }
     }
+
+    /// The picked files, each with ✕, and why a pick was not added.
+    private var pickedRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if !files.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(files) { file in
+                            HStack(spacing: 4) {
+                                Image(systemName: file.isPicture ? "photo" : "paperclip")
+                                    .accessibilityHidden(true)
+                                Text(file.name).lineLimit(1)
+                                Button {
+                                    files.removeAll { $0.id == file.id }
+                                } label: {
+                                    Image(systemName: "xmark")
+                                }
+                                .accessibilityLabel("Remove \(file.name)")
+                            }
+                            .font(.footnote)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(Color(.secondarySystemBackground)))
+                        }
+                    }
+                }
+                .accessibilityIdentifier("composer.files")
+            }
+            if let notice {
+                Text(notice)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .accessibilityIdentifier("composer.notice")
+            }
+        }
+    }
+
+    /// Adds picked files when all of them still fit; else says why and keeps the old ones.
+    private func add(_ picked: [PickedFile]) {
+        guard !picked.isEmpty else { return }
+        let all = files + picked
+        if let why = checkFiles(sizes: all.map { UInt64($0.data.count) }) {
+            notice = why
+            return
+        }
+        files = all
+        notice = nil
+    }
+
+    /// Reads files from the Files app, checking the sizes before reading each.
+    private func addFiles(_ urls: [URL]) {
+        var picked: [PickedFile] = []
+        for url in urls {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            let sizes = (files + picked).map { UInt64($0.data.count) } + [UInt64(max(size, 0))]
+            if let why = checkFiles(sizes: sizes) {
+                notice = why
+                return
+            }
+            guard let data = try? Data(contentsOf: url) else {
+                notice = "Could not read \(url.lastPathComponent)."
+                return
+            }
+            picked.append(PickedFile(name: url.lastPathComponent, data: data))
+        }
+        add(picked)
+    }
 }
 
 extension Composer where Leading == EmptyView {
-    init(placeholder: String, send: @escaping (String) -> Bool) {
+    init(placeholder: String, send: @escaping (String, [FileToSend]) -> Bool) {
         self.init(placeholder: placeholder, send: send) { EmptyView() }
     }
 }

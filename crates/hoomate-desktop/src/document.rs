@@ -5,9 +5,11 @@
 //! The host reads the file (`open_document`); the view shows "Opening…" until the text comes, or
 //! the host's reason when it refuses. A file that is not Markdown shows as Source.
 
+use std::sync::Arc;
+
 use gpui::{
-    ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Window, WindowAppearance,
-    div, prelude::*, px,
+    ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Image, ImageFormat,
+    ObjectFit, Window, WindowAppearance, div, img, prelude::*, px,
 };
 use hoomate_core::document::{DocState, OpenDocument};
 use inkuno_markdown::reader::{Mode, Reader};
@@ -65,6 +67,8 @@ pub struct DocumentView {
     pub copied: bool,
     /// The last file shown was not Markdown, so the mode was set to Source for it.
     forced_source: bool,
+    /// The open picture, made once from its bytes (a picture the person sent, say).
+    picture: Option<Arc<Image>>,
     theme: Theme,
     focus: FocusHandle,
 }
@@ -86,6 +90,7 @@ impl DocumentView {
             outline: true,
             copied: false,
             forced_source: false,
+            picture: None,
             theme,
             focus: cx.focus_handle(),
         };
@@ -103,6 +108,13 @@ impl DocumentView {
 
     /// The host's answer for the open document.
     pub fn answer(&mut self, state: DocState, cx: &mut Context<Self>) {
+        self.picture = match &state {
+            DocState::Picture { bytes } => Some(Arc::new(Image::from_bytes(
+                picture_format(bytes),
+                bytes.clone(),
+            ))),
+            _ => None,
+        };
         if let DocState::Ready { text } = &state {
             let markdown = self.doc.is_markdown();
             let text = text.clone();
@@ -245,6 +257,20 @@ impl Render for DocumentView {
                 .when(self.shows_outline(cx), |d| d.child(self.render_outline(cx)))
                 .child(div().flex_1().min_w_0().h_full().child(self.reader.clone()))
                 .into_any_element(),
+            DocState::Picture { .. } => div()
+                .id("document-picture")
+                .size_full()
+                .p(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .children(self.picture.clone().map(|p| {
+                    img(p)
+                        .max_w_full()
+                        .max_h_full()
+                        .object_fit(ObjectFit::ScaleDown)
+                }))
+                .into_any_element(),
         };
         div()
             .key_context("Document")
@@ -254,6 +280,16 @@ impl Render for DocumentView {
             .min_h_0()
             .bg(t.bg)
             .child(body)
+    }
+}
+
+/// GPUI's format for a picture's bytes (the host sends only pictures it knows).
+fn picture_format(bytes: &[u8]) -> ImageFormat {
+    match hoomate_core::attach::picture_kind(bytes) {
+        Some("jpeg") => ImageFormat::Jpeg,
+        Some("gif") => ImageFormat::Gif,
+        Some("webp") => ImageFormat::Webp,
+        _ => ImageFormat::Png,
     }
 }
 
@@ -359,6 +395,31 @@ mod tests {
         });
         draw(cx);
         view.read_with(cx, |v, cx| assert_eq!(v.mode(cx), Mode::Source));
+    }
+
+    #[gpui::test]
+    fn a_sent_picture_shows_as_a_picture(cx: &mut TestAppContext) {
+        let (view, cx) = view(cx, "attachments/bed.jpg");
+        let jpeg = vec![0xff, 0xd8, 0xff, 0xe0, 0, 0];
+        view.update(cx, |v, cx| {
+            v.answer(
+                DocState::Picture {
+                    bytes: jpeg.clone(),
+                },
+                cx,
+            )
+        });
+        draw(cx);
+        view.update(cx, |v, cx| {
+            let p = v.picture.clone().expect("the picture is kept");
+            assert_eq!(p.format(), ImageFormat::Jpeg);
+            assert!(!v.shows_outline(cx));
+            // Nothing to copy as text.
+            assert!(!v.copy(cx));
+            // Another answer drops it.
+            v.answer(DocState::Loading, cx);
+            assert!(v.picture.is_none());
+        });
     }
 
     #[gpui::test]

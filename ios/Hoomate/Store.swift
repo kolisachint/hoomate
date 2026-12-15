@@ -110,9 +110,9 @@ final class Store {
         case .refused(let reason): notice = reason
         case .instructions(let channel, let path, let text):
             instructions[channel] = Instructions(path: path, text: text)
-        case .document(let channel, let path, let text):
+        case .document(let channel, let path, let text, let picture):
             if document?.channel == channel, document?.path == path {
-                document?.state = .ready(text)
+                document?.state = picture.isEmpty ? .ready(text) : .picture(picture)
             }
         case .documentRefused(let channel, let path, let reason):
             if document?.channel == channel, document?.path == path {
@@ -244,8 +244,11 @@ final class Store {
     /// Say something in a channel. `mode` is the composer's "Who decides" pick; with `task`, the
     /// words go to that task (Reply on a feed item).
     @discardableResult
-    func say(channel: String, text: String, mode: ComposeMode = .auto, task: String? = nil) -> Bool {
-        run { try $0.say(channelId: channel, text: text, mode: mode, taskId: task) }
+    func say(
+        channel: String, text: String, mode: ComposeMode = .auto, task: String? = nil,
+        files: [FileToSend] = []
+    ) -> Bool {
+        run { try $0.say(channelId: channel, text: text, mode: mode, taskId: task, files: files) }
     }
 
     @discardableResult
@@ -254,8 +257,8 @@ final class Store {
     }
 
     @discardableResult
-    func reply(task: String, text: String) -> Bool {
-        run { try $0.reply(taskId: task, text: text) }
+    func reply(task: String, text: String, files: [FileToSend] = []) -> Bool {
+        run { try $0.reply(taskId: task, text: text, files: files) }
     }
 
     @discardableResult
@@ -438,7 +441,7 @@ enum Heard: Sendable {
     case changed
     case refused(String)
     case instructions(channel: String, path: String, text: String)
-    case document(channel: String, path: String, text: String)
+    case document(channel: String, path: String, text: String, picture: Data)
     case documentRefused(channel: String, path: String, reason: String)
 }
 
@@ -453,6 +456,8 @@ struct OpenedDocument: Equatable {
     enum State: Equatable {
         case loading
         case ready(String)
+        /// A picture's bytes (a photo the person sent, say).
+        case picture(Data)
         case refused(String)
     }
 
@@ -484,8 +489,8 @@ final class Bridge: ClientListener, @unchecked Sendable {
     func onInstructions(channelId: String, path: String, text: String) {
         send(.instructions(channel: channelId, path: path, text: text))
     }
-    func onDocument(channelId: String, path: String, text: String) {
-        send(.document(channel: channelId, path: path, text: text))
+    func onDocument(channelId: String, path: String, text: String, picture: Data) {
+        send(.document(channel: channelId, path: path, text: text, picture: picture))
     }
     func onDocumentRefused(channelId: String, path: String, reason: String) {
         send(.documentRefused(channel: channelId, path: path, reason: reason))

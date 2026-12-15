@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: attach files to a message (2026-12-15)
+- 📎 in the channel and task composers on the desktop and the iPhone: pick files (or photos on
+  the iPhone), see them as chips with ✕, and send them with or without words. 10 files at
+  most, 5 MB together.
+- The host keeps them in the channel's folder under `attachments/` and tells the agent where
+  they are; the files show as chips under your message, and a picture opens in the viewer.
+- `hoomate ask --file PATH` sends files from the command line.
+- No hoocode change: its read tool opens the files.
+
 ### Changed: closer to the v5 prototype on the desktop and the iPhone (2026-12-15)
 - The workstation card shows the host's and hoocode's versions; click it for **Settings ›
   Workstation**.

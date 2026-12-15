@@ -48,6 +48,8 @@ use crate::document::{self, DocumentEvent, DocumentView};
 use crate::field::{Field, FieldEvent};
 use crate::theme::Theme;
 
+#[path = "attach_view.rs"]
+mod attach_view;
 #[path = "feed_view.rs"]
 mod feed_view;
 #[path = "organise_view.rs"]
@@ -58,6 +60,7 @@ mod palette;
 mod task_view;
 #[path = "tree_view.rs"]
 mod tree_view;
+use attach_view::{Composer, Picked};
 use organise_view::{NewChannel, NewGroup, Organise};
 use palette::{OpenPalette, PaletteState};
 
@@ -191,6 +194,8 @@ pub struct Hoomate {
     own_buttons: bool,
     /// The sidebar's menus, rename, emoji picker and New channel and New group sheets.
     org: Organise,
+    /// Files picked in the composers, not yet sent.
+    picked: Picked,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -301,6 +306,7 @@ impl Hoomate {
             copied: false,
             channel_copied: false,
             channel_info: false,
+            picked: Picked::default(),
             last_task: None,
             started: false,
             edge: None,
@@ -467,9 +473,14 @@ impl Hoomate {
         let Some(channel) = self.composer_channel() else {
             return;
         };
-        if self.composer.read(cx).text().trim().is_empty() || self.client_offline() {
+        let empty = self.composer.read(cx).text().trim().is_empty();
+        if (empty && self.picked.channel.is_empty()) || self.client_offline() {
             return;
         }
+        let Some(attachments) = self.picked.take(Composer::Channel) else {
+            cx.notify();
+            return;
+        };
         let text = self.composer.update(cx, |f, cx| f.take(cx));
         let task_id = self.reply_to.take();
         // A message passed on to a task needs no override: the task already exists.
@@ -479,6 +490,7 @@ impl Hoomate {
             self.mode
         };
         self.send(ClientMessage::Ask {
+            attachments,
             channel_id: channel,
             text,
             task_id,
@@ -494,11 +506,17 @@ impl Hoomate {
         let Some(task) = self.task.clone() else {
             return;
         };
-        if self.reply.read(cx).text().trim().is_empty() || self.client_offline() {
+        let empty = self.reply.read(cx).text().trim().is_empty();
+        if (empty && self.picked.task.is_empty()) || self.client_offline() {
             return;
         }
+        let Some(attachments) = self.picked.take(Composer::Task) else {
+            cx.notify();
+            return;
+        };
         let text = self.reply.update(cx, |f, cx| f.take(cx));
         self.send(ClientMessage::Reply {
+            attachments,
             task_id: task,
             text,
         });
@@ -752,7 +770,15 @@ impl Hoomate {
                     channel_id,
                     path,
                     text,
-                } => (channel_id, path, DocState::Ready { text }),
+                    picture,
+                } => {
+                    let state = if picture.is_empty() {
+                        DocState::Ready { text }
+                    } else {
+                        DocState::Picture { bytes: picture }
+                    };
+                    (channel_id, path, state)
+                }
                 Event::DocumentRefused {
                     channel_id,
                     path,

@@ -67,6 +67,8 @@ pub enum Event {
         channel_id: String,
         path: String,
         text: String,
+        /// A picture's bytes; empty for text.
+        picture: Vec<u8>,
     },
     /// A document this client opened could not be read; the reason is in plain words.
     DocumentRefused {
@@ -361,10 +363,13 @@ fn session(s: &Shared) -> io::Result<Ended> {
                 channel_id,
                 path,
                 text,
+                picture,
             } => (s.listener)(Event::Document {
                 channel_id,
                 path,
                 text,
+                // A picture that does not decode shows as an empty document, not a crash.
+                picture: hoomate_core::attach::base64_decode(&picture).unwrap_or_default(),
             }),
             HostMessage::DocumentRefused {
                 channel_id,

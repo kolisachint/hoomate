@@ -12,7 +12,7 @@ use hoomate_protocol::{
     AskKind, Author, ClientMessage, Document, Message, OptionStyle, Place, Task, TaskState,
 };
 
-use super::{Hoomate, Pane, mono, now_ms};
+use super::{Composer, Hoomate, Pane, mono, now_ms};
 use crate::chrome::{self, BAND, Tip};
 
 /// What the reply field says, by where the task stands.
@@ -254,8 +254,15 @@ impl Hoomate {
     }
 
     /// One message of the conversation with the worker.
-    fn thread_message(&self, m: &Message) -> AnyElement {
+    fn thread_message(
+        &self,
+        i: usize,
+        task: &Task,
+        m: &Message,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.theme;
+        let files = self.sent_files(i, &task.channel_id, Some(&task.id), &m.attachments, cx);
         let who = match m.author {
             Author::You => "You",
             Author::Worker => "Worker",
@@ -287,8 +294,9 @@ impl Hoomate {
                     })
                     .text_sm()
                     .text_color(t.text)
-                    .child(m.text.clone()),
+                    .when(!m.text.is_empty(), |d| d.child(m.text.clone())),
             )
+            .children(files)
             .into_any_element()
     }
 
@@ -345,7 +353,7 @@ impl Hoomate {
         let mut convo = div().flex().flex_col().gap(px(12.));
         for (i, b) in feed::thread(&messages).iter().enumerate() {
             convo = convo.child(match b {
-                Block::Message(m) => self.thread_message(m),
+                Block::Message(m) => self.thread_message(i, task, m, cx),
                 Block::Activity { id, lines } => self.activity_block(i, id, lines, cx),
             });
         }
@@ -548,12 +556,14 @@ impl Hoomate {
                         .bg(t.surface)
                         .text_sm()
                         .text_color(t.text)
+                        .children(self.picked_row(Composer::Task, cx))
                         .child(self.reply.clone())
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
+                                .child(self.attach_button(Composer::Task, cx))
                                 .child(
                                     div()
                                         .flex_1()

@@ -354,6 +354,7 @@ mod tests {
             at,
             task_id: task.map(Into::into),
             item,
+            attachments: Vec::new(),
         }
     }
 
@@ -554,6 +555,7 @@ mod tests {
             at: 1,
             task_id: None,
             item: None,
+            attachments: Vec::new(),
         };
         let msgs = vec![
             m("a", Author::Worker),

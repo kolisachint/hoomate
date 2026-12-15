@@ -18,7 +18,7 @@ use hoomate_protocol::{
     Ask, AskKind, AskMode, Author, ClientMessage, Document, ItemKind, OptionStyle, Task, TaskState,
 };
 
-use super::{Hoomate, Pane, View, mono, now_ms, tilde};
+use super::{Composer, Hoomate, Pane, View, mono, now_ms, tilde};
 use crate::chrome::{self, BAND, Tip};
 
 /// The composer's three overrides, in the menu's order.
@@ -427,6 +427,7 @@ impl Hoomate {
             ),
             Author::You => {
                 let to = m.task_id.as_ref().and_then(|id| self.ws.task(id));
+                let files = self.sent_files(i, e.channel, m.task_id.as_deref(), &m.attachments, cx);
                 Some(
                     div()
                         .flex()
@@ -448,7 +449,12 @@ impl Hoomate {
                                         to.title
                                     )))
                                 })
-                                .child(div().text_sm().text_color(t.text).child(m.text.clone())),
+                                .when(!m.text.is_empty(), |d| {
+                                    d.child(
+                                        div().text_sm().text_color(t.text).child(m.text.clone()),
+                                    )
+                                })
+                                .children(files),
                         )
                         .into_any_element(),
                 )
@@ -1047,12 +1053,14 @@ impl Hoomate {
                             ),
                     )
                 })
+                .children(self.picked_row(Composer::Channel, cx))
                 .child(self.composer.clone())
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(8.))
+                        .child(self.attach_button(Composer::Channel, cx))
                         .when(!replying, |d| {
                             d.child(
                                 div()

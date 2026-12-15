@@ -259,6 +259,9 @@ pub struct Message {
     /// actions. `text` is the item's words: the question, the result, or the reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<FeedItem>,
+    /// Files the person sent with these words, as saved: relative to the channel folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
 }
 
 /// What a feed item is about.

@@ -177,6 +177,7 @@ setup.
 | 2026-12-15 | The words the apps share move into the core: the approval, file-access and open-to choices with their help lines, the Settings pages, the keys list, the workstation line, the task view's head lines and progress label, a task's newest result, and the palette rows' emoji | One place for the desktop and the iPhone, each with a test, so the two apps can't drift |
 | 2026-12-15 | Desktop task band: Stop, Close task (while open, in any state), ⋯ (the task's menu from the sidebar) and × (hides the pane). The channel's folder and session line move under ⓘ; the task's session line sits under the conversation with a copy button | As in the v5 prototype; the session lines are for people who open hoocode, so they leave the composers |
 | 2026-12-15 | Prototype controls with nothing behind them are left out: the Memory page, Open at login and the menu bar icon | A switch that does nothing isn't an improvement; each can come with the feature behind it |
+| 2026-12-15 | 📎 Attach: an ask or a reply can carry files (10 at most, 5 MB together). The host saves them under `attachments/` in the channel's folder (`plan 2.pdf` when the name is taken), shows them as chips under the person's message, and adds an `<attachments>` note with their paths to the words the agent gets. A sent picture opens as a picture in the viewer; other files that aren't text say so | hoocode's read tool already opens pictures and files in the folder, so hoocode needs no change and one path serves a new task, a queued reply, an answer and a steer. Keeping the files in the folder lets the person and the agent find them later. iPhone photos go as JPEG, which the agent reads |
 
 ## Deferred
 
@@ -187,4 +188,4 @@ setup.
 - Signed and notarized macOS builds; crates.io, Homebrew and AUR packages.
 - Discord and Slack channels, and other people in a workspace.
 - Moving the host between laptops (a lease), and more than one workstation.
-- Files, pictures and voice in asks.
+- Voice in asks.

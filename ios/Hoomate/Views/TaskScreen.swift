@@ -53,7 +53,7 @@ struct TaskScreen: View {
                         progress(task)
                     }
                     if !blocks.isEmpty {
-                        conversation(blocks)
+                        conversation(blocks, of: task)
                     }
                     if let command = task.sessionCommand {
                         SessionLine(title: "Session", command: command)
@@ -70,7 +70,7 @@ struct TaskScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Composer(placeholder: placeholder(task)) { store.reply(task: task.id, text: $0) }
+            Composer(placeholder: placeholder(task)) { store.reply(task: task.id, text: $0, files: $1) }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(.bar)
@@ -175,7 +175,7 @@ struct TaskScreen: View {
         }
     }
 
-    private func conversation(_ blocks: [ThreadBlock]) -> some View {
+    private func conversation(_ blocks: [ThreadBlock], of task: TaskInfo) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Conversation with the worker")
                 .font(.caption.weight(.semibold))
@@ -196,7 +196,9 @@ struct TaskScreen: View {
                         ForEach(block.messages, id: \.id) { ThreadLine(message: $0) }
                     }
                 } else {
-                    ForEach(block.messages, id: \.id) { ThreadLine(message: $0) }
+                    ForEach(block.messages, id: \.id) { m in
+                        ThreadLine(message: m) { self.open($0, of: task) }
+                    }
                 }
             }
         }

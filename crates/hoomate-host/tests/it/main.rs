@@ -84,6 +84,7 @@ fn ask_answer_done_close() {
             text: "Plan the garden beds".into(),
             task_id: None,
             mode: AskMode::Auto,
+            attachments: vec![],
         })
         .unwrap();
     let ws = wait_for(&client, "the approval", |ws| {
@@ -220,6 +221,7 @@ fn open_a_document_in_a_channel_folder() {
             channel_id: channel.clone(),
             path: "notes/plan.md".into(),
             text: "# Garden plan\n".into(),
+            picture: Vec::new(),
         }
     );
 

@@ -23,7 +23,8 @@ Usage:
   hoomate pair [--rotate]                 print the line that pairs a device
   hoomate channel add GROUP/NAME [--folder PATH] [--emoji E] [--description TEXT] [--group-emoji E]
                                           add a channel (the group is made when missing)
-  hoomate ask [--channel NAME] TEXT...    ask in Home or a channel; a task starts for it
+  hoomate ask [--channel NAME] [--file PATH]... TEXT...
+                                          ask in Home or a channel; a task starts for it
   hoomate tree                            print the sidebar tree
   hoomate watch                           print the tree again on every change
   hoomate service                         print a launchd or systemd unit for the host
@@ -107,6 +108,14 @@ impl Args {
             .rev()
             .find(|(n, _)| n == name)
             .and_then(|(_, v)| v.as_deref())
+    }
+    /// Every value of an option given more than once, in order.
+    fn all(&self, name: &str) -> Vec<&str> {
+        self.opts
+            .iter()
+            .filter(|(n, _)| n == name)
+            .filter_map(|(_, v)| v.as_deref())
+            .collect()
     }
     fn has(&self, name: &str) -> bool {
         self.opts.iter().any(|(n, _)| n == name)
@@ -302,10 +311,20 @@ fn channel_add(args: &[String]) -> Result<(), String> {
 }
 
 fn ask(args: &[String]) -> Result<(), String> {
-    let a = parse(args, &["--channel"], &[])?;
+    let a = parse(args, &["--channel", "--file"], &[])?;
     let text = a.words.join(" ");
-    if text.trim().is_empty() {
-        return Err("usage: hoomate ask [--channel NAME] TEXT...".into());
+    let files: Vec<&str> = a.all("--file");
+    if text.trim().is_empty() && files.is_empty() {
+        return Err("usage: hoomate ask [--channel NAME] [--file PATH]... TEXT...".into());
+    }
+    let mut attachments = Vec::new();
+    for path in &files {
+        let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+        let name = std::path::Path::new(path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file".into());
+        attachments.push(hoomate_core::attach::attachment(&name, &bytes));
     }
     let client = local_client()?;
     let ws = client.workspace();
@@ -322,6 +341,7 @@ fn ask(args: &[String]) -> Result<(), String> {
     send_and_close(
         client,
         ClientMessage::Ask {
+            attachments,
             channel_id: channel,
             text,
             task_id: None,
@@ -459,6 +479,18 @@ mod tests {
                 .unwrap()
                 .has("--demo")
         );
+    }
+
+    #[test]
+    fn a_repeated_option_keeps_every_value() {
+        let a = parse(
+            &s(&["--file", "a.pdf", "look", "--file", "b.png"]),
+            &["--file"],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(a.all("--file"), vec!["a.pdf", "b.png"]);
+        assert_eq!(a.words, s(&["look"]));
     }
 
     #[test]

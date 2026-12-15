@@ -78,7 +78,8 @@ struct PaletteSheet: View {
     @ViewBuilder
     private func icon(_ item: PaletteItem) -> some View {
         if !item.emoji.isEmpty {
-            Text(item.emoji).frame(width: 20)
+            // Decoration: VoiceOver reads the row's title first, as before the emoji.
+            Text(item.emoji).frame(width: 20).accessibilityHidden(true)
         } else {
             fallbackIcon(item)
         }

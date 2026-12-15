@@ -26,11 +26,17 @@ pub enum ClientMessage {
         /// The composer's override: let the agent decide, just answer, or start a task.
         #[serde(default, skip_serializing_if = "AskMode::is_auto")]
         mode: AskMode,
+        /// Files sent with the words. The host saves them in the channel's folder.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
     },
     /// Reply in a task's thread: the worker gets it as the next turn.
     Reply {
         task_id: String,
         text: String,
+        /// Files sent with the words. The host saves them in the channel's folder.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
     },
     /// Press an answer button on a task's ask.
     Answer {
@@ -142,6 +148,14 @@ pub enum ClientMessage {
     Ping,
 }
 
+/// A file sent with a message: the name it had where the person picked it, and its bytes in
+/// base64.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub name: String,
+    pub data: String,
+}
+
 /// What the composer asks of the channel agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -192,6 +206,9 @@ pub enum HostMessage {
         channel_id: String,
         path: String,
         text: String,
+        /// For a picture: its bytes, base64, and `text` is empty. Older hosts never send it.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        picture: String,
     },
     /// A document could not be opened; the reason is in plain words. Sent to that client only.
     DocumentRefused {
@@ -265,8 +282,12 @@ mod tests {
                 text: "hi".into(),
                 task_id: None,
                 mode: AskMode::Auto,
+                attachments: Vec::new(),
             }
         );
+        // No files: the field stays off the wire, so an older host reads it as before.
+        let v = serde_json::to_value(&m).unwrap();
+        assert!(v.get("attachments").is_none());
         let m: ClientMessage =
             serde_json::from_str(r#"{"type":"ask","channel_id":"c","text":"hi","mode":"task"}"#)
                 .unwrap();
@@ -277,6 +298,24 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn files_ride_with_a_reply() {
+        let m = ClientMessage::Reply {
+            task_id: "t".into(),
+            text: "See this".into(),
+            attachments: vec![Attachment {
+                name: "plan.pdf".into(),
+                data: "aGk=".into(),
+            }],
+        };
+        let v = serde_json::to_value(&m).unwrap();
+        assert_eq!(v["attachments"][0]["name"], "plan.pdf");
+        assert_eq!(serde_json::from_value::<ClientMessage>(v).unwrap(), m);
+        let old: ClientMessage =
+            serde_json::from_str(r#"{"type":"reply","task_id":"t","text":"hi"}"#).unwrap();
+        assert!(matches!(old, ClientMessage::Reply { attachments, .. } if attachments.is_empty()));
     }
 
     #[test]
@@ -296,9 +335,12 @@ mod tests {
             channel_id: "c".into(),
             path: "plan.md".into(),
             text: "# Plan".into(),
+            picture: String::new(),
         };
         let v = serde_json::to_value(&h).unwrap();
         assert_eq!(v["type"], "document");
+        // Text alone, as older apps read it.
+        assert!(v.get("picture").is_none());
         assert_eq!(serde_json::from_value::<HostMessage>(v).unwrap(), h);
     }
 }

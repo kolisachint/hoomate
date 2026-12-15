@@ -7,8 +7,8 @@ use hoomate_core::{Workspace, feed, summary};
 use hoomate_protocol::{self as model, AskMode, ClientMessage, ItemKind};
 
 use crate::{
-    AskInfo, ChannelInfo, HoomateClient, HoomateError, MessageInfo, TaskInfo, ask_info,
-    channel_info, messages, task_info,
+    AskInfo, ChannelInfo, FileToSend, HoomateClient, HoomateError, MessageInfo, TaskInfo, ask_info,
+    attachments_of, channel_info, messages, task_info,
 };
 
 /// What a feed item is about.
@@ -183,8 +183,10 @@ impl HoomateClient {
         text: String,
         mode: ComposeMode,
         task_id: Option<String>,
+        files: Vec<FileToSend>,
     ) -> Result<(), HoomateError> {
         self.post(ClientMessage::Ask {
+            attachments: attachments_of(files),
             channel_id,
             text,
             task_id,
@@ -326,6 +328,7 @@ mod tests {
                 }],
                 settled: settled.then(|| "✓ You approved".to_string()),
             }),
+            attachments: vec![],
         }
     }
 

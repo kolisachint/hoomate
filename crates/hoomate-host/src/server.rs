@@ -278,11 +278,19 @@ fn open_document(host: &Host, channel_id: String, path: String, out: Sender<Host
     let _ = thread::Builder::new()
         .name("hoomate-document".into())
         .spawn(move || {
-            let m = match crate::documents::read(std::path::Path::new(&folder), &path) {
-                Ok(text) => HostMessage::Document {
+            use crate::documents::Opened;
+            let m = match crate::documents::open(std::path::Path::new(&folder), &path) {
+                Ok(Opened::Text(text)) => HostMessage::Document {
                     channel_id,
                     path,
                     text,
+                    picture: String::new(),
+                },
+                Ok(Opened::Picture(bytes)) => HostMessage::Document {
+                    channel_id,
+                    path,
+                    text: String::new(),
+                    picture: hoomate_core::attach::base64_encode(&bytes),
                 },
                 Err(e) => HostMessage::DocumentRefused {
                     channel_id,
