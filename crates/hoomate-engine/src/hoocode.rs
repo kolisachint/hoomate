@@ -199,6 +199,9 @@ pub const HOOCODE_MIN: (u32, u32, u32) = (1, 0, 12);
 /// The first hoocode with the `on-first-request` approval policy (Settings' "Ask once per
 /// task"). An older one gets `on-request` instead.
 pub const HOOCODE_ONCE: (u32, u32, u32) = (1, 0, 14);
+/// The first hoocode that gives a session's `developerInstructions` to the model. An older one
+/// takes them and drops them, so the first message carries them.
+pub const HOOCODE_INSTRUCTIONS: (u32, u32, u32) = (1, 0, 15);
 
 /// A hoocode's version, read from its `userAgent` ("hoocode/1.0.12 …"): the text and its
 /// numbers. `None` when the user agent carries no version.
@@ -264,6 +267,12 @@ pub struct HoocodeEngine {
 
 impl HoocodeEngine {
     /// Whether the hoocode last started takes `on-first-request`. Unknown: yes.
+    fn uses_instructions(&self) -> bool {
+        self.hoocode
+            .as_ref()
+            .is_some_and(|(_, v)| *v >= HOOCODE_INSTRUCTIONS)
+    }
+
     fn supports_once(&self) -> bool {
         self.hoocode
             .as_ref()
@@ -472,6 +481,8 @@ impl HoocodeEngine {
         // and limits live in hoocode's memory only, so they go again with every resume.
         // Model, effort and (for a task) the approvals from Settings go the same way.
         let mut limits = session_params(brief, self.supports_once());
+        // hoocode keeps a session's instructions in memory only, so they go with every resume too.
+        limits["developerInstructions"] = json!(instructions(brief));
         if brief.role == Role::Coordinator
             && let Some(o) = limits.as_object_mut()
         {
@@ -515,10 +526,7 @@ impl HoocodeEngine {
         let r = match reopened {
             Some(r) => r,
             None => {
-                let start = with(json!({
-                    "cwd": brief.folder,
-                    "developerInstructions": instructions(brief),
-                }));
+                let start = with(json!({ "cwd": brief.folder }));
                 match conn.request("thread/start", start.clone()) {
                     // A model without reasoning efforts refuses Settings' effort: start on the
                     // model's own instead of failing the task.
@@ -680,9 +688,9 @@ impl Engine for HoocodeEngine {
 
     fn send(&mut self, brief: TaskBrief) -> Result<(), EngineError> {
         let known = lock(&self.book).threads.contains_key(&brief.task_id);
-        if !known && self.open(&brief)? {
-            // hoocode 1.0.14 takes `developerInstructions` but never gives them to the model,
-            // so a new session's first message carries them too.
+        if !known && self.open(&brief)? && !self.uses_instructions() {
+            // hoocode before 1.0.15 takes `developerInstructions` but never gives them to the
+            // model, so a new session's first message carries them too.
             let first = format!("{}\n\n---\n\n{}", instructions(&brief), brief.prompt);
             return self.start_turn(&brief.task_id, &first);
         }
@@ -1527,8 +1535,14 @@ mod tests {
         assert_eq!(init["params"]["capabilities"]["requestUserInput"], true);
         let resume = s.next();
         assert_eq!(resume["method"], "thread/resume");
-        // A channel agent's tools and limits go with the resume too.
+        // A channel agent's tools, limits and instructions go with the resume too.
         assert_eq!(resume["params"]["dynamicTools"][0]["name"], "task_start");
+        assert!(
+            resume["params"]["developerInstructions"]
+                .as_str()
+                .unwrap()
+                .contains("task_start")
+        );
         assert_eq!(resume["params"]["sandbox"], "read-only");
         s.send(json!({"jsonrpc":"2.0","id":resume["id"],"error":{"code":-32600,"message":"no such thread"}}));
         let start = s.next();
