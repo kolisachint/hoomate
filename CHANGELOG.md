@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: drag the sidebar and task pane widths on the desktop (2026-12-16)
+- Drag the inner edge of the sidebar or of the task or file pane to make it wider or narrower;
+  double click the edge to put the default back. Each computer keeps its own widths.
+- The sidebar takes 200 to 440 points and the pane 320 to 760; the channel between always
+  keeps room for its message box, so a narrow window narrows the panes first.
+
 ### Changed: Final answer hides code and steps, prototype v6.1 (2026-12-16)
 - Settings › Agents › **Show** replaces "Post to the channel": **Final answer** (the default)
   shows each turn's last words with code and command lines left out, and no tool steps
