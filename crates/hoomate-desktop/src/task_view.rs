@@ -14,7 +14,7 @@ use hoomate_protocol::{
     AskKind, Author, ClientMessage, Document, Message, OptionStyle, Place, Task, TaskState,
 };
 
-use super::{Composer, Hoomate, Pane, PaneEdge, mono, now_ms};
+use super::{Composer, Hoomate, Pane, mono, now_ms};
 use crate::chrome::{self, BAND, Tip};
 
 /// What the reply field says, by where the task stands.
@@ -342,12 +342,7 @@ impl Hoomate {
         let wide = !self.show_channel;
         div()
             .when(wide, |d| d.flex_1())
-            .when(!wide, |d| {
-                d.w(px(self.pane_w))
-                    .flex_none()
-                    .relative()
-                    .child(self.pane_handle(PaneEdge::SidePane, cx))
-            })
+            .when(!wide, |d| d.w(px(self.pane_w)).flex_none())
             .h_full()
             .flex()
             .flex_col()
