@@ -222,6 +222,7 @@ impl Hoomate {
                     .border_color(t.border)
                     .map(chrome::drag_window)
                     .when(!self.show_sidebar, |d| d.child(self.sidebar_toggle(cx)))
+                    .child(self.go_buttons(cx))
                     .child(div().flex_none().text_lg().child(emoji))
                     .child(
                         div()

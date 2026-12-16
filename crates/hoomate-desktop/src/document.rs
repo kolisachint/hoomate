@@ -5,13 +5,12 @@
 //! The host reads the file (`open_document`); the view shows "Opening…" until the text comes, or
 //! the host's reason when it refuses. A file that is not Markdown shows as Source.
 
-use std::sync::Arc;
-
 use gpui::{
-    ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Image, ImageFormat,
-    ObjectFit, Window, WindowAppearance, div, img, prelude::*, px,
+    ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Window, WindowAppearance,
+    div, prelude::*, px,
 };
 use hoomate_core::document::{DocState, OpenDocument};
+use inkuno_markdown::picture::{Picture, PictureSource};
 use inkuno_markdown::reader::{Mode, Reader};
 
 use crate::theme::Theme;
@@ -20,7 +19,13 @@ gpui::actions!(
     hoomate,
     [
         /// Escape: close the document, else the task.
-        Back
+        Back,
+        /// Cmd + (Ctrl +): a picture one step larger.
+        ZoomIn,
+        /// Cmd − (Ctrl −): a picture one step smaller.
+        ZoomOut,
+        /// Cmd 0 (Ctrl 0): a picture fitted again.
+        ZoomFit
     ]
 );
 
@@ -39,6 +44,10 @@ pub fn bindings() -> Vec<gpui::KeyBinding> {
     let text = Some("Document > Editor");
     vec![
         KeyBinding::new("escape", Back, doc),
+        KeyBinding::new(w("cmd-=", "ctrl-="), ZoomIn, doc),
+        KeyBinding::new(w("cmd-+", "ctrl-+"), ZoomIn, doc),
+        KeyBinding::new(w("cmd--", "ctrl--"), ZoomOut, doc),
+        KeyBinding::new(w("cmd-0", "ctrl-0"), ZoomFit, doc),
         KeyBinding::new(w("cmd-c", "ctrl-c"), editor::Copy, text),
         KeyBinding::new(w("cmd-a", "ctrl-a"), editor::SelectAll, text),
     ]
@@ -67,8 +76,9 @@ pub struct DocumentView {
     pub copied: bool,
     /// The last file shown was not Markdown, so the mode was set to Source for it.
     forced_source: bool,
-    /// The open picture, made once from its bytes (a picture the person sent, say).
-    picture: Option<Arc<Image>>,
+    /// The open picture, drawn by Inkuno's picture viewer (fit, zoom, pan, caption), made once
+    /// from its bytes (a picture the person sent, say). None when the bytes are no picture.
+    picture: Option<Entity<Picture>>,
     theme: Theme,
     focus: FocusHandle,
 }
@@ -109,10 +119,21 @@ impl DocumentView {
     /// The host's answer for the open document.
     pub fn answer(&mut self, state: DocState, cx: &mut Context<Self>) {
         self.picture = match &state {
-            DocState::Picture { bytes } => Some(Arc::new(Image::from_bytes(
-                picture_format(bytes),
-                bytes.clone(),
-            ))),
+            DocState::Picture { bytes } => PictureSource::bytes(&self.doc.name(), bytes.clone())
+                .map(|source| match self.picture.take() {
+                    Some(picture) => {
+                        picture.update(cx, |p, cx| {
+                            if p.show(source, cx) {
+                                cx.notify();
+                            }
+                        });
+                        picture
+                    }
+                    None => {
+                        let theme = inkuno_theme(self.theme);
+                        cx.new(|cx| Picture::new(source, theme, cx))
+                    }
+                }),
             _ => None,
         };
         if let DocState::Ready { text } = &state {
@@ -164,7 +185,24 @@ impl DocumentView {
         self.theme = theme;
         self.reader
             .update(cx, |r, cx| r.set_theme(inkuno_theme(theme), cx));
+        if let Some(picture) = &self.picture {
+            picture.update(cx, |p, cx| {
+                p.set_theme(inkuno_theme(theme));
+                cx.notify();
+            });
+        }
         cx.notify();
+    }
+
+    /// Zooms the open picture (nothing for text: Inkuno's reader has its own size).
+    fn zoom(&mut self, step: Zoom, cx: &mut Context<Self>) {
+        if let Some(picture) = &self.picture {
+            picture.update(cx, |p, cx| match step {
+                Zoom::In => p.zoom_in(cx),
+                Zoom::Out => p.zoom_out(cx),
+                Zoom::Fit => p.fit(cx),
+            });
+        }
     }
 
     /// The text's focus: with it, copy and the arrows work there.
@@ -228,6 +266,13 @@ impl DocumentView {
     }
 }
 
+/// A zoom step for the open picture.
+enum Zoom {
+    In,
+    Out,
+    Fit,
+}
+
 impl Render for DocumentView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
@@ -257,39 +302,30 @@ impl Render for DocumentView {
                 .when(self.shows_outline(cx), |d| d.child(self.render_outline(cx)))
                 .child(div().flex_1().min_w_0().h_full().child(self.reader.clone()))
                 .into_any_element(),
-            DocState::Picture { .. } => div()
-                .id("document-picture")
-                .size_full()
-                .p(px(16.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .children(self.picture.clone().map(|p| {
-                    img(p)
-                        .max_w_full()
-                        .max_h_full()
-                        .object_fit(ObjectFit::ScaleDown)
-                }))
-                .into_any_element(),
+            DocState::Picture { .. } => match self.picture.clone() {
+                Some(picture) => div()
+                    .id("document-picture")
+                    .size_full()
+                    .child(picture)
+                    .into_any_element(),
+                None => div()
+                    .p(px(24.))
+                    .text_color(t.red)
+                    .child(format!("Could not show {name}: it is no picture"))
+                    .into_any_element(),
+            },
         };
         div()
             .key_context("Document")
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &Back, _, cx| cx.emit(DocumentEvent::Close)))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(Zoom::In, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(Zoom::Out, cx)))
+            .on_action(cx.listener(|this, _: &ZoomFit, _, cx| this.zoom(Zoom::Fit, cx)))
             .flex_1()
             .min_h_0()
             .bg(t.bg)
             .child(body)
-    }
-}
-
-/// GPUI's format for a picture's bytes (the host sends only pictures it knows).
-fn picture_format(bytes: &[u8]) -> ImageFormat {
-    match hoomate_core::attach::picture_kind(bytes) {
-        Some("jpeg") => ImageFormat::Jpeg,
-        Some("gif") => ImageFormat::Gif,
-        Some("webp") => ImageFormat::Webp,
-        _ => ImageFormat::Png,
     }
 }
 
@@ -400,19 +436,19 @@ mod tests {
     #[gpui::test]
     fn a_sent_picture_shows_as_a_picture(cx: &mut TestAppContext) {
         let (view, cx) = view(cx, "attachments/bed.jpg");
-        let jpeg = vec![0xff, 0xd8, 0xff, 0xe0, 0, 0];
-        view.update(cx, |v, cx| {
-            v.answer(
-                DocState::Picture {
-                    bytes: jpeg.clone(),
-                },
-                cx,
-            )
-        });
+        view.update(cx, |v, cx| v.answer(DocState::Picture { bytes: png() }, cx));
+        draw(cx);
         draw(cx);
         view.update(cx, |v, cx| {
             let p = v.picture.clone().expect("the picture is kept");
-            assert_eq!(p.format(), ImageFormat::Jpeg);
+            // Inkuno's viewer decoded it and names it with its size.
+            assert_eq!(p.read(cx).legend().as_deref(), Some("bed.jpg · 1 × 1 px"));
+            // The zoom keys reach it: larger, then fitted again.
+            let fitted = p.read(cx).shown();
+            v.zoom(Zoom::In, cx);
+            assert!(p.read(cx).shown() > fitted);
+            v.zoom(Zoom::Fit, cx);
+            assert_eq!(p.read(cx).shown(), fitted);
             assert!(!v.shows_outline(cx));
             // Nothing to copy as text.
             assert!(!v.copy(cx));
@@ -420,6 +456,32 @@ mod tests {
             v.answer(DocState::Loading, cx);
             assert!(v.picture.is_none());
         });
+    }
+
+    #[gpui::test]
+    fn bytes_that_are_no_picture_say_so(cx: &mut TestAppContext) {
+        let (view, cx) = view(cx, "attachments/odd.png");
+        view.update(cx, |v, cx| {
+            v.answer(
+                DocState::Picture {
+                    bytes: b"not a picture".to_vec(),
+                },
+                cx,
+            );
+            assert!(v.picture.is_none());
+        });
+        draw(cx);
+    }
+
+    /// A 1×1 PNG.
+    fn png() -> Vec<u8> {
+        vec![
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9c, 0x63, 0x60, 0x60, 0x60, 0xf8, 0x0f, 0x00, 0x01, 0x04, 0x01, 0x00, 0x5f, 0xe5,
+            0xc3, 0x4b, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ]
     }
 
     #[gpui::test]

@@ -14,6 +14,8 @@ struct TaskScreen: View {
     @State private var unfolded: Set<String> = []
     @State private var renaming = false
     @State private var newTitle = ""
+    /// Goes up when the field takes the cursor, so the thread scrolls to its newest line.
+    @State private var typing = 0
 
     var body: some View {
         if let task = store.task(taskId) {
@@ -59,7 +61,11 @@ struct TaskScreen: View {
                 .padding(16)
                 Color.clear.frame(height: 1).id("end")
             }
+            .scrollDismissesKeyboard(.interactively)
             .onChange(of: blocks.last?.messages.last?.id) { _, _ in
+                withAnimation { proxy.scrollTo("end", anchor: .bottom) }
+            }
+            .onChange(of: typing) { _, _ in
                 withAnimation { proxy.scrollTo("end", anchor: .bottom) }
             }
         }
@@ -67,7 +73,9 @@ struct TaskScreen: View {
         .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
-                Composer(placeholder: placeholder(task)) { store.reply(task: task.id, text: $0, files: $1) }
+                Composer(placeholder: placeholder(task), onFocus: { if $0 { typing += 1 } }) {
+                    store.reply(task: task.id, text: $0, files: $1)
+                }
                 Text("Goes to this task's agent")
                     .font(.caption)
                     .foregroundStyle(.secondary)

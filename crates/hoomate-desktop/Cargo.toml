@@ -32,6 +32,8 @@ unicode-segmentation = "1.13.3"
 
 [dev-dependencies]
 gpui = { version = "=0.3.0", features = ["test-support"] }
+# The picture viewer's probes (its caption), for the document view's tests.
+inkuno-markdown = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

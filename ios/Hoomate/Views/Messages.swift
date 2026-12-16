@@ -428,8 +428,17 @@ struct PickedFile: Identifiable, Equatable {
 /// The bottom box: text and Send, with an optional ＋ menu before the field and 📎 to attach
 /// photos or files (10 at most, 5 MB together; the host keeps them in the channel's folder). The
 /// text and the files stay when sending fails.
+///
+/// The keyboard: each new `focusAsk` (Reply on an item, say) puts the cursor in the field, so the
+/// keyboard comes up by itself; `onFocus` tells the screen, which scrolls its feed to the end. A
+/// drag down the feed hides the keyboard (`.scrollDismissesKeyboard`), and so does the button in
+/// Send's place while the field is empty.
 struct Composer<Leading: View>: View {
     let placeholder: String
+    /// Goes up each time the field should take the cursor.
+    var focusAsk: Int = 0
+    /// The field took or lost the cursor.
+    var onFocus: (Bool) -> Void = { _ in }
     let send: (String, [FileToSend]) -> Bool
     @ViewBuilder var leading: Leading
     @State private var text = ""
@@ -463,6 +472,8 @@ struct Composer<Leading: View>: View {
             case .failure: notice = "Could not open those files."
             }
         }
+        .onChange(of: focusAsk) { _, _ in focused = true }
+        .onChange(of: focused) { _, on in onFocus(on) }
         .onChange(of: photos) { _, items in
             guard !items.isEmpty else { return }
             photos = []
@@ -501,23 +512,36 @@ struct Composer<Leading: View>: View {
                 .padding(.vertical, 10)
                 .background(RoundedRectangle(cornerRadius: 20).fill(Color(.secondarySystemBackground)))
                 .accessibilityIdentifier("composer.field")
-            Button {
-                let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard canSend else { return }
-                let out = files.map { FileToSend(name: $0.name, bytes: $0.data) }
-                if send(line, out) {
-                    text = ""
-                    files = []
-                    notice = nil
+            if focused && !canSend {
+                // Nothing to send yet: Send's place hides the keyboard instead.
+                Button {
+                    focused = false
+                } label: {
+                    Image(systemName: "keyboard.chevron.compact.down")
+                        .font(.system(size: 20))
                 }
-            } label: {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 32))
+                .frame(minWidth: 44, minHeight: 44)
+                .accessibilityLabel("Hide keyboard")
+                .accessibilityIdentifier("composer.hidekeyboard")
+            } else {
+                Button {
+                    let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard canSend else { return }
+                    let out = files.map { FileToSend(name: $0.name, bytes: $0.data) }
+                    if send(line, out) {
+                        text = ""
+                        files = []
+                        notice = nil
+                    }
+                } label: {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 32))
+                }
+                .frame(minWidth: 44, minHeight: 44)
+                .disabled(!canSend)
+                .accessibilityLabel("Send")
+                .accessibilityIdentifier("composer.send")
             }
-            .frame(minWidth: 44, minHeight: 44)
-            .disabled(!canSend)
-            .accessibilityLabel("Send")
-            .accessibilityIdentifier("composer.send")
         }
     }
 
@@ -592,8 +616,13 @@ struct Composer<Leading: View>: View {
 }
 
 extension Composer where Leading == EmptyView {
-    init(placeholder: String, send: @escaping (String, [FileToSend]) -> Bool) {
-        self.init(placeholder: placeholder, send: send) { EmptyView() }
+    init(
+        placeholder: String, focusAsk: Int = 0, onFocus: @escaping (Bool) -> Void = { _ in },
+        send: @escaping (String, [FileToSend]) -> Bool
+    ) {
+        self.init(placeholder: placeholder, focusAsk: focusAsk, onFocus: onFocus, send: send) {
+            EmptyView()
+        }
     }
 }
 

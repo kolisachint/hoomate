@@ -6,9 +6,9 @@ import SwiftUI
 /// The host reads the file; the screen shows "Opening…" until the text comes, or the host's
 /// reason when it refuses.
 ///
-/// Markdown is drawn by Inkuno's reader (its Swift package InkunoMarkdown, from ios/Vendor): the
-/// same styling, tables and figures as Inkuno, read-only. A file that is not Markdown shows as
-/// plain text, with no modes.
+/// Markdown is drawn by Inkuno's reader and a picture by Inkuno's picture viewer (its Swift package
+/// InkunoMarkdown, from ios/Vendor): the same styling, tables, figures and zoom as Inkuno,
+/// read-only. A file that is not Markdown shows as plain text, with no modes.
 struct DocumentScreen: View {
     @Environment(Store.self) private var store
     let channelId: String
@@ -81,15 +81,13 @@ struct DocumentScreen: View {
             }
         case .picture(let data):
             if let image = UIImage(data: data) {
-                ScrollView([.horizontal, .vertical]) {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: .infinity)
-                        .padding(16)
-                }
-                .accessibilityLabel(documentName(path: path))
-                .accessibilityIdentifier("document.picture")
+                // Inkuno's picture viewer, the same as Inkuno's own: fitted, never enlarged, with
+                // its name and size; pinch zooms and a double tap toggles.
+                PictureViewer(image: image, name: documentName(path: path))
+                    .id(path)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(documentName(path: path))
+                    .accessibilityIdentifier("document.picture")
             } else {
                 Text("Could not show \(documentName(path: path))")
                     .foregroundStyle(.secondary)
