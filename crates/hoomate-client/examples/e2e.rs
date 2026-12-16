@@ -284,7 +284,7 @@ fn feed_text(ws: &Workspace, channel_id: &str) -> String {
 /// The task's thread as the task view draws it, activity folded.
 fn thread_text(ws: &Workspace, task_id: &str) -> String {
     let mut out = String::new();
-    for b in feed::thread(ws.messages(&Place::Task(task_id.into()))) {
+    for b in feed::thread(ws.messages(&Place::Task(task_id.into())), true, false) {
         match b {
             Block::Message(m) => {
                 let who = match m.author {

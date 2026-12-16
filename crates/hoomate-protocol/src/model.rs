@@ -266,6 +266,10 @@ pub struct Message {
     /// Files the person sent with these words, as saved: relative to the channel folder.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
+    /// An activity line about the agents' tool work: a command run, files changed, a plan step
+    /// posted to the channel. The apps show it only with Settings › Agents › Show › Every step.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub step: bool,
 }
 
 /// What a feed item is about.

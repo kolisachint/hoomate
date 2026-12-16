@@ -5,7 +5,10 @@
 //! copies it.
 
 use gpui::{AnyElement, ClickEvent, Context, FontWeight, IntoElement, div, prelude::*, px};
+use std::borrow::Cow;
+
 use hoomate_core::feed::{self, AskOwner, Block};
+use hoomate_core::shown;
 use hoomate_core::sidebar::state_emoji;
 use hoomate_protocol::{
     AskKind, Author, ClientMessage, Document, Message, OptionStyle, Place, Task, TaskState,
@@ -47,8 +50,8 @@ impl Hoomate {
     }
 
     /// The task's last result item in its channel's feed: its words and its documents.
-    fn result_of<'a>(&'a self, task: &Task) -> Option<(&'a str, &'a [Document])> {
-        feed::task_result(&self.ws, task).map(|(m, docs)| (m.text.as_str(), docs))
+    fn result_of<'a>(&'a self, task: &Task) -> Option<(Cow<'a, str>, &'a [Document])> {
+        feed::task_result(&self.ws, task).map(|(m, docs)| (shown::text(&self.ws, m), docs))
     }
 
     /// The card at the top of the task: 🙋 its ask, ⏸️ its stop, or ✅ its result.
@@ -98,10 +101,11 @@ impl Hoomate {
                 )
             }
             TaskState::Done => {
-                let (text, docs) = self
+                let text = feed::result_words(&self.ws, task);
+                let docs = self
                     .result_of(task)
-                    .map(|(s, d)| (s.to_string(), d.to_vec()))
-                    .unwrap_or_else(|| (task.summary.clone(), Vec::new()));
+                    .map(|(_, d)| d.to_vec())
+                    .unwrap_or_default();
                 let id = task.id.clone();
                 let closed = task.closed;
                 Some(
@@ -211,6 +215,14 @@ impl Hoomate {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
+        // A plain-word activity line ("You approved."): one quiet line, as on the iPhone.
+        if m.author == Author::Activity {
+            return div()
+                .text_xs()
+                .text_color(t.muted)
+                .child(m.text.clone())
+                .into_any_element();
+        }
         let files = self.sent_files(i, &task.channel_id, Some(&task.id), &m.attachments, cx);
         let who = match m.author {
             Author::You => "You",
@@ -243,7 +255,9 @@ impl Hoomate {
                     })
                     .text_sm()
                     .text_color(t.text)
-                    .when(!m.text.is_empty(), |d| d.child(m.text.clone())),
+                    .when(!m.text.is_empty(), |d| {
+                        d.child(shown::text(&self.ws, m).into_owned())
+                    }),
             )
             .children(files)
             .into_any_element()
@@ -300,7 +314,14 @@ impl Hoomate {
         let t = self.theme;
         let messages: Vec<Message> = self.ws.messages(&Place::Task(task.id.clone())).to_vec();
         let mut convo = div().flex().flex_col().gap(px(12.));
-        for (i, b) in feed::thread(&messages).iter().enumerate() {
+        for (i, b) in feed::thread(
+            &messages,
+            shown::every_step(&self.ws),
+            shown::working(&self.ws, &Place::Task(task.id.clone())),
+        )
+        .iter()
+        .enumerate()
+        {
             convo = convo.child(match b {
                 Block::Message(m) => self.thread_message(i, task, m, cx),
                 Block::Activity { id, lines } => self.activity_block(i, id, lines, cx),

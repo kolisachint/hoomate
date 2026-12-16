@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use hoomate_client::{Client, Event, Pairing, Status};
 use hoomate_core::sidebar::{Badge, NodeId, RowKind, SidebarState};
-use hoomate_core::{Workspace, feed, palette, sidebar};
+use hoomate_core::{Workspace, feed, palette, shown, sidebar};
 use hoomate_protocol::{
     self as model, AskMode, Author, ClientMessage, OptionStyle, Place, TaskState,
 };
@@ -209,6 +209,9 @@ pub struct TaskInfo {
     /// A finished task the person closed: it folds away in the tree.
     pub closed: bool,
     pub summary: String,
+    /// A done task's card words: its result as the person sees it, else its summary (as the
+    /// Mac shows them).
+    pub result: String,
     pub ask: Option<AskInfo>,
     pub steps: Vec<StepInfo>,
     /// The command that opens the hidden hoocode session in its TUI (session integration is
@@ -530,8 +533,17 @@ impl HoomateClient {
 
     /// The task's thread, oldest first.
     pub fn thread(&self, task_id: String) -> Vec<MessageInfo> {
-        self.client
-            .with_workspace(|ws| messages(ws, None, ws.messages(&Place::Task(task_id))))
+        self.client.with_workspace(|ws| {
+            let place = Place::Task(task_id);
+            let list = ws.messages(&place);
+            let shown = shown::visible(
+                list,
+                shown::every_step(ws),
+                true,
+                shown::working(ws, &place),
+            );
+            infos(ws, None, shown)
+        })
     }
 
     /// Ask in a channel: the coordinator starts a task for it.
@@ -772,6 +784,7 @@ pub(crate) fn task_info(ws: &Workspace, t: &model::Task) -> TaskInfo {
         state_emoji: sidebar::state_emoji(t.state).to_string(),
         state_label: sidebar::state_label(t).to_string(),
         summary: t.summary.clone(),
+        result: feed::result_words(ws, t),
         ask: t.ask.as_ref().map(ask_info),
         steps: feed::checklist(t)
             .into_iter()
@@ -832,14 +845,25 @@ pub(crate) fn ask_info(a: &model::Ask) -> AskInfo {
     }
 }
 
+/// A channel's messages as the person sees them: final answers without code, or every step.
 pub(crate) fn messages(
     ws: &Workspace,
     channel_id: Option<&str>,
     list: &[model::Message],
 ) -> Vec<MessageInfo> {
+    let shown = shown::visible(list, shown::every_step(ws), channel_id.is_none(), false);
+    infos(ws, channel_id, shown)
+}
+
+/// Messages already picked for the person, as the iPhone draws them.
+pub(crate) fn infos(
+    ws: &Workspace,
+    channel_id: Option<&str>,
+    list: Vec<&model::Message>,
+) -> Vec<MessageInfo> {
     let mut seen = std::collections::HashSet::new();
     let mut out: Vec<MessageInfo> = list
-        .iter()
+        .into_iter()
         .rev()
         .map(|m| MessageInfo {
             id: m.id.clone(),
@@ -849,7 +873,7 @@ pub(crate) fn messages(
                 Author::Worker => Writer::Worker,
                 Author::Activity => Writer::Activity,
             },
-            text: m.text.clone(),
+            text: shown::text(ws, m).into_owned(),
             at_ms: m.at,
             card: m.task_id.as_ref().is_some_and(|t| seen.insert(t.clone())),
             task_id: m.task_id.clone(),
@@ -1001,6 +1025,7 @@ mod tests {
             task_id: task.map(Into::into),
             item: None,
             attachments: vec![],
+            step: false,
         };
         let ws = sample();
         let out = messages(
@@ -1024,6 +1049,7 @@ mod tests {
             task_id: None,
             item: None,
             attachments: vec!["attachments/plan 2.pdf".into()],
+            step: false,
         };
         let out = messages(&sample(), None, &[m]);
         assert_eq!(
@@ -1063,6 +1089,7 @@ mod tests {
                 settled: None,
             }),
             attachments: vec![],
+            step: false,
         };
         let item = m.item.unwrap();
         assert_eq!(

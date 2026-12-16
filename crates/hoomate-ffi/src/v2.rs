@@ -3,12 +3,12 @@
 //! states (Close, Reopen, Resume, Restart). The lists come from `hoomate_core::feed`, the same
 //! code the desktop draws from.
 
-use hoomate_core::{Workspace, feed, sidebar, summary};
+use hoomate_core::{Workspace, feed, shown, sidebar, summary};
 use hoomate_protocol::{self as model, AskMode, ClientMessage, ItemKind};
 
 use crate::{
     AskInfo, ChannelInfo, FileToSend, HoomateClient, HoomateError, MessageInfo, TaskInfo, Writer,
-    ask_info, attachments_of, channel_info, messages, task_info,
+    ask_info, attachments_of, channel_info, infos, messages, task_info,
 };
 
 /// What a feed item is about.
@@ -138,7 +138,7 @@ impl HoomateClient {
                 })
                 .collect()
             };
-            fold_feed(list)
+            fold_feed(list, shown::every_step(ws))
         })
     }
 
@@ -173,15 +173,16 @@ impl HoomateClient {
     /// A task's conversation with runs of activity folded.
     pub fn task_thread(&self, task_id: String) -> Vec<ThreadBlock> {
         self.with(|ws| {
-            let list = ws.messages(&model::Place::Task(task_id));
-            feed::thread(list)
+            let place = model::Place::Task(task_id);
+            let list = ws.messages(&place);
+            feed::thread(list, shown::every_step(ws), shown::working(ws, &place))
                 .into_iter()
                 .map(|b| match b {
                     feed::Block::Message(m) => ThreadBlock {
                         id: m.id.clone(),
                         activity: false,
                         summary: String::new(),
-                        messages: messages(ws, None, std::slice::from_ref(m)),
+                        messages: infos(ws, None, vec![m]),
                     },
                     feed::Block::Activity { id, lines } => ThreadBlock {
                         id: id.to_string(),
@@ -189,7 +190,7 @@ impl HoomateClient {
                         summary: feed::activity_summary(lines.len()),
                         messages: lines
                             .into_iter()
-                            .flat_map(|m| messages(ws, None, std::slice::from_ref(m)))
+                            .flat_map(|m| infos(ws, None, vec![m]))
                             .collect(),
                     },
                 })
@@ -265,7 +266,7 @@ impl HoomateClient {
 fn entries(ws: &Workspace, list: Vec<feed::Entry<'_>>) -> Vec<FeedEntry> {
     list.into_iter()
         .filter_map(|e| {
-            let message = messages(ws, Some(e.channel), std::slice::from_ref(e.message)).pop()?;
+            let message = infos(ws, Some(e.channel), vec![e.message]).pop()?;
             let c = ws.channel(e.channel)?;
             let info = channel_info(ws, c);
             Some(FeedEntry {
@@ -279,10 +280,13 @@ fn entries(ws: &Workspace, list: Vec<feed::Entry<'_>>) -> Vec<FeedEntry> {
 }
 
 /// Folds each run of plain activity lines (no item on them) into one block.
-fn fold_feed(list: Vec<FeedEntry>) -> Vec<FeedBlock> {
+/// Runs of activity fold into one block, with every step only: with final answers the few plain
+/// lines left stand alone (as on the Mac).
+fn fold_feed(list: Vec<FeedEntry>, every_step: bool) -> Vec<FeedBlock> {
     let mut out: Vec<FeedBlock> = Vec::new();
     for e in list {
-        let activity = e.message.writer == Writer::Activity && e.message.item.is_none();
+        let activity =
+            every_step && e.message.writer == Writer::Activity && e.message.item.is_none();
         match out.last_mut() {
             Some(last) if activity && last.activity => last.entries.push(e),
             _ => out.push(FeedBlock {
@@ -416,6 +420,7 @@ mod tests {
                 settled: settled.then(|| "✓ You approved".to_string()),
             }),
             attachments: vec![],
+            step: false,
         }
     }
 
@@ -583,13 +588,16 @@ mod tests {
                 attachments: vec![],
             },
         };
-        let blocks = fold_feed(vec![
-            line("a", Writer::You),
-            line("b", Writer::Activity),
-            line("c", Writer::Activity),
-            line("d", Writer::Coordinator),
-            line("e", Writer::Activity),
-        ]);
+        let blocks = fold_feed(
+            vec![
+                line("a", Writer::You),
+                line("b", Writer::Activity),
+                line("c", Writer::Activity),
+                line("d", Writer::Coordinator),
+                line("e", Writer::Activity),
+            ],
+            true,
+        );
         let shape: Vec<(&str, bool, &str, usize)> = blocks
             .iter()
             .map(|b| {

@@ -35,6 +35,10 @@ pub enum EngineEvent {
     /// A step the worker took: a command run, files changed. It goes to the task's activity,
     /// never to its checklist.
     Did { task_id: String, text: String },
+    /// What the engine itself says about a session, in plain words: it started a silent turn
+    /// over, it could not reopen a session, hoocode reported an error. The person sees it
+    /// whatever Settings › Agents › Show says, unlike [`EngineEvent::Did`].
+    Note { task_id: String, text: String },
     /// The worker's own plan, whole: its to-do list in plain words, as it stands now. It
     /// replaces the task's checklist.
     Plan {

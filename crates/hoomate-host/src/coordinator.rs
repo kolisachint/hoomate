@@ -28,8 +28,7 @@ use std::sync::mpsc::Sender;
 
 use hoomate_core::attach;
 use hoomate_engine::{
-    ANSWER_ONLY, ASK_FIRST, DECLINE, EngineEvent, REOPEN_FAILED, Role, TaskBrief, channel_key,
-    channel_of, tools,
+    ANSWER_ONLY, ASK_FIRST, DECLINE, EngineEvent, Role, TaskBrief, channel_key, channel_of, tools,
 };
 use hoomate_protocol::{
     Ask, AskKind, AskMode, Attachment, Author, Change, Channel, ClientMessage, Document, FeedItem,
@@ -319,6 +318,7 @@ impl Host {
             task_id: None,
             item: None,
             attachments: files.to_vec(),
+            step: false,
         };
         self.store.commit(Change::Message { place, message });
         id
@@ -359,6 +359,18 @@ impl Host {
         task_id: Option<&str>,
         item: Option<FeedItem>,
     ) -> String {
+        self.commit_message(place, author, text, task_id, item, false)
+    }
+
+    fn commit_message(
+        &mut self,
+        place: Place,
+        author: Author,
+        text: &str,
+        task_id: Option<&str>,
+        item: Option<FeedItem>,
+        step: bool,
+    ) -> String {
         let id = self.store.id("m");
         let message = Message {
             id: id.clone(),
@@ -368,13 +380,22 @@ impl Host {
             task_id: task_id.map(str::to_string),
             item,
             attachments: Vec::new(),
+            step,
         };
         self.store.commit(Change::Message { place, message });
         id
     }
 
+    /// A line in the task about what happened, in plain words ("You approved.", "Stopped: …").
+    /// It shows whatever Settings › Agents › Show says.
     fn activity(&mut self, task_id: &str, text: &str) {
         self.say(Place::Task(task_id.into()), Author::Activity, text, None);
+    }
+
+    /// A line about the agent's tool work ("Ran cargo test", "Changed plan.md"), or a plan step
+    /// posted to the channel: shown only with Show › Every step.
+    fn step_line(&mut self, place: Place, text: &str, task_id: Option<&str>) {
+        self.commit_message(place, Author::Activity, text, task_id, None, true);
     }
 
     /// Posts a task's item in its channel's feed. An item of the task that is still open is
@@ -1098,6 +1119,7 @@ impl Host {
             EngineEvent::Started { task_id, .. }
             | EngineEvent::Said { task_id, .. }
             | EngineEvent::Did { task_id, .. }
+            | EngineEvent::Note { task_id, .. }
             | EngineEvent::Plan { task_id, .. }
             | EngineEvent::Wrote { task_id, .. }
             | EngineEvent::Asks { task_id, .. }
@@ -1131,7 +1153,9 @@ impl Host {
             EngineEvent::Said { task_id, text } => {
                 if let Some(mut t) = self.task(&task_id) {
                     self.say(Place::Task(task_id.clone()), Author::Worker, &text, None);
-                    t.summary = summary_of(&text);
+                    // Words that were only code leave no summary, so a result made of them reads
+                    // "<title> is done." rather than older in-between words.
+                    t.summary = summary_of(&text).unwrap_or_else(|| "Working on it.".into());
                     self.put(t);
                 }
             }
@@ -1139,6 +1163,11 @@ impl Host {
                 if self.task(&task_id).is_some() {
                     // Commands and file changes are the task's activity. Its checklist is the
                     // agent's own plan, in plain words.
+                    self.step_line(Place::Task(task_id.clone()), &text, None);
+                }
+            }
+            EngineEvent::Note { task_id, text } => {
+                if self.task(&task_id).is_some() {
                     self.activity(&task_id, &text);
                 }
             }
@@ -1157,9 +1186,8 @@ impl Host {
                             .map(|s| s.text.clone())
                             .collect();
                         for step in newly {
-                            self.say(
+                            self.step_line(
                                 Place::Channel(t.channel_id.clone()),
-                                Author::Activity,
                                 &format!("{step} · {}", t.title),
                                 Some(&task_id),
                             );
@@ -1322,11 +1350,10 @@ impl Host {
                     success,
                 });
             }
-            EngineEvent::Did { text, .. } => {
-                // The agent's reading is noise in the channel; its trouble is not.
-                if text == REOPEN_FAILED || text.starts_with("Error:") {
-                    self.say(place, Author::Activity, &text, None);
-                }
+            // The agent's reading is noise in the channel; its trouble is not.
+            EngineEvent::Did { .. } => {}
+            EngineEvent::Note { text, .. } => {
+                self.say(place, Author::Activity, &text, None);
             }
             EngineEvent::Wrote { .. } | EngineEvent::Plan { .. } => {}
             EngineEvent::Asks { task_id, ask } => {
@@ -1632,9 +1659,16 @@ fn relative(path: &str, folder: &str) -> String {
     }
 }
 
-fn summary_of(text: &str) -> String {
-    let para = text.split("\n\n").next().unwrap_or("").replace('\n', " ");
-    cut(para.trim(), 160)
+/// A task's one-line summary from the agent's words: plain words only, never its code.
+/// A task's one-line summary from its worker's words: the first paragraph, without code or
+/// commands, cut short. None when nothing but code is left.
+fn summary_of(text: &str) -> Option<String> {
+    let text = hoomate_core::shown::prose(text);
+    let para = text
+        .split("\n\n")
+        .map(|p| p.replace('\n', " "))
+        .find(|p| !p.trim().is_empty())?;
+    Some(cut(para.trim(), 160))
 }
 
 fn cut(s: &str, max: usize) -> String {

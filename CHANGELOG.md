@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed: Final answer hides code and steps, prototype v6.1 (2026-12-16)
+- Settings › Agents › **Show** replaces "Post to the channel": **Final answer** (the default)
+  shows each turn's last words with code and command lines left out, and no tool steps
+  (commands run, files changed, plan steps); your own choices ("You approved.") and plain
+  notices still show. **Every step** shows everything. The Mac and the iPhone show the same,
+  from the shared core.
+- A task's in-between words stay back until the worker's turn ends.
+- In Final answer, agents are told to answer in a few plain sentences; workers name files
+  instead of showing code, and the channel agent says it in words or starts a task.
+- Task summaries never carry code. The iPhone task page drops its summary line and shows the
+  result on the Done card, as the Mac does. In Final answer, plain notices stand alone on both
+  apps instead of folding into "Activity".
+
 ### Fixed: the Mac and iPhone show the same things, and stuck tasks recover (2026-12-16)
 - The iPhone no longer lists archived groups, and Needs you and Home no longer show asks and
   results from archived channels on either app.

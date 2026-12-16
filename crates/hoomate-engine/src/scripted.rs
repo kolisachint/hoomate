@@ -103,7 +103,11 @@ impl ScriptedEngine {
             },
             EngineEvent::Said {
                 task_id: t.clone(),
-                text: format!("I have a first draft for \"{}\".", brief.title),
+                // A block of code, as real agents write, so Show › Final answer has one to hide.
+                text: format!(
+                    "I have a first draft for \"{}\".\n\n```markdown\n# Plan\n- First steps\n```",
+                    brief.title
+                ),
             },
             EngineEvent::Asks {
                 task_id: t,

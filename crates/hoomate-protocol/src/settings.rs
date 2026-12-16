@@ -278,6 +278,9 @@ pub struct Resolved {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub approvals: Approvals,
+    /// Whether the person sees every step or only the final answer, so agents know whether to
+    /// keep code and commands out of what they say.
+    pub post: PostToChannel,
 }
 
 impl Settings {
@@ -293,6 +296,7 @@ impl Settings {
                 .approvals
                 .clone()
                 .unwrap_or_else(|| self.approvals.clone()),
+            post: self.agents.post,
         }
     }
 
