@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed: pictures open in Inkuno's viewer (2026-12-16)
+- A picture you sent opens in the same viewer as Inkuno's, on the Mac and the iPhone: fitted,
+  never enlarged, with its name and size under it.
+- On the desktop, Cmd + and Cmd − zoom (Ctrl on Linux and Windows), Cmd 0 fits again, and the
+  wheel or trackpad moves the picture. On the iPhone, pinch zooms and a double tap toggles.
+- Bytes that are no picture say so instead of showing an empty pane.
+
 ### Added: drag the sidebar and task pane widths on the desktop (2026-12-16)
 - Drag the inner edge of the sidebar or of the task or file pane to make it wider or narrower;
   double click the edge to put the default back. Each computer keeps its own widths.

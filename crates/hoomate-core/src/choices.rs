@@ -46,7 +46,7 @@ pub const SECTIONS: [(&str, &str, &str, Shows); 9] = [
 
 /// The keyboard shortcuts the Mac app takes, with their words: the macOS keys, the keys
 /// elsewhere, and what they do.
-pub const KEYS: [(&str, &str, &str); 12] = [
+pub const KEYS: [(&str, &str, &str); 14] = [
     ("⌘K", "Ctrl K", "Search and commands"),
     ("⌘J", "Ctrl J", "Needs you, and back"),
     ("⌘\\", "Ctrl \\", "Hide or show the sidebar"),
@@ -59,6 +59,8 @@ pub const KEYS: [(&str, &str, &str); 12] = [
     ("⌘W", "Ctrl W", "Close the task"),
     ("⌘,", "Ctrl ,", "Settings"),
     ("1 2 3", "1 2 3", "Answer the selected ask"),
+    ("⌘+ ⌘−", "Ctrl + Ctrl −", "Zoom an open picture"),
+    ("⌘0", "Ctrl 0", "Fit an open picture again"),
 ];
 
 /// What the Mac app shows when it opens: Settings › General.

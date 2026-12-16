@@ -389,6 +389,9 @@ body.notes-open .stage{right:440px}
 .iform .field input,.iform .field select{height:42px;font-size:16px;border-radius:10px}
 .iform .egrid button{height:40px;font-size:22px}
 .idoc{padding:16px 18px 40px}
+.pic{flex:1;position:relative;overflow:auto;display:flex;align-items:center;justify-content:center;background:var(--bg)}
+.pic .art{flex:none;aspect-ratio:3/2;background:linear-gradient(180deg,#4a8f3c,#d9c27a);display:flex;align-items:center;justify-content:center;color:#fff;font-size:22px;cursor:zoom-in}
+.pic .cap{position:absolute;left:0;right:0;bottom:10px;text-align:center;font-size:12px;color:var(--muted);pointer-events:none}
 .idoc .md{font-size:16px}.idoc .md table{font-size:13px}
 .idoc.src{white-space:pre-wrap;font:13px/1.6 var(--mono)}
 .imodes{display:flex;margin:0 16px 8px;background:var(--hover);border-radius:9px;padding:2px}
@@ -434,6 +437,7 @@ window.addEventListener('unhandledrejection',function(e){show(String(e.reason));
 - **Mac and iPhone show the same workspace.** Archived groups and channels leave every list on both apps. The iPhone list is built from the same rows as the Mac sidebar.
 - **A task can work in another folder.** The channel agent names the folder in full. A worker asks which folder to use rather than searching the disk.
 - **Drag the side panes' widths (desktop).** Drag the inner edge of the sidebar or of the task pane; double click puts the default back. The sidebar takes 200 to 440 points, the task pane 320 to 760, and the channel between keeps 440. Each computer keeps its own widths. The iPhone keeps its system layout.
+- **Pictures open in Inkuno's viewer.** A picture you sent (🖼️ chip) opens fitted and never enlarged, with its name and size under it. On the desktop ⌘+ and ⌘− zoom, ⌘0 fits again, and the wheel or trackpad moves it; on the iPhone pinch zooms and a double tap toggles. Both apps use Inkuno's shared viewer, so Inkuno and hoomate fix it in one place.
 - **A silent task recovers.** A turn that says nothing for 10 minutes stops and the task says why. New words to a task that stays silent for 2 minutes restart its turn.
 
 ## What changed in v6.0
@@ -581,6 +585,8 @@ Rules:
 | ⌘W | Close the task view |
 | ⌘, | Settings |
 | 1 2 3 | Answer the open ask |
+| ⌘+ ⌘− | Zoom an open picture |
+| ⌘0 | Fit an open picture again |
 | ↑ ↓ | Next or previous task |
 | Esc | Close the viewer, palette or menu |
 
@@ -1668,12 +1674,25 @@ function agentHead(ch, extra, at, showCh){
   var c = D.channels[ch] || {};
   return '<div class="hd"><b>' + esc(c.name || '') + ' agent</b>' + (showCh ? '<span>in ' + chLabel(ch) + '</span>' : '') + (extra || '') + '<span class="t">' + rel(at) + '</span></div>';
 }
+// A picture the person sent opens in the shared picture viewer (Inkuno's): fitted, never
+// enlarged, with its name and size; Cmd + / − / 0 on the desktop, a double tap on the iPhone.
+function isPic(f){ return /\.(png|jpe?g|gif|webp)$/i.test(f); }
+function picDoc(f, ch, to){
+  var id = 'pic:' + f, task = to && D.tasks[to] ? to : null;
+  if (!task) Object.keys(D.tasks).forEach(function(k){ if (D.tasks[k].ch === ch) task = k; });
+  D.docs[id] = { id:id, name:f, pic:true, w:900, h:600, text:'', task:task, v:1 };
+  return id;
+}
+function picHtml(d, zoom, cls){
+  var fit = 'max-width:' + Math.round(100 * zoom) + '%;width:' + d.w * zoom + 'px';
+  return '<div class="pic ' + cls + '" data-pic="1"><div class="art" style="' + fit + '">' + esc(d.name.replace(/\.[^.]+$/, '')) + '</div><div class="cap">' + esc(d.name) + ' · ' + d.w + ' × ' + d.h + ' px</div></div>';
+}
 function avatar(ch){ return '<span class="av">' + esc((D.channels[ch] || {}).emoji || '🤖') + '</span>'; }
 function itemHtml(m, ch, idx, ctx){
   var t = m.id && D.tasks[m.id];
   if (m.k === 'you'){
     var to = m.to && D.tasks[m.to];
-    var files = (m.files || []).length ? '<div class="yatt">' + m.files.map(function(f){ return '<span class="fchip">' + E('📎') + esc(f) + '</span>'; }).join('') + '</div>' : '';
+    var files = (m.files || []).length ? '<div class="yatt">' + m.files.map(function(f){ return isPic(f) ? '<button class="fchip" data-act="open-pic" data-f="' + esc(f) + '" data-ch="' + esc(ch) + '" data-to="' + esc(m.to || '') + '" title="Open the picture">' + E('🖼️') + esc(f) + '</button>' : '<span class="fchip">' + E('📎') + esc(f) + '</span>'; }).join('') + '</div>' : '';
     if (!m.text && !to) return files;
     return '<div class="you"' + (to ? ' data-pin="P14"' : '') + '>' + (to ? '<span class="to">↳ to ' + stIcon(stateKey(to)) + esc(to.title) + '</span>' : '') + esc(m.text) + '</div>' + files;
   }
@@ -1845,7 +1864,7 @@ var SETTINGS = [
   { id:'about', emoji:'ℹ️', name:'About', items:[
     { label:'hoomate', type:'info', v:'0.1.12' }, { label:'hoocode', type:'info', v:'1.0.14' } ] }
 ];
-var KEYS = [['⌘K','Search and commands'],['⌘J','Needs you, and back'],['⌘\\','Hide or show the sidebar'],['⌘]','Hide or show the channel'],['⌘N','Focus the composer'],['⌘⇧N','New channel'],['⌘R','Reply to the open task'],['⌘W','Close the task view'],['⌘,','Settings'],['1 2 3','Answer the open ask'],['↑ ↓','Next or previous task'],['Esc','Close viewer, palette or menu']];
+var KEYS = [['⌘K','Search and commands'],['⌘J','Needs you, and back'],['⌘\\','Hide or show the sidebar'],['⌘]','Hide or show the channel'],['⌘N','Focus the composer'],['⌘⇧N','New channel'],['⌘R','Reply to the open task'],['⌘W','Close the task view'],['⌘,','Settings'],['1 2 3','Answer the open ask'],['⌘+ ⌘−','Zoom an open picture'],['⌘0','Fit an open picture again'],['↑ ↓','Next or previous task'],['Esc','Close viewer, palette or menu']];
 function secById(id){ return SETTINGS.filter(function(s){ return s.id === id; })[0]; }
 function settingDef(k){ var it = null; SETTINGS.forEach(function(s){ (s.items || []).forEach(function(x){ if (x.id === k) it = x; }); }); return it; }
 function applySettings(){
@@ -1998,7 +2017,9 @@ function dkTask(){
   var ta = $('dkReply'); if (ta){ ta.value = draft; if (focused) ta.focus(); }
 }
 function dkViewerHtml(){
-  var u = UI.dk, d = D.docs[u.viewer], r = mdRender(d.text, u.vmode === 'live');
+  var u = UI.dk, d = D.docs[u.viewer];
+  if (d.pic) return '<div class="viewer" data-pin="P21"><div class="ph">' + E('🖼️') + '<b class="grow trunc">' + esc(d.name) + '</b><button class="ib" data-act="pic-zoom" data-z="out" title="Smaller (⌘−)">−</button><button class="ib" data-act="pic-zoom" data-z="fit" title="Fit (⌘0)">⤢</button><button class="ib" data-act="pic-zoom" data-z="in" title="Larger (⌘+)">+</button><button class="ib" data-act="viewer-close" title="Back (Esc)">' + ICON.x + '</button></div><div class="vbody">' + picHtml(d, u.pzoom || 1, '') + '</div></div>';
+  var r = mdRender(d.text, u.vmode === 'live');
   var h = '<div class="viewer" data-pin="P21"><div class="ph">' + E('📄') + '<b class="grow trunc">' + esc(d.name) + (d.v > 1 ? ' <span class="cnt">v' + d.v + '</span>' : '') + '</b>' +
     '<span class="seg"><button data-act="vmode" data-m="read" aria-pressed="' + (u.vmode === 'read') + '">Read</button><button data-act="vmode" data-m="live" aria-pressed="' + (u.vmode === 'live') + '">Live</button><button data-act="vmode" data-m="source" aria-pressed="' + (u.vmode === 'source') + '">Source</button></span>' +
     '<button class="ib" data-act="outline" title="Outline">' + ICON.sidebar + '</button><button class="ib" data-act="copy" data-text="' + esc(d.text) + '" title="Copy Markdown">' + ICON.copy + '</button><button class="ib" data-act="viewer-close" title="Back (Esc)">' + ICON.x + '</button></div><div class="vbody">';
@@ -2139,6 +2160,8 @@ function act(sh, el, e){
       if (sh === 'dk'){ u.ch = id; var cur = D.tasks[u.task]; if (id !== 'home' && id !== 'needs' && (!cur || cur.ch !== id)) u.task = null; u.viewer = null; u.replyTo = null; if (!u.task) u.chPane = true; dkRender(); }
       else ipPush({ s:'ch', id:id });
       break;
+    case 'open-pic': id = picDoc(el.dataset.f, el.dataset.ch, el.dataset.to); u.pzoom = 1;
+      if (sh === 'dk'){ var pd = D.docs[id]; if (!pd.task){ toastBoth('Open a task to see the picture beside it (prototype).'); break; } u.task = pd.task; u.viewer = id; dkRender(); } else ipPush({ s:'doc', id:id }); break;
     case 'open-doc': if (sh === 'dk'){ var dd = D.docs[id]; if (dd && dd.task) u.task = dd.task; u.viewer = id; dkRender(); } else ipPush({ s:'doc', id:id }); break;
     case 'approve': Act.approve(id, el.dataset.how); break;
     case 'answer': Act.answer(id, el.dataset.opt); break;
@@ -2175,6 +2198,7 @@ function act(sh, el, e){
     case 'toggle-sb': u.sb = !u.sb; dkRender(); break;
     case 'toggle-ch': u.chPane = !u.chPane; dkRender(); break;
     case 'close-task': u.task = null; u.viewer = null; u.chPane = true; dkRender(); break;
+    case 'pic-zoom': var z = el.dataset.z; u.pzoom = z === 'fit' ? 1 : Math.max(1, Math.min(8, (u.pzoom || 1) * (z === 'in' ? 1.25 : 0.8))); if (sh === 'dk') dkTask(); else ipRender(); break;
     case 'vmode': u.vmode = el.dataset.m; if (sh === 'dk') dkTask(); else ipRender(); break;
     case 'outline': u.outline = !u.outline; dkTask(); break;
     case 'viewer-close': u.viewer = null; dkTask(); break;
@@ -2310,6 +2334,7 @@ document.addEventListener('keydown', function(e){
   if (e.target && e.target.closest && e.target.closest('#ip, #notes, #pbar')) return;
   var mod = e.metaKey || e.ctrlKey, k = (e.key || '').toLowerCase(), u = UI.dk;
   if (mod && k === 'k'){ e.preventDefault(); palOpen(); return; }
+  if (mod && u.viewer && D.docs[u.viewer] && D.docs[u.viewer].pic && (k === '=' || k === '+' || k === '-' || k === '0')){ e.preventDefault(); u.pzoom = k === '0' ? 1 : Math.max(1, Math.min(8, (u.pzoom || 1) * (k === '-' ? 0.8 : 1.25))); dkTask(); return; }
   if (mod && k === ','){ e.preventDefault(); u.settings = u.settings ? null : 'general'; u.setCh = null; dkRender(); return; }
   if (mod && k === 'j'){ e.preventDefault(); if (u.ch === 'needs') u.ch = u.prevCh || 'home'; else { u.prevCh = u.ch; u.ch = 'needs'; } dkRender(); return; }
   if (mod && (k === '\\' || e.code === 'Backslash')){ e.preventDefault(); u.sb = !u.sb; dkRender(); return; }
@@ -2404,6 +2429,7 @@ function ipTask(id){
 }
 function ipDoc(id){
   var d = D.docs[id], u = UI.ip; if (!d) return inav('Document', '', '', true);
+  if (d.pic) return inav(E('🖼️') + ' ' + esc(d.name), '', '', true) + '<div class="ibody" id="ipBody" style="display:flex">' + picHtml(d, u.pzoom || 1, 'ipic') + '</div>';
   var h = inav(E('📄') + ' ' + esc(d.name), d.v > 1 ? 'version ' + d.v : '', '<button class="ac" data-act="copy" data-text="' + esc(d.text) + '" aria-label="Copy">' + ICON.copy + '</button>', true);
   h += '<div class="imodes"><button data-act="vmode" data-m="read" aria-pressed="' + (u.vmode === 'read') + '">Read</button><button data-act="vmode" data-m="live" aria-pressed="' + (u.vmode === 'live') + '">Live</button><button data-act="vmode" data-m="source" aria-pressed="' + (u.vmode === 'source') + '">Source</button></div>';
   return h + '<div class="ibody" id="ipBody">' + (u.vmode === 'source' ? '<div class="idoc src">' + esc(d.text) + '</div>' : '<div class="idoc"><div class="md' + (u.vmode === 'live' ? ' live' : '') + '">' + mdRender(d.text, u.vmode === 'live').html + '</div></div>') + '</div>';
@@ -2553,6 +2579,11 @@ function ipAct(a, el, id, e){
     case 'ip-archive': archiveEverywhere(id); ipToast('Archived. Restore it in Settings › Channels.'); break;
   }
 }
+// A double tap on a picture toggles between fitted and 2.5×, as Inkuno's iPhone viewer does.
+ipEl.addEventListener('dblclick', function(e){
+  if (!e.target.closest || !e.target.closest('.ipic')) return;
+  UI.ip.pzoom = (UI.ip.pzoom || 1) === 1 ? 2.5 : 1; ipRender();
+});
 ipEl.addEventListener('click', function(e){
   var el = e.target.closest ? e.target.closest('[data-act]') : null; if (!el || !ipEl.contains(el)) return;
   if (el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA') return;
