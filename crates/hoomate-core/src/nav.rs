@@ -31,7 +31,8 @@ pub fn start(ws: &Workspace, open_to: usize, last: Option<&str>) -> Start {
 /// with [`History::seen`] whenever that may have changed; a new place puts the old one on the
 /// Back list and drops the Forward list. [`History::back`] and [`History::forward`] give the
 /// place to show and keep the lists in step, so the app shows it without calling `seen` first.
-/// The app skips a place that is gone (a closed or archived one) by going on.
+/// They drop places that are gone (a closed or archived one, as `live` says); with no live place
+/// left, nothing moves. [`History::prune`] drops them ahead of time, so the buttons tell true.
 #[derive(Debug, Clone)]
 pub struct History<P> {
     here: Option<P>,
@@ -71,22 +72,28 @@ impl<P: Clone + PartialEq> History<P> {
         }
     }
 
-    /// The place before this one, if any.
-    pub fn back(&mut self) -> Option<P> {
-        let to = self.back.pop()?;
+    /// The newest live place before this one, if any.
+    pub fn back(&mut self, live: impl Fn(&P) -> bool) -> Option<P> {
+        let to = take_live(&mut self.back, &live)?;
         if let Some(here) = self.here.replace(to.clone()) {
             self.forward.push(here);
         }
         Some(to)
     }
 
-    /// The place Back left, if any.
-    pub fn forward(&mut self) -> Option<P> {
-        let to = self.forward.pop()?;
+    /// The newest live place that Back left, if any.
+    pub fn forward(&mut self, live: impl Fn(&P) -> bool) -> Option<P> {
+        let to = take_live(&mut self.forward, &live)?;
         if let Some(here) = self.here.replace(to.clone()) {
             self.back.push(here);
         }
         Some(to)
+    }
+
+    /// Drops the places that are gone from both lists.
+    pub fn prune(&mut self, live: impl Fn(&P) -> bool) {
+        self.back.retain(&live);
+        self.forward.retain(&live);
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -96,6 +103,16 @@ impl<P: Clone + PartialEq> History<P> {
     pub fn can_go_forward(&self) -> bool {
         !self.forward.is_empty()
     }
+}
+
+/// Pops places off `list` until a live one; the dead ones go.
+fn take_live<P>(list: &mut Vec<P>, live: &impl Fn(&P) -> bool) -> Option<P> {
+    while let Some(p) = list.pop() {
+        if live(&p) {
+            return Some(p);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -122,23 +139,23 @@ mod tests {
     #[test]
     fn back_and_forward_walk_the_places_seen() {
         let mut h = History::default();
-        assert_eq!(h.back(), None::<&str>);
+        assert_eq!(h.back(|_| true), None::<&str>);
         h.seen(&"home");
         h.seen(&"home");
         h.seen(&"garden");
         h.seen(&"task 1");
         assert!(h.can_go_back() && !h.can_go_forward());
-        assert_eq!(h.back(), Some("garden"));
-        assert_eq!(h.back(), Some("home"));
-        assert_eq!(h.back(), None);
-        assert_eq!(h.forward(), Some("garden"));
+        assert_eq!(h.back(|_| true), Some("garden"));
+        assert_eq!(h.back(|_| true), Some("home"));
+        assert_eq!(h.back(|_| true), None);
+        assert_eq!(h.forward(|_| true), Some("garden"));
         // Seeing the place Back gave changes nothing; a new place drops Forward.
         h.seen(&"garden");
         assert!(h.can_go_forward());
         h.seen(&"kitchen");
         assert!(!h.can_go_forward());
-        assert_eq!(h.back(), Some("garden"));
-        assert_eq!(h.back(), Some("home"));
+        assert_eq!(h.back(|_| true), Some("garden"));
+        assert_eq!(h.back(|_| true), Some("home"));
     }
 
     #[test]
@@ -148,9 +165,37 @@ mod tests {
             h.seen(&i);
         }
         let mut n = 0;
-        while h.back().is_some() {
+        while h.back(|_| true).is_some() {
             n += 1;
         }
         assert_eq!(n, History::<usize>::KEEP);
+    }
+
+    #[test]
+    fn places_that_are_gone_are_passed_over_and_dropped() {
+        let mut h = History::default();
+        for p in ["home", "gone", "garden", "gone too"] {
+            h.seen(&p);
+        }
+        // From "gone too", Back lands on garden, the newest live place.
+        let live = |p: &&str| !p.starts_with("gone");
+        assert_eq!(h.back(live), Some("garden"));
+        assert_eq!(h.back(live), Some("home"));
+        assert!(!h.can_go_back());
+        // Forward from home: garden, then "gone too" is dropped and nothing moves.
+        assert_eq!(h.forward(live), Some("garden"));
+        assert_eq!(h.forward(live), None);
+        assert!(!h.can_go_forward());
+        // Nothing moved, so seeing garden again changes nothing and Back still works.
+        h.seen(&"garden");
+        assert_eq!(h.back(live), Some("home"));
+        // prune drops gone places ahead of time.
+        let mut h = History::default();
+        for p in ["gone", "home", "garden"] {
+            h.seen(&p);
+        }
+        h.prune(live);
+        assert_eq!(h.back(live), Some("home"));
+        assert!(!h.can_go_back());
     }
 }

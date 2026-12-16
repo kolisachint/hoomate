@@ -367,15 +367,7 @@ impl Hoomate {
                         d.child(self.sidebar_toggle(cx))
                     })
                     // With the channel hidden, Back and Forward move here from its header.
-                    .when(!self.show_channel, |d| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .child(self.go_button(false, cx))
-                                .child(self.go_button(true, cx)),
-                        )
-                    })
+                    .when(!self.show_channel, |d| d.child(self.go_buttons(cx)))
                     .child(div().flex_none().child(state_emoji(task.state)))
                     .child(
                         div()

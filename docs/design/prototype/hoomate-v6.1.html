@@ -2113,12 +2113,18 @@ function dkRender(){ if (UI.dk.ch !== 'needs' && !liveChannel(UI.dk.ch)) UI.dk.c
 var HIST = { here:null, back:[], fwd:[] };
 function histHere(){ return { ch:UI.dk.ch, task:UI.dk.task || null }; }
 function histSame(a, b){ return !!a && !!b && a.ch === b.ch && a.task === b.task; }
-function histSeen(){ var p = histHere(); if (!HIST.here){ HIST.here = p; return; } if (histSame(HIST.here, p)) return; HIST.back.push(HIST.here); if (HIST.back.length > 50) HIST.back.shift(); HIST.fwd = []; HIST.here = p; }
+function histLive(p){ return (p.ch === 'needs' || liveChannel(p.ch)) && (!p.task || !!D.tasks[p.task]); }
+function histSeen(){
+  var p = histHere();
+  if (HIST.here && !histSame(HIST.here, p)){ HIST.back.push(HIST.here); if (HIST.back.length > 50) HIST.back.shift(); HIST.fwd = []; }
+  HIST.here = p;
+  HIST.back = HIST.back.filter(histLive); HIST.fwd = HIST.fwd.filter(histLive);
+}
 function histGo(fwd){
   var from = fwd ? HIST.fwd : HIST.back, to = fwd ? HIST.back : HIST.fwd, u = UI.dk;
   while (from.length){
-    var p = from.pop(); to.push(HIST.here); HIST.here = p;
-    if ((p.ch === 'needs' || liveChannel(p.ch)) && (!p.task || D.tasks[p.task])){ u.ch = p.ch; u.task = p.task; u.viewer = null; if (!p.task) u.chPane = true; break; }
+    var p = from.pop(); if (!histLive(p)) continue;
+    to.push(HIST.here); HIST.here = p; u.ch = p.ch; u.task = p.task; u.viewer = null; if (!p.task) u.chPane = true; break;
   }
   dkRender();
 }

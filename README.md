@@ -92,7 +92,8 @@ to `config.json` and subscribe to the topic in the ntfy app.
 | Cmd K | search: find a channel or task, or `>` for commands |
 | Cmd J | All / Needs you |
 | Cmd \\ | hide the sidebar |
-| Cmd ] | hide the channel, so the task takes the width |
+| Cmd Alt \\ | hide the channel, so the task takes the width |
+| Cmd [ / Cmd ] (Alt ← / Alt → on Linux) | back and forward through the places seen |
 | Cmd 1 | back to the tree |
 | Cmd N | ask in the channel |
 | Cmd R | reply to the task |

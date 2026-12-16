@@ -140,6 +140,15 @@ struct Spot {
     task: Option<String>,
 }
 
+/// A place is gone when its channel is archived or its task closed away.
+fn spot_is_live(ws: &Workspace, p: &Spot) -> bool {
+    let view = match &p.view {
+        View::Channel(c) => ws.is_live(c),
+        View::Home | View::NeedsYou => true,
+    };
+    view && p.task.as_ref().is_none_or(|t| ws.task(t).is_some())
+}
+
 /// What the middle pane shows.
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum View {
@@ -659,28 +668,21 @@ impl Hoomate {
     /// ⌘[ and ⌘]: the place before, or the one Back left. A place whose channel or task is gone
     /// is passed over.
     fn go(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        loop {
-            let next = if forward {
-                self.history.forward()
-            } else {
-                self.history.back()
-            };
-            let Some(place) = next else { break };
-            let live = match &place.view {
-                View::Channel(c) => self.ws.is_live(c),
-                View::Home | View::NeedsYou => true,
-            } && place
-                .task
-                .as_ref()
-                .is_none_or(|t| self.ws.task(t).is_some());
-            if !live {
-                continue;
-            }
+        let ws = &self.ws;
+        let live = |p: &Spot| spot_is_live(ws, p);
+        let next = if forward {
+            self.history.forward(live)
+        } else {
+            self.history.back(live)
+        };
+        if let Some(place) = next {
             if place.view != self.view {
-                if place.view != View::NeedsYou && self.view == View::NeedsYou {
-                    self.back = None;
+                let from = self.view.clone();
+                self.show_view(place.view.clone());
+                // Cmd-J from a Needs you reached this way goes back to where you were.
+                if place.view == View::NeedsYou {
+                    self.back = Some(from);
                 }
-                self.show_view(place.view);
             }
             match place.task {
                 Some(task) => self.open_task(task, false),
@@ -692,10 +694,19 @@ impl Hoomate {
                     self.show_channel = true;
                 }
             }
-            break;
         }
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    /// ‹ › in the header of the pane on the left of the window's middle: the channel's, or the
+    /// task's or file's while the channel is hidden.
+    fn go_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex_none()
+            .flex()
+            .child(self.go_button(false, cx))
+            .child(self.go_button(true, cx))
     }
 
     fn go_button(&self, forward: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -938,6 +949,7 @@ impl Hoomate {
                     .when(self.left_pane == Pane::Task, |d| {
                         d.child(self.sidebar_toggle(cx))
                     })
+                    .when(wide, |d| d.child(self.go_buttons(cx)))
                     .child(div().flex_none().child("📄"))
                     .child(
                         div()
@@ -1246,14 +1258,6 @@ impl Render for Hoomate {
                 hoomate_core::nav::Start::Channel(c) => self.show_view(View::Channel(c)),
             }
         }
-        // Back and Forward: note the place shown, once the first snapshot is in.
-        if self.started {
-            let place = Spot {
-                view: self.view.clone(),
-                task: self.task.clone(),
-            };
-            self.history.seen(&place);
-        }
         // "Last channel" remembers the channel shown, on this machine.
         if let View::Channel(c) = &self.view
             && self.started
@@ -1268,6 +1272,17 @@ impl Render for Hoomate {
             && !self.ws.is_live(c)
         {
             self.view = View::Home;
+        }
+        // Back and Forward: note the place shown, once the first snapshot is in and the view is
+        // settled, and drop places that are gone so the buttons tell true.
+        if self.started {
+            let place = Spot {
+                view: self.view.clone(),
+                task: self.task.clone(),
+            };
+            self.history.seen(&place);
+            let ws = &self.ws;
+            self.history.prune(|p| spot_is_live(ws, p));
         }
         let task = self.task.as_ref().and_then(|id| self.ws.task(id)).cloned();
         // The grey hints follow the view and the task: "Message Garden plan…".
