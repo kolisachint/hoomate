@@ -82,6 +82,10 @@ pub struct DeviceSettings {
     pub open_to: usize,
     /// The channel shown last, for "Last channel".
     pub last_channel: Option<String>,
+    /// The sidebar's width as the person dragged it; none: `hoomate_core::panes::SIDEBAR`'s.
+    pub sidebar_width: Option<u16>,
+    /// The task or file pane's width beside the channel; none: the default.
+    pub pane_width: Option<u16>,
 }
 
 impl Default for DeviceSettings {
@@ -95,6 +99,8 @@ impl Default for DeviceSettings {
             notify: Notify::default(),
             open_to: 1,
             last_channel: None,
+            sidebar_width: None,
+            pane_width: None,
         }
     }
 }

@@ -8,7 +8,7 @@ use hoomate_core::reorganise::Node;
 use hoomate_core::sidebar::{self, Badge, NodeId, Row, RowKind};
 use hoomate_protocol::TaskState;
 
-use super::{Hoomate, OpenPalette, Pane, View};
+use super::{Hoomate, OpenPalette, Pane, PaneEdge, View};
 use crate::chrome::{self, BAND, Tip};
 use crate::device::DeviceSettings;
 use crate::settings::OpenSettings;
@@ -110,8 +110,10 @@ impl Hoomate {
             cx,
         );
         div()
-            .w(px(272.))
+            .w(px(self.sidebar_w))
             .flex_none()
+            .relative()
+            .child(self.pane_handle(PaneEdge::Sidebar, cx))
             .h_full()
             .flex()
             .flex_col()

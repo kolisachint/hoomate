@@ -393,22 +393,33 @@ impl Hoomate {
         let label = ch
             .map(|c| format!("{} {}", Workspace::channel_emoji(c), c.name))
             .unwrap_or_default();
+        // One line however narrow the channel: the task's title gives way, the time stays.
         div()
             .flex()
             .items_baseline()
             .gap(px(6.))
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
             .text_xs()
             .text_color(t.muted)
             .child(
                 div()
+                    .flex_none()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.text)
                     .child(format!("{name} agent")),
             )
-            .when(show_channel, |d| d.child(format!("in {label}")))
+            .when(show_channel, |d| {
+                d.child(div().flex_none().child(format!("in {label}")))
+            })
             .children(extra)
-            .child(hoomate_core::time::ago(e.message.at, now_ms()))
+            .child(
+                div()
+                    .flex_none()
+                    .child(hoomate_core::time::ago(e.message.at, now_ms())),
+            )
     }
 
     fn avatar(&self, channel: &str) -> gpui::Div {
@@ -605,6 +616,8 @@ impl Hoomate {
         let head_extra = div()
             .flex()
             .gap(px(6.))
+            .min_w_0()
+            .overflow_hidden()
             .child("·")
             .child(word)
             .when_some(title, |d, title| {
@@ -612,6 +625,8 @@ impl Hoomate {
                 d.child("·").child(
                     div()
                         .id(("item-title", i))
+                        .min_w_0()
+                        .truncate()
                         .text_color(t.text)
                         .cursor_pointer()
                         .hover(|s| s.underline())

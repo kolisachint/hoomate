@@ -36,10 +36,10 @@ use gpui::{
     SharedString, Stateful, Window, actions, div, prelude::*, px,
 };
 use hoomate_client::{Client, Event, Pairing, Status};
-use hoomate_core::Workspace;
 use hoomate_core::document::{DocState, OpenDocument};
 use hoomate_core::feed::{self, AskOwner};
 use hoomate_core::sidebar::{self, Move, NodeId, Open, SidebarState};
+use hoomate_core::{Workspace, panes};
 use hoomate_protocol::{AskMode, ClientMessage, OptionStyle, Place};
 
 use crate::chrome::{self, BAND, LIGHTS_ROOM, PILL_ROOM};
@@ -139,6 +139,22 @@ enum View {
     Channel(String),
 }
 
+/// Which pane edge is being dragged, where the drag began and the pane's width then.
+#[derive(Clone, Copy)]
+struct PaneDrag {
+    edge: PaneEdge,
+    start_x: f32,
+    start_w: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PaneEdge {
+    /// The sidebar's right edge.
+    Sidebar,
+    /// The task or file pane's left edge.
+    SidePane,
+}
+
 pub struct Hoomate {
     theme: Theme,
     client: Option<Client>,
@@ -155,6 +171,13 @@ pub struct Hoomate {
     inbox: Arc<Mutex<Vec<Event>>>,
     show_sidebar: bool,
     show_channel: bool,
+    /// The side panes' widths for this frame, from the saved ones and the window's room
+    /// (`hoomate_core::panes`).
+    sidebar_w: f32,
+    pane_w: f32,
+    /// A pane edge the person is dragging, and the width it has reached.
+    pane_drag: Option<PaneDrag>,
+    drag_width: Option<u16>,
     focus: FocusHandle,
     composer: Entity<Field>,
     reply: Entity<Field>,
@@ -285,6 +308,10 @@ impl Hoomate {
             inbox: Arc::default(),
             show_sidebar: true,
             show_channel: true,
+            sidebar_w: f32::from(panes::SIDEBAR.default),
+            pane_w: f32::from(panes::SIDE_PANE.default),
+            pane_drag: None,
+            drag_width: None,
             focus: cx.focus_handle(),
             composer,
             reply,
@@ -809,7 +836,12 @@ impl Hoomate {
         div()
             .when(wide, |d| d.flex_1())
             // The task pane's width: the viewer takes its place.
-            .when(!wide, |d| d.w(px(440.)).flex_none())
+            .when(!wide, |d| {
+                d.w(px(self.pane_w))
+                    .flex_none()
+                    .relative()
+                    .child(self.pane_handle(PaneEdge::SidePane, cx))
+            })
             .h_full()
             .flex()
             .flex_col()
@@ -1184,6 +1216,13 @@ impl Render for Hoomate {
             self.edge = None;
         }
         let edge = self.edge;
+        self.fit_panes(
+            window,
+            show_channel,
+            task.is_some() || document.is_some(),
+            cx,
+        );
+        let dragging = self.pane_drag.is_some();
         let root = div()
             .key_context("Hoomate")
             .relative()
@@ -1212,6 +1251,22 @@ impl Render for Hoomate {
                 ))
             })
             .when_some(edge, |d, edge| d.cursor(chrome::resize_cursor(edge)))
+            // A pane edge follows the pointer until the button comes up; the width is saved then.
+            .when(dragging, |d| {
+                d.cursor_col_resize()
+                    .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {
+                        this.drag_pane(f32::from(e.position.x));
+                        cx.notify();
+                    }))
+                    .on_mouse_up(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.end_pane_drag(cx)),
+                    )
+                    .on_mouse_up_out(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.end_pane_drag(cx)),
+                    )
+            })
             .bg(t.bg)
             .text_color(t.text)
             .font_family(if cfg!(target_os = "macos") {
@@ -1302,6 +1357,134 @@ impl Render for Hoomate {
             .when(own_buttons, |d| d.child(chrome::window_controls(window, t)))
             .when_some(organise, |d, o| d.child(o))
             .when(palette_open, |d| d.child(self.render_palette(cx)))
+    }
+}
+
+impl Hoomate {
+    /// This frame's pane widths: the saved ones (or the live drag), fitted to the window so the
+    /// channel between keeps room to read.
+    fn fit_panes(&mut self, window: &Window, middle: bool, side: bool, cx: &mut Context<Self>) {
+        let dev = cx.global::<DeviceSettings>();
+        let (mut sidebar, mut pane) = (dev.sidebar_width, dev.pane_width);
+        if let Some(d) = self.pane_drag {
+            let w = Some(self.sidebar_or_pane(d.edge));
+            match d.edge {
+                PaneEdge::Sidebar => sidebar = w,
+                PaneEdge::SidePane => pane = w,
+            }
+        }
+        let window_w = f32::from(window.viewport_size().width);
+        // Only a pane beside the channel takes room from it.
+        let pane_room = if side && middle {
+            panes::SIDE_PANE.fit(pane, window_w, 0.)
+        } else {
+            0.
+        };
+        let sidebar_room = if self.show_sidebar {
+            panes::SIDEBAR.fit(sidebar, window_w, pane_room)
+        } else {
+            0.
+        };
+        self.sidebar_w = panes::SIDEBAR.fit(sidebar, window_w, pane_room);
+        self.pane_w = panes::SIDE_PANE.fit(pane, window_w, sidebar_room);
+    }
+
+    /// The width a drag has reached, within the pane's limits.
+    fn sidebar_or_pane(&self, edge: PaneEdge) -> u16 {
+        match edge {
+            PaneEdge::Sidebar => self.drag_width.unwrap_or(self.sidebar_w as u16),
+            PaneEdge::SidePane => self.drag_width.unwrap_or(self.pane_w as u16),
+        }
+    }
+
+    pub(crate) fn start_pane_drag(&mut self, edge: PaneEdge, x: f32) {
+        let start_w = match edge {
+            PaneEdge::Sidebar => self.sidebar_w,
+            PaneEdge::SidePane => self.pane_w,
+        };
+        self.pane_drag = Some(PaneDrag {
+            edge,
+            start_x: x,
+            start_w,
+        });
+        self.drag_width = None;
+    }
+
+    fn drag_pane(&mut self, x: f32) {
+        let Some(d) = self.pane_drag else { return };
+        let dx = x - d.start_x;
+        self.drag_width = Some(match d.edge {
+            PaneEdge::Sidebar => panes::SIDEBAR.dragged(d.start_w, dx),
+            // The right pane's edge is on its left: moving it left makes the pane wider.
+            PaneEdge::SidePane => panes::SIDE_PANE.dragged(d.start_w, -dx),
+        });
+    }
+
+    fn end_pane_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = self.pane_drag.take() else {
+            return;
+        };
+        if let Some(w) = self.drag_width.take() {
+            cx.defer(move |cx| {
+                DeviceSettings::update(cx, |s| match d.edge {
+                    PaneEdge::Sidebar => s.sidebar_width = Some(w),
+                    PaneEdge::SidePane => s.pane_width = Some(w),
+                })
+            });
+        }
+        cx.notify();
+    }
+
+    /// The strip on a pane's inner edge that the person drags to make it wider or narrower.
+    /// A double click puts the default width back.
+    pub(crate) fn pane_handle(
+        &self,
+        edge: PaneEdge,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let t = self.theme;
+        let active = self.pane_drag.is_some_and(|d| d.edge == edge);
+        div()
+            .id(match edge {
+                PaneEdge::Sidebar => "sidebar-resize",
+                PaneEdge::SidePane => "pane-resize",
+            })
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .w(px(7.))
+            .map(|d| match edge {
+                PaneEdge::Sidebar => d.right(px(-4.)),
+                PaneEdge::SidePane => d.left(px(-4.)),
+            })
+            .cursor_col_resize()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(2.))
+                    .h_full()
+                    .when(active, |d| d.bg(t.accent))
+                    .hover(|s| s.bg(t.border)),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                    if e.click_count >= 2 {
+                        this.pane_drag = None;
+                        cx.defer(move |cx| {
+                            DeviceSettings::update(cx, |s| match edge {
+                                PaneEdge::Sidebar => s.sidebar_width = None,
+                                PaneEdge::SidePane => s.pane_width = None,
+                            })
+                        });
+                    } else {
+                        this.start_pane_drag(edge, f32::from(e.position.x));
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
     }
 }
 
