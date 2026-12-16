@@ -32,7 +32,7 @@ pub enum FilesChoice {
 pub struct HostSettings {
     // 🤖 Agents
     pub start_without_asking: bool,
-    /// Post every step to the channel, not only results and asks.
+    /// Show every step (activity, in-between words, code), not only final answers.
     pub post_every_step: bool,
     /// `None`: hoocode's default.
     pub model: Option<String>,

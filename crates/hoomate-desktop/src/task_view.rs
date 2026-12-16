@@ -5,7 +5,10 @@
 //! copies it.
 
 use gpui::{AnyElement, ClickEvent, Context, FontWeight, IntoElement, div, prelude::*, px};
+use std::borrow::Cow;
+
 use hoomate_core::feed::{self, AskOwner, Block};
+use hoomate_core::shown;
 use hoomate_core::sidebar::state_emoji;
 use hoomate_protocol::{
     AskKind, Author, ClientMessage, Document, Message, OptionStyle, Place, Task, TaskState,
@@ -47,8 +50,8 @@ impl Hoomate {
     }
 
     /// The task's last result item in its channel's feed: its words and its documents.
-    fn result_of<'a>(&'a self, task: &Task) -> Option<(&'a str, &'a [Document])> {
-        feed::task_result(&self.ws, task).map(|(m, docs)| (m.text.as_str(), docs))
+    fn result_of<'a>(&'a self, task: &Task) -> Option<(Cow<'a, str>, &'a [Document])> {
+        feed::task_result(&self.ws, task).map(|(m, docs)| (shown::text(&self.ws, m), docs))
     }
 
     /// The card at the top of the task: 🙋 its ask, ⏸️ its stop, or ✅ its result.
@@ -243,7 +246,9 @@ impl Hoomate {
                     })
                     .text_sm()
                     .text_color(t.text)
-                    .when(!m.text.is_empty(), |d| d.child(m.text.clone())),
+                    .when(!m.text.is_empty(), |d| {
+                        d.child(shown::text(&self.ws, m).into_owned())
+                    }),
             )
             .children(files)
             .into_any_element()
@@ -300,7 +305,10 @@ impl Hoomate {
         let t = self.theme;
         let messages: Vec<Message> = self.ws.messages(&Place::Task(task.id.clone())).to_vec();
         let mut convo = div().flex().flex_col().gap(px(12.));
-        for (i, b) in feed::thread(&messages).iter().enumerate() {
+        for (i, b) in feed::thread(&messages, shown::every_step(&self.ws))
+            .iter()
+            .enumerate()
+        {
             convo = convo.child(match b {
                 Block::Message(m) => self.thread_message(i, task, m, cx),
                 Block::Activity { id, lines } => self.activity_block(i, id, lines, cx),

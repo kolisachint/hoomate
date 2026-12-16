@@ -314,10 +314,13 @@ private struct HostSettingsPage: View {
                 Labelled("Channel agent starts tasks without asking", help: "Off: it offers to start a task or just answer first.")
             }
             .accessibilityIdentifier("settings.autostart")
-            Picker("Post to the channel", selection: bind(\.postEveryStep)) {
-                Text("Results and asks only").tag(false)
+            Picker(selection: bind(\.postEveryStep)) {
+                Text("Final answer").tag(false)
                 Text("Every step").tag(true)
+            } label: {
+                Labelled("Show", help: "Final answer: each turn's last words, no code or commands.")
             }
+            .accessibilityIdentifier("settings.show")
         }
         Section {
             Picker("Default model", selection: bind(\.model)) {

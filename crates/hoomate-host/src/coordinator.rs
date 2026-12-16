@@ -1632,7 +1632,9 @@ fn relative(path: &str, folder: &str) -> String {
     }
 }
 
+/// A task's one-line summary from the agent's words: plain words only, never its code.
 fn summary_of(text: &str) -> String {
+    let text = hoomate_core::shown::without_code(text);
     let para = text.split("\n\n").next().unwrap_or("").replace('\n', " ");
     cut(para.trim(), 160)
 }

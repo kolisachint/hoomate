@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use hoomate_protocol::{
-    Ask, AskKind, AskOption, AskWhen, Document, ModelChoice, OptionStyle, SessionRef,
+    Ask, AskKind, AskOption, AskWhen, Document, ModelChoice, OptionStyle, PostToChannel, SessionRef,
 };
 use serde_json::{Value, json};
 
@@ -780,12 +780,20 @@ fn session_params(brief: &TaskBrief, once: bool) -> Value {
 }
 
 fn instructions(brief: &TaskBrief) -> String {
-    let base = role_instructions(brief);
+    let mut base = role_instructions(brief);
+    if brief.settings.post == PostToChannel::ResultsAndAsks {
+        base = format!("{base} {FINAL_ANSWER}");
+    }
     match brief.settings.approvals.always_ask.instruction() {
         Some(line) if brief.role == Role::Worker => format!("{base} {line}"),
         _ => base,
     }
 }
+
+/// The line of every session's instructions while the person sees only final answers.
+pub const FINAL_ANSWER: &str = "The person sees only your final answer, so write it in a few \
+plain sentences: no code, no commands, no diffs and no step-by-step log. Put code in files and \
+name the file instead.";
 
 /// The menu entries in a `model/list` answer.
 fn models_from(r: &Value) -> Vec<ModelChoice> {
@@ -2121,6 +2129,7 @@ mod tests {
                 model: Some("m-1".into()),
                 effort: Some("high".into()),
                 approvals,
+                ..Resolved::default()
             },
         };
         let sender = thread::spawn(move || eng.send(brief));
@@ -2168,6 +2177,20 @@ mod tests {
         let p = session_params(&brief, true);
         assert!(p.get("approvalPolicy").is_none() && p.get("sandbox").is_none());
         assert!(!instructions(&brief).contains("Always ask"));
+    }
+
+    #[test]
+    fn final_answer_asks_for_plain_words_and_every_step_does_not() {
+        let mut brief = TaskBrief {
+            role: Role::Worker,
+            title: "Fix".into(),
+            ..Default::default()
+        };
+        assert!(instructions(&brief).contains(FINAL_ANSWER));
+        brief.role = Role::Coordinator;
+        assert!(instructions(&brief).contains(FINAL_ANSWER));
+        brief.settings.post = PostToChannel::Everything;
+        assert!(!instructions(&brief).contains(FINAL_ANSWER));
     }
 
     #[test]

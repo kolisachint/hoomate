@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use hoomate_client::{Client, Event, Pairing, Status};
 use hoomate_core::sidebar::{Badge, NodeId, RowKind, SidebarState};
-use hoomate_core::{Workspace, feed, palette, sidebar};
+use hoomate_core::{Workspace, feed, palette, shown, sidebar};
 use hoomate_protocol::{
     self as model, AskMode, Author, ClientMessage, OptionStyle, Place, TaskState,
 };
@@ -838,8 +838,10 @@ pub(crate) fn messages(
     list: &[model::Message],
 ) -> Vec<MessageInfo> {
     let mut seen = std::collections::HashSet::new();
+    // What the person sees: final answers without code, or every step (as the Mac shows it).
+    let list = shown::visible(list, shown::every_step(ws), channel_id.is_none());
     let mut out: Vec<MessageInfo> = list
-        .iter()
+        .into_iter()
         .rev()
         .map(|m| MessageInfo {
             id: m.id.clone(),
@@ -849,7 +851,7 @@ pub(crate) fn messages(
                 Author::Worker => Writer::Worker,
                 Author::Activity => Writer::Activity,
             },
-            text: m.text.clone(),
+            text: shown::text(ws, m).into_owned(),
             at_ms: m.at,
             card: m.task_id.as_ref().is_some_and(|t| seen.insert(t.clone())),
             task_id: m.task_id.clone(),

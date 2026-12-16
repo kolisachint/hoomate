@@ -1107,11 +1107,11 @@ impl SettingsView {
                 }),
             ))
             .child(self.row(
-                "Post to the channel",
-                None,
+                "Show",
+                Some("Final answer: each turn's last words, no code or commands."),
                 self.segments(
                     "post",
-                    vec!["Results and asks only".into(), "Every step".into()],
+                    vec!["Final answer".into(), "Every step".into()],
                     Some(match a.post {
                         PostToChannel::ResultsAndAsks => 0,
                         PostToChannel::Everything => 1,

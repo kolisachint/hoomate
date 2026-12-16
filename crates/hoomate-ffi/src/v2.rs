@@ -3,7 +3,7 @@
 //! states (Close, Reopen, Resume, Restart). The lists come from `hoomate_core::feed`, the same
 //! code the desktop draws from.
 
-use hoomate_core::{Workspace, feed, sidebar, summary};
+use hoomate_core::{Workspace, feed, shown, sidebar, summary};
 use hoomate_protocol::{self as model, AskMode, ClientMessage, ItemKind};
 
 use crate::{
@@ -174,7 +174,7 @@ impl HoomateClient {
     pub fn task_thread(&self, task_id: String) -> Vec<ThreadBlock> {
         self.with(|ws| {
             let list = ws.messages(&model::Place::Task(task_id));
-            feed::thread(list)
+            feed::thread(list, shown::every_step(ws))
                 .into_iter()
                 .map(|b| match b {
                     feed::Block::Message(m) => ThreadBlock {

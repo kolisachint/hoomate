@@ -11,9 +11,9 @@ use gpui::{
     AnyElement, ClickEvent, Context, Focusable, FontWeight, IntoElement, SharedString, div,
     prelude::*, px,
 };
-use hoomate_core::Workspace;
 use hoomate_core::feed::{self, AskOwner, Entry};
 use hoomate_core::sidebar::{state_emoji, state_label};
+use hoomate_core::{Workspace, shown};
 use hoomate_protocol::{
     Ask, AskKind, AskMode, Author, ClientMessage, Document, ItemKind, Message, OptionStyle, Task,
     TaskState,
@@ -467,7 +467,10 @@ impl Hoomate {
                                 })
                                 .when(!m.text.is_empty(), |d| {
                                     d.child(
-                                        div().text_sm().text_color(t.text).child(m.text.clone()),
+                                        div()
+                                            .text_sm()
+                                            .text_color(t.text)
+                                            .child(shown::text(&self.ws, m).into_owned()),
                                     )
                                 })
                                 .children(files),
@@ -485,7 +488,12 @@ impl Hoomate {
                             .flex_col()
                             .gap(px(4.))
                             .child(self.agent_head(e, show_channel, None))
-                            .child(div().text_sm().text_color(t.text).child(m.text.clone()))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(t.text)
+                                    .child(shown::text(&self.ws, m).into_owned()),
+                            )
                             .children(row)
                             .into_any_element()
                     }
@@ -627,13 +635,17 @@ impl Hoomate {
                         let keys = keys_for == Some(ask.id.as_str());
                         boxed = boxed.child(self.ask_block(i, &owner, ask, keys, cx));
                     }
-                    None => boxed = boxed.child(div().child(m.text.clone())),
+                    None => boxed = boxed.child(div().child(shown::text(&self.ws, m).into_owned())),
                 }
             }
             ItemKind::Result => {
                 boxed = boxed
                     .bg(t.panel)
-                    .child(div().line_clamp(2).child(m.text.clone()))
+                    .child(
+                        div()
+                            .line_clamp(2)
+                            .child(shown::text(&self.ws, m).into_owned()),
+                    )
                     .children(self.document_chips(
                         i,
                         e.channel,
@@ -659,7 +671,9 @@ impl Hoomate {
                 }
             }
             ItemKind::Stop => {
-                boxed = boxed.bg(t.panel).child(div().child(m.text.clone()));
+                boxed = boxed
+                    .bg(t.panel)
+                    .child(div().child(shown::text(&self.ws, m).into_owned()));
                 if item.live
                     && let Some(task) = e.task
                 {

@@ -17,7 +17,7 @@ use hoomate_protocol::{
     Ask, Author, Document, ItemKind, Message, Place, StartedBy, Task, TaskState,
 };
 
-use crate::Workspace;
+use crate::{Workspace, shown};
 
 /// One message of a feed, as an app draws it.
 #[derive(Debug, Clone, PartialEq)]
@@ -89,10 +89,11 @@ pub fn entry<'a>(ws: &'a Workspace, channel: &'a str, m: &'a Message) -> Entry<'
     }
 }
 
-/// A channel's feed, oldest first.
+/// A channel's feed, oldest first: the messages [`shown::visible`] keeps.
 pub fn channel<'a>(ws: &'a Workspace, channel_id: &'a str) -> Vec<Entry<'a>> {
-    ws.messages(&Place::Channel(channel_id.to_string()))
-        .iter()
+    let list = ws.messages(&Place::Channel(channel_id.to_string()));
+    shown::visible(list, shown::every_step(ws), false)
+        .into_iter()
         .map(|m| entry(ws, channel_id, m))
         .collect()
 }
@@ -103,9 +104,9 @@ pub fn home(ws: &Workspace) -> Vec<Entry<'_>> {
     let Some(home) = ws.home() else {
         return Vec::new();
     };
-    let mut out: Vec<Entry<'_>> = ws
-        .messages(&Place::Channel(home.id.clone()))
-        .iter()
+    let list = ws.messages(&Place::Channel(home.id.clone()));
+    let mut out: Vec<Entry<'_>> = shown::visible(list, shown::every_step(ws), false)
+        .into_iter()
         .map(|m| entry(ws, &home.id, m))
         .collect();
     // Live channels only, the same as `Workspace::home_feed`: both apps show one Home.
@@ -246,10 +247,11 @@ pub enum Block<'a> {
     },
 }
 
-/// A task's conversation, with runs of activity lines folded into one block each.
-pub fn thread(messages: &[Message]) -> Vec<Block<'_>> {
+/// A task's conversation, with runs of activity lines folded into one block each. With final
+/// answers only (`every_step` false), the messages [`shown::visible`] keeps: no activity.
+pub fn thread(messages: &[Message], every_step: bool) -> Vec<Block<'_>> {
     let mut out: Vec<Block<'_>> = Vec::new();
-    for m in messages {
+    for m in shown::visible(messages, every_step, true) {
         if m.author == Author::Activity {
             if let Some(Block::Activity { lines, .. }) = out.last_mut() {
                 lines.push(m);
@@ -636,7 +638,7 @@ mod tests {
             m("d", Author::Worker),
             m("e", Author::Activity),
         ];
-        let blocks = thread(&msgs);
+        let blocks = thread(&msgs, true);
         assert_eq!(blocks.len(), 4);
         match &blocks[1] {
             Block::Activity { id, lines } => {
