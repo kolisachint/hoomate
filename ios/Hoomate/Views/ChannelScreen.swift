@@ -38,9 +38,7 @@ struct ChannelScreen: View {
                             .accessibilityIdentifier("home.morning")
                     }
                     if blocks.isEmpty {
-                        Text(
-                            "Ask anything here. The channel agent answers small things itself and starts a task for bigger work."
-                        )
+                        Text(emptyFeed(needsYou: false))
                         .foregroundStyle(.secondary)
                         .padding(.top, 24)
                     }
@@ -50,7 +48,7 @@ struct ChannelScreen: View {
                             ActivityFold(summary: block.summary, open: open) {
                                 if open { _ = unfolded.remove(block.id) } else { _ = unfolded.insert(block.id) }
                             } lines: {
-                                ForEach(block.entries, id: \.message.id) { row($0, actions) }
+                                ForEach(block.entries, id: \.message.id) { row($0, actions, inFold: true) }
                             }
                         } else {
                             ForEach(block.entries, id: \.message.id) { row($0, actions) }
@@ -97,11 +95,12 @@ struct ChannelScreen: View {
     }
 
     /// One feed entry; in Home, entries from other channels say where they came from.
-    private func row(_ entry: FeedEntry, _ actions: FeedActions) -> some View {
+    private func row(_ entry: FeedEntry, _ actions: FeedActions, inFold: Bool = false) -> some View {
         FeedRow(
             channelId: entry.channelId, channelName: entry.channelName,
-            channelEmoji: entry.channelEmoji, message: entry.message,
-            showChannel: entry.channelId != channelId, actions: actions
+            channelEmoji: entry.channelEmoji, agentName: entry.agentName, place: entry.place,
+            message: entry.message, showChannel: entry.channelId != channelId, inFold: inFold,
+            actions: actions
         )
         .id(entry.message.id)
     }
@@ -147,7 +146,7 @@ struct ChannelScreen: View {
                     .accessibilityIdentifier("composer.mode")
             }
             Composer(
-                placeholder: target != nil ? "Reply to the task" : "Message \(channel?.name ?? "")",
+                placeholder: composerHint(channelName: channel?.name ?? "", replying: target != nil),
                 // Reply on an item brings the keyboard up for it.
                 focusAsk: focusAsk,
                 onFocus: { if $0 { typing += 1 } }

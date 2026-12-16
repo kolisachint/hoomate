@@ -66,7 +66,7 @@ struct NewItemSheet: View {
                     Section {
                         Picker("Group", selection: $groupId) {
                             ForEach(store.groupEdits.filter { !$0.archived }, id: \.id) { g in
-                                Text("\(g.emoji.isEmpty ? "🗂️" : g.emoji) \(g.name)").tag(g.id)
+                                Text(groupLabel(emoji: g.emoji, name: g.name)).tag(g.id)
                             }
                         }
                     } footer: {

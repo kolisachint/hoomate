@@ -3,7 +3,7 @@
 //! states (Close, Reopen, Resume, Restart). The lists come from `hoomate_core::feed`, the same
 //! code the desktop draws from.
 
-use hoomate_core::{Workspace, feed, shown, sidebar, summary};
+use hoomate_core::{Workspace, feed, shown, sidebar, summary, words};
 use hoomate_protocol::{self as model, AskMode, ClientMessage, ItemKind};
 
 use crate::{
@@ -43,7 +43,23 @@ pub struct FeedEntry {
     pub channel_id: String,
     pub channel_name: String,
     pub channel_emoji: String,
+    /// "Garden agent": the name over the channel agent's lines.
+    pub agent_name: String,
+    /// "in 🌱 Garden": shown on lines in Home and Needs you that come from another channel.
+    pub place: String,
     pub message: MessageInfo,
+}
+
+/// A feed entry with its channel's names, from the shared words.
+fn feed_entry(ws: &Workspace, info: &ChannelInfo, message: MessageInfo) -> FeedEntry {
+    FeedEntry {
+        channel_id: info.id.clone(),
+        channel_name: info.name.clone(),
+        channel_emoji: info.emoji.clone(),
+        agent_name: words::agent_name(ws, &info.id),
+        place: words::place_label(ws, &info.id),
+        message,
+    }
 }
 
 /// A group of the iPhone workspace list, with its channels in order.
@@ -130,12 +146,7 @@ impl HoomateClient {
                     ws.messages(&model::Place::Channel(channel_id.clone())),
                 )
                 .into_iter()
-                .map(|message| FeedEntry {
-                    channel_id: info.id.clone(),
-                    channel_name: info.name.clone(),
-                    channel_emoji: info.emoji.clone(),
-                    message,
-                })
+                .map(|message| feed_entry(ws, &info, message))
                 .collect()
             };
             fold_feed(list, shown::every_step(ws))
@@ -269,12 +280,7 @@ fn entries(ws: &Workspace, list: Vec<feed::Entry<'_>>) -> Vec<FeedEntry> {
             let message = infos(ws, Some(e.channel), vec![e.message]).pop()?;
             let c = ws.channel(e.channel)?;
             let info = channel_info(ws, c);
-            Some(FeedEntry {
-                channel_id: info.id,
-                channel_name: info.name,
-                channel_emoji: info.emoji,
-                message,
-            })
+            Some(feed_entry(ws, &info, message))
         })
         .collect()
 }
@@ -288,7 +294,12 @@ fn fold_feed(list: Vec<FeedEntry>, every_step: bool) -> Vec<FeedBlock> {
         let activity =
             every_step && e.message.writer == Writer::Activity && e.message.item.is_none();
         match out.last_mut() {
-            Some(last) if activity && last.activity => last.entries.push(e),
+            // A run ends where the channel changes, as on the Mac (Home mixes channels).
+            Some(last)
+                if activity && last.activity && last.entries[0].channel_id == e.channel_id =>
+            {
+                last.entries.push(e)
+            }
             _ => out.push(FeedBlock {
                 id: e.message.id.clone(),
                 activity,
@@ -577,9 +588,12 @@ mod tests {
             channel_id: "garden".into(),
             channel_name: "garden".into(),
             channel_emoji: "🌱".into(),
+            agent_name: "garden agent".into(),
+            place: "in 🌱 garden".into(),
             message: crate::MessageInfo {
                 id: id.into(),
                 writer,
+                who: String::new(),
                 text: id.into(),
                 at_ms: 0,
                 task_id: None,

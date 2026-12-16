@@ -194,21 +194,22 @@ struct WorkspaceScreen: View {
     }
 }
 
-/// "MacBook · connected" with a dot, under the large title.
+/// "MacBook · Connected" with a dot, under the large title; the words are the Mac's.
 private struct ConnectionLine: View {
     @Environment(Store.self) private var store
 
     var body: some View {
-        let (word, color): (String, Color) =
+        let word = connLine(state: store.conn)
+        let color: Color =
             switch store.conn {
-            case .connected: ("connected", Palette.done)
-            case .connecting: ("connecting", .secondary)
-            case .offline: ("offline", Palette.needsYou)
-            case .refused: ("refused", Palette.stopped)
+            case .connected: Palette.done
+            case .connecting: .secondary
+            case .offline: Palette.needsYou
+            case .refused: Palette.stopped
             }
         HStack(spacing: 6) {
             Circle().fill(color).frame(width: 8, height: 8)
-            Text(store.hostName.isEmpty ? word : "\(store.hostName) · \(word)")
+            Text(store.hostName.isEmpty ? word : "\(store.hostName) · \(word)").lineLimit(1)
         }
         .font(.footnote)
         .textCase(nil)
@@ -257,7 +258,7 @@ private struct NeedsYouRow: View {
 
     var body: some View {
         let title =
-            entry.message.taskId.flatMap { store.task($0)?.title } ?? "\(entry.channelName) agent"
+            entry.message.taskId.flatMap { store.task($0)?.title } ?? entry.agentName
         let question = entry.message.item?.ask?.question ?? entry.message.text
         WorkspaceRow(emoji: entry.channelEmoji, title: title, line: question, badge: 0, open: open)
             .accessibilityIdentifier("needs.\(entry.message.taskId.map { "task:\($0)" } ?? "channel:\(entry.channelId)")")

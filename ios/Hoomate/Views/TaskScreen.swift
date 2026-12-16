@@ -34,7 +34,7 @@ struct TaskScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     (Text("\(task.stateEmoji) \(head?.state ?? task.stateLabel)")
-                        .foregroundColor(Palette.color(task.state))
+                        .foregroundColor(Palette.color(task.tone))
                         .fontWeight(.medium)
                         + Text(head?.rest ?? "")
                         .foregroundColor(.secondary))
@@ -101,18 +101,18 @@ struct TaskScreen: View {
         }
     }
 
+    /// The card for the task's state, from the shared words, as on the Mac.
     @ViewBuilder private func stateCard(_ task: TaskInfo) -> some View {
-        if let ask = task.ask, !task.closed {
-            Card(title: "🙋 Needs you", color: Palette.needsYou) {
-                AskBlock(ask: ask) { store.answer(task: task.id, ask: ask.id, option: $0) }
-            }
-        }
-        switch task.state {
-        case .stopped where !task.closed:
-            Card(title: "⏸️ \(task.stateLabel)", color: Palette.stopped) {
-                if let failure = task.failure {
-                    Text("Failed: \(failure)")
+        switch task.card?.kind {
+        case .ask:
+            if let ask = task.ask, let card = task.card {
+                Card(title: card.title, color: Palette.needsYou) {
+                    AskBlock(ask: ask) { store.answer(task: task.id, ask: ask.id, option: $0) }
                 }
+            }
+        case .stop:
+            Card(title: task.card?.title ?? "", color: Palette.stopped) {
+                Text(task.card?.reason ?? "")
                 HStack {
                     Button("Resume") { store.resume(task.id) }
                         .buttonStyle(.borderedProminent)
@@ -122,7 +122,7 @@ struct TaskScreen: View {
             }
             .accessibilityIdentifier("task.stopped")
         case .done:
-            Card(title: task.closed ? "✅ Closed" : "✅ Done · ready to review", color: Palette.done) {
+            Card(title: task.card?.title ?? "", color: Palette.done) {
                 if !task.result.isEmpty {
                     Text(task.result).textSelection(.enabled)
                 }
@@ -134,14 +134,15 @@ struct TaskScreen: View {
                         .buttonStyle(.bordered)
                         .accessibilityIdentifier("task.reopen")
                 } else {
-                    Button("Close task") { store.close(task.id) }
+                    Button("✅ Close task") { store.close(task.id) }
                         .buttonStyle(.borderedProminent)
                         .accessibilityIdentifier("task.close")
                 }
             }
-        case .stopped:
+        case nil:
             EmptyView()
-        default:
+        }
+        if task.documentsSoFar {
             if !task.documents.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Documents so far")
@@ -160,9 +161,8 @@ struct TaskScreen: View {
     }
 
     private func progress(_ task: TaskInfo) -> some View {
-        let done = task.steps.filter(\.done).count
-        return VStack(alignment: .leading, spacing: 6) {
-            Text(store.taskHead(task.id)?.progress ?? "Progress · \(done) of \(task.steps.count)")
+        VStack(alignment: .leading, spacing: 6) {
+            Text(task.progress)
                 .font(.caption.weight(.semibold))
                 .textCase(.uppercase)
                 .foregroundStyle(.secondary)
@@ -206,7 +206,7 @@ struct TaskScreen: View {
                     }
                     .buttonStyle(.plain)
                     if open {
-                        ForEach(block.messages, id: \.id) { ThreadLine(message: $0) }
+                        ForEach(block.messages, id: \.id) { ThreadLine(message: $0, inFold: true) }
                     }
                 } else {
                     ForEach(block.messages, id: \.id) { m in
@@ -238,11 +238,8 @@ struct TaskScreen: View {
         .accessibilityIdentifier("task.menu")
     }
 
-    private func placeholder(_ task: TaskInfo) -> String {
-        if task.state == .needsYou, let ask = task.ask, !ask.approval { return "Answer in your own words" }
-        if task.state == .done { return "Ask for a change" }
-        return "Message the worker"
-    }
+    /// The composer's hint from the shared words, as on the Mac.
+    private func placeholder(_ task: TaskInfo) -> String { task.replyHint }
 }
 
 /// A card on the task view: a coloured title line, then its content.

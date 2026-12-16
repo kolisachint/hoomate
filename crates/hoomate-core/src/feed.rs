@@ -38,7 +38,8 @@ pub struct ItemView<'a> {
     /// For an ask: the question with its buttons, while it still waits.
     pub ask: Option<&'a Ask>,
     /// The line that stays once the person acted ("✓ You approved for this task"). Set by the
-    /// host, or "Answered" when the ask has gone without one.
+    /// host, else "Answered", "Closed" or "Moved on" once the item is over. Both apps fold a
+    /// settled item to its head and this line.
     pub settled: Option<String>,
     /// Whether the item's actions are drawn: an ask still waiting, a result not yet closed, a
     /// stop not yet resumed.
@@ -68,9 +69,12 @@ pub fn entry<'a>(ws: &'a Workspace, channel: &'a str, m: &'a Message) -> Entry<'
             ItemKind::Stop => (None, task.is_some_and(|t| t.state == TaskState::Stopped)),
         };
         let live = live && host_settled.is_none();
-        // An ask that is gone with no line from the host still settles, so no dead buttons stay.
+        // An item that is over with no line from the host still settles to one line, so no
+        // dead buttons stay: an ask is answered, a result closed, a stop moved on.
         let settled = match (it.kind, &host_settled, live) {
             (ItemKind::Ask, None, false) => Some("Answered".to_string()),
+            (ItemKind::Result, None, false) => Some("Closed".to_string()),
+            (ItemKind::Stop, None, false) => Some("Moved on".to_string()),
             _ => host_settled,
         };
         ItemView {

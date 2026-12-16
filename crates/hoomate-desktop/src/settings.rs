@@ -1451,12 +1451,7 @@ impl SettingsView {
         };
         let host = known(w.map(|w| &w.host_version));
         let hoocode = known(w.map(|w| &w.hoocode_version));
-        let status = match &self.status {
-            Status::Connected { .. } => "Connected".to_string(),
-            Status::Connecting => "Connecting…".to_string(),
-            Status::Offline { reason } => format!("Offline: {reason}"),
-            Status::Refused { reason } => reason.clone(),
-        };
+        let status = self.status.line();
         let info = |s: String| div().text_sm().text_color(self.theme.muted).child(s);
         div().child(
             self.group_box()
@@ -1510,12 +1505,7 @@ impl SettingsView {
             .as_ref()
             .map(|w| w.name.clone())
             .unwrap_or_else(|| "—".into());
-        let status = match &self.status {
-            Status::Connected { .. } => "Connected".to_string(),
-            Status::Connecting => "Connecting…".to_string(),
-            Status::Offline { reason } => format!("Offline: {reason}"),
-            Status::Refused { reason } => reason.clone(),
-        };
+        let status = self.status.line();
         let info = |s: String| div().text_sm().text_color(self.theme.muted).child(s);
         div().child(
             self.group_box()

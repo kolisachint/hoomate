@@ -13,10 +13,9 @@ use gpui::{
 };
 use hoomate_core::feed::{self, AskOwner, Entry};
 use hoomate_core::sidebar::{state_emoji, state_label};
-use hoomate_core::{Workspace, shown};
+use hoomate_core::{Workspace, shown, words};
 use hoomate_protocol::{
     Ask, AskKind, AskMode, Author, ClientMessage, Document, ItemKind, Message, OptionStyle, Task,
-    TaskState,
 };
 
 use super::{Composer, Hoomate, Pane, View, mono, now_ms, tilde};
@@ -35,47 +34,6 @@ pub(super) fn mode_label(m: AskMode) -> &'static str {
         .find(|(x, _)| *x == m)
         .map(|(_, l)| *l)
         .unwrap_or("Let the agent decide")
-}
-
-/// The one line a task row shows after its title: what it is on now.
-fn current_line(ws: &Workspace, t: &Task) -> String {
-    if t.closed {
-        return "Closed".into();
-    }
-    match t.state {
-        TaskState::NeedsYou => t
-            .ask
-            .as_ref()
-            .map(|a| a.question.clone())
-            .unwrap_or_else(|| "Waiting for you".into()),
-        TaskState::Stopped => t
-            .failure
-            .as_ref()
-            .map(|f| format!("Failed: {f}"))
-            .unwrap_or_else(|| "Stopped".into()),
-        TaskState::Done => {
-            if t.summary.is_empty() {
-                "Done".into()
-            } else {
-                t.summary.clone()
-            }
-        }
-        TaskState::Working if t.queued => "Queued".into(),
-        TaskState::Working => feed::checklist(t)
-            .into_iter()
-            .find(|(m, _)| *m == feed::Mark::Doing)
-            .map(|(_, s)| format!("{s}…"))
-            .unwrap_or_else(|| {
-                let _ = ws;
-                if t.session.is_none() {
-                    "Starting…".into()
-                } else if !t.steps.is_empty() && t.steps.iter().all(|s| s.done) {
-                    "Wrapping up…".into()
-                } else {
-                    "Working…".into()
-                }
-            }),
-    }
 }
 
 impl Hoomate {
@@ -111,11 +69,8 @@ impl Hoomate {
 
     /// "Message Garden plan…", or the reply hint when the next ask goes to a task.
     pub(super) fn composer_hint(&self) -> String {
-        if self.reply_to.is_some() {
-            return "Reply to the task…".into();
-        }
         let (_, name, _) = self.view_meta();
-        format!("Message {name}…")
+        words::composer_hint(&name, self.reply_to.is_some())
     }
 
     pub(super) fn render_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -166,10 +121,7 @@ impl Hoomate {
                     .py(px(24.))
                     .text_sm()
                     .text_color(t.muted)
-                    .child(match self.view {
-                        View::NeedsYou => "🎉 Nothing needs you right now.",
-                        _ => "Nothing here yet. Ask something below. The agent answers, or starts a task.",
-                    })
+                    .child(words::empty_feed(self.view == View::NeedsYou))
                     .into_any_element(),
             );
         }
@@ -379,7 +331,7 @@ impl Hoomate {
                         .pl(px(14.))
                         .text_xs()
                         .text_color(t.muted)
-                        .child(format!("✓ {}", m.text))
+                        .child(words::activity_line(&shown::text(&self.ws, m)))
                 }))
             })
             .into_any_element()
@@ -389,11 +341,8 @@ impl Hoomate {
     /// Needs you, then anything else, then how long ago.
     fn agent_head(&self, e: &Entry, show_channel: bool, extra: Option<AnyElement>) -> gpui::Div {
         let t = self.theme;
-        let ch = self.ws.channel(e.channel);
-        let name = ch.map(|c| c.name.clone()).unwrap_or_default();
-        let label = ch
-            .map(|c| format!("{} {}", Workspace::channel_emoji(c), c.name))
-            .unwrap_or_default();
+        let name = words::agent_name(&self.ws, e.channel);
+        let label = words::place_label(&self.ws, e.channel);
         // One line however narrow the channel: the task's title gives way, the time stays.
         div()
             .flex()
@@ -410,11 +359,9 @@ impl Hoomate {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.text)
-                    .child(format!("{name} agent")),
+                    .child(name),
             )
-            .when(show_channel, |d| {
-                d.child(div().flex_none().child(format!("in {label}")))
-            })
+            .when(show_channel, |d| d.child(div().flex_none().child(label)))
             .children(extra)
             .child(
                 div()
@@ -460,7 +407,7 @@ impl Hoomate {
                     .pl(px(44.))
                     .text_xs()
                     .text_color(t.muted)
-                    .child(m.text.clone())
+                    .child(shown::text(&self.ws, m).into_owned())
                     .into_any_element(),
             ),
             Author::You => {
@@ -535,7 +482,7 @@ impl Hoomate {
     /// A task as a row: its state emoji, title, what it is on, and its steps done.
     fn task_row(&self, i: usize, task: &Task, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let done = task.steps.iter().filter(|s| s.done).count();
+        let steps = words::steps_short(task);
         let id = task.id.clone();
         let open = self.task.as_ref() == Some(&task.id);
         div()
@@ -575,17 +522,17 @@ impl Hoomate {
                                 .min_w_0()
                                 .truncate()
                                 .text_color(t.muted)
-                                .child(format!("· {}", current_line(&self.ws, task))),
+                                .child(format!("· {}", words::task_line(task))),
                         ),
                 ),
             )
-            .when(!task.steps.is_empty(), |d| {
+            .when_some(steps, |d, steps| {
                 d.child(
                     div()
                         .flex_none()
                         .text_xs()
                         .text_color(t.muted)
-                        .child(format!("{done}/{} ›", task.steps.len())),
+                        .child(format!("{steps} ›")),
                 )
             })
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -608,11 +555,11 @@ impl Hoomate {
         let t = self.theme;
         let item = e.item.as_ref()?;
         let m = e.message;
-        let word = match item.kind {
-            ItemKind::Ask => "Needs you",
-            ItemKind::Result => "Done",
-            ItemKind::Stop => "Stopped",
-        };
+        let word = words::item_word(
+            item.kind,
+            item.settled.is_some(),
+            cx.global::<crate::device::DeviceSettings>().emoji_states,
+        );
         let title = e.task.map(|t| t.title.clone());
         let head_extra = div()
             .flex()
@@ -708,12 +655,7 @@ impl Hoomate {
                 }
             }
         }
-        let settled = item.settled.clone().or_else(|| {
-            (!item.live && item.kind != ItemKind::Ask).then(|| match item.kind {
-                ItemKind::Result => "Closed".to_string(),
-                _ => "Moved on".to_string(),
-            })
-        });
+        let settled = item.settled.clone();
         // Once acted on, the item is one line: its head and what came of it.
         let folded = settled.is_some();
         let task = e.task;

@@ -1290,7 +1290,7 @@ impl Render for Hoomate {
         self.composer
             .update(cx, |f, cx| f.set_placeholder(hint, cx));
         if let Some(task) = &task {
-            let hint = task_view::reply_hint(task);
+            let hint = hoomate_core::words::reply_hint(task);
             self.reply.update(cx, |f, cx| f.set_placeholder(hint, cx));
         }
         let (own_buttons, floating) = chrome::decorations(window);

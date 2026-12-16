@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed: the Mac and the iPhone show the same words (2026-12-16)
+- Both apps now take their words from the shared core: the word on a feed item ("🙋 Needs you",
+  "✅ Done", "⏸️ Stopped"), the agent's name and where a line came from, the line under a task
+  ("2/3 ›"), the card at the top of a task, the composer's hint, an empty feed, the connection
+  line, and who wrote each line of a task's conversation.
+- An answered ask now says "🙋 Asked" instead of "Needs you", and folds to one line with what
+  came of it, on both apps.
+- The Mac shows the state emoji on feed items too, following Appearance › Use emoji for states.
+- A stopped task's card says what Resume does, instead of saying you stopped it, since a host
+  restart stops tasks too.
+- A line of unfolded activity reads "✓ …" in the feed and in a task, on both apps.
+- Activity lines no longer show the command that ran, also with Show › Every step: "Ran
+  cargo test" reads "Ran the tests", and a failed one adds "(it failed)".
+- In Home, a run of activity no longer joins two channels' lines into one fold on the iPhone.
+
 ### Added: Back and Forward, and an iPhone keyboard that comes and goes (2026-12-16)
 - Desktop: ‹ › in the channel's header (in the task's header while the channel is hidden), or
   Cmd [ and Cmd ] on the Mac (Alt ← and Alt → elsewhere), go back and forward through the

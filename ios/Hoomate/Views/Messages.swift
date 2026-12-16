@@ -19,16 +19,22 @@ struct FeedRow: View {
     let channelId: String
     let channelName: String
     let channelEmoji: String
+    /// "Garden agent", from the shared words.
+    let agentName: String
+    /// "in 🌱 Garden", shown when `showChannel`.
+    let place: String
     let message: MessageInfo
     /// In Home, rows from other channels say where they came from.
     var showChannel = false
+    /// An activity line inside an unfolded "▸ Activity" run: "✓ Ran the tests", as on the Mac.
+    var inFold = false
     let actions: FeedActions
 
     var body: some View {
         if let item = message.item {
             AgentBlock(
-                emoji: channelEmoji, name: channelName, at: message.atMs,
-                place: showChannel ? channelName : nil, event: eventHead(item),
+                emoji: channelEmoji, name: agentName, at: message.atMs,
+                place: showChannel ? place : nil, event: eventHead(item),
                 openTask: actions.openTask
             ) {
                 ItemBody(channelId: channelId, message: message, item: item, actions: actions)
@@ -37,7 +43,7 @@ struct FeedRow: View {
         } else {
             switch message.writer {
             case .activity:
-                Text(message.text)
+                Text(inFold ? activityLine(text: message.text) : message.text)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -46,8 +52,8 @@ struct FeedRow: View {
                 YouBubble(message: message) { actions.openDocument(channelId, $0) }
             case .coordinator, .worker:
                 AgentBlock(
-                    emoji: channelEmoji, name: channelName, at: message.atMs,
-                    place: showChannel ? channelName : nil, event: nil,
+                    emoji: channelEmoji, name: agentName, at: message.atMs,
+                    place: showChannel ? place : nil, event: nil,
                     openTask: actions.openTask
                 ) {
                     Text(message.text).textSelection(.enabled)
@@ -59,17 +65,12 @@ struct FeedRow: View {
         }
     }
 
-    private func eventHead(_ item: ItemInfo) -> EventHead? {
-        guard let id = message.taskId else {
-            return item.kind == .ask ? EventHead(word: "🙋 Needs you", task: nil) : nil
-        }
-        let word =
-            switch item.kind {
-            case .ask: "🙋 Needs you"
-            case .result: "✅ Done"
-            case .stop: "⏸️ Stopped"
-            }
-        return EventHead(word: word, task: store.task(id))
+    /// The item's word ("🙋 Needs you", "✅ Done", "⏸️ Stopped", "🙋 Asked"), the same as on the Mac.
+    private func eventHead(_ item: ItemInfo) -> EventHead {
+        EventHead(
+            word: itemWord(kind: item.kind, settled: item.settled != nil, emoji: store.useEmoji),
+            task: message.taskId.flatMap { store.task($0) }
+        )
     }
 }
 
@@ -79,6 +80,7 @@ struct EventHead {
 }
 
 /// The channel agent's avatar and header ("Garden agent · 🙋 Needs you · Task"), then its content.
+/// `name` is the whole agent name from the shared words; `place` is "in 🌱 Garden".
 struct AgentBlock<Content: View>: View {
     let emoji: String
     let name: String
@@ -105,9 +107,9 @@ struct AgentBlock<Content: View>: View {
 
     private var header: some View {
         HStack(spacing: 4) {
-            Text("\(name) agent").font(.subheadline.weight(.semibold))
-            if let place, event == nil {
-                Text("in \(place)").font(.caption).foregroundStyle(.secondary)
+            Text(name).font(.subheadline.weight(.semibold))
+            if let place {
+                Text(place).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             if let event {
                 Text("· \(event.word)").font(.caption).foregroundStyle(.secondary)
@@ -116,6 +118,7 @@ struct AgentBlock<Content: View>: View {
                     Button(task.title) { openTask(task.id) }
                         .font(.caption.weight(.medium))
                         .lineLimit(1)
+                        .layoutPriority(1)
                         .buttonStyle(.plain)
                         .foregroundStyle(Palette.accent)
                 }
@@ -139,6 +142,8 @@ private struct ItemBody: View {
 
     var body: some View {
         let task = message.taskId.flatMap { store.task($0) }
+        // Once acted on, the item is one line, as on the Mac: its head and what came of it.
+        if item.settled == nil {
         VStack(alignment: .leading, spacing: 8) {
             switch item.kind {
             case .ask:
@@ -186,6 +191,7 @@ private struct ItemBody: View {
             RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(item.kind == .ask && item.live ? Palette.needsYou.opacity(0.6) : .clear)
         )
+        }
         if let settled = item.settled {
             Text(settled)
                 .font(.footnote)
@@ -194,7 +200,7 @@ private struct ItemBody: View {
         }
         if let id = message.taskId {
             HStack(spacing: 16) {
-                if task?.closed != true {
+                if task?.closed != true, item.settled == nil {
                     Button("↩ Reply") { actions.replyTo(id) }
                 }
                 Button("Details ›") { actions.openTask(id) }
@@ -328,12 +334,17 @@ struct TaskLink: View {
 
     var body: some View {
         Button(action: open) {
+            // As on the Mac: the state, the title, what it is doing now, then its steps.
             HStack(spacing: 6) {
-                Text(task.stateEmoji)
-                Text(task.title).lineLimit(1)
-                Spacer()
-                Text(task.stateLabel).font(.caption).foregroundStyle(Palette.color(task.state))
+                Text(task.stateEmoji).opacity(task.closed ? 0.5 : 1)
+                Text(task.title).fontWeight(.medium).lineLimit(1).layoutPriority(1)
+                Text("· \(task.line)").foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 4)
+                if let steps = task.stepsShort {
+                    Text("\(steps) ›").font(.caption).foregroundStyle(.secondary)
+                }
             }
+            .font(.subheadline)
             .padding(10)
             .background(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(.separator)))
             .contentShape(Rectangle())
@@ -384,26 +395,22 @@ struct ThreadLine: View {
     let message: MessageInfo
     /// Opens a file sent with the message, from the task's channel folder.
     var open: (DocumentInfo) -> Void = { _ in }
-
-    /// The same names as the Mac's task view.
-    private var who: String {
-        switch message.writer {
-        case .you: return "You"
-        case .worker: return "Worker"
-        case .coordinator: return "Channel agent"
-        case .activity: return ""
-        }
-    }
+    /// An activity line inside an unfolded "▸ Activity" run: "✓ Ran the tests", as on the Mac.
+    var inFold = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             if message.writer != .activity {
-                Text(who)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                // The writer's name from the shared words, and how long ago, as on the Mac.
+                HStack(spacing: 6) {
+                    Text(message.who).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(ago(thenMs: message.atMs, nowMs: Store.nowMs))
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
             }
             if !message.text.isEmpty {
-                Text(message.text)
+                Text(inFold ? activityLine(text: message.text) : message.text)
                     .font(message.writer == .activity ? .footnote : .body)
                     .foregroundStyle(message.writer == .activity ? .secondary : .primary)
                     .textSelection(.enabled)
@@ -420,9 +427,8 @@ struct PickedFile: Identifiable, Equatable {
     let name: String
     let data: Data
 
-    var isPicture: Bool {
-        ["png", "jpg", "jpeg", "gif", "webp"].contains((name as NSString).pathExtension.lowercased())
-    }
+    /// The same picture types the host sends as pictures.
+    var isPicture: Bool { HoomateCore.isPicture(name: name) }
 }
 
 /// The bottom box: text and Send, with an optional ＋ menu before the field and 📎 to attach

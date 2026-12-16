@@ -1715,14 +1715,16 @@ function itemHtml(m, ch, idx, ctx){
   if (m.k === 'ev' && m.kind === 'step') return '<div class="step">✓ ' + esc(m.text) + ' · ' + esc(t.title) + '</div>';
   if (m.k === 'ev'){
     var live = evLive(m), body = '', pin = { ask:'P11', done:'P12', stop:'P13' }[m.kind];
-    var head = '<span>·</span><span>' + EV_WORD[m.kind] + '</span><span>·</span><button class="tlink" data-act="open-task" data-id="' + t.id + '">' + esc(t.title) + '</button>';
+    var settledTxt = m.res || (!live && m.kind === 'ask' ? 'Moved on' : '');
+    // An answered ask says Asked; once acted on, the item folds to its head and what came of it.
+    var word = (m.kind === 'ask' && settledTxt) ? '🙋 Asked' : EV_WORD[m.kind];
+    var head = '<span>·</span><span>' + word + '</span><span>·</span><button class="tlink" data-act="open-task" data-id="' + t.id + '">' + esc(t.title) + '</button>';
     if (m.kind === 'ask') body = '<div class="evbox ask">' + askBlock(t, m.ask || {}, live, ctx.sh, 'feed') + '</div>';
     else if (m.kind === 'done') body = '<div class="evbox">' + esc(m.text) + chipsHtml(t.docs) + (live ? '<div class="acts"><button class="btn" data-act="close" data-id="' + t.id + '">' + E('✅') + 'Close task</button></div>' : '') + '</div>';
     else body = '<div class="evbox">' + esc(m.text) + (live ? '<div class="acts"><button class="btn pri" data-act="resume" data-id="' + t.id + '">Resume</button><button class="btn" data-act="restart" data-id="' + t.id + '">Restart</button></div>' : '') + '</div>';
-    var settledTxt = m.res || (!live && m.kind === 'ask' ? 'Moved on' : '');
-    return '<div class="ag" data-pin="' + pin + '">' + avatar(ch) + '<div class="bd">' + agentHead(ch, head, m.at, ctx.showCh) + body +
+    return '<div class="ag" data-pin="' + pin + '">' + avatar(ch) + '<div class="bd">' + agentHead(ch, head, m.at, ctx.showCh) + (settledTxt ? '' : body) +
       (settledTxt ? '<div class="settled">' + esc(settledTxt) + '</div>' : '') +
-      '<div class="evf">' + (t.closed ? '' : '<button data-act="reply-to" data-id="' + t.id + '">↩ Reply</button>') + '<button data-act="open-task" data-id="' + t.id + '">Details ›</button></div></div></div>';
+      '<div class="evf">' + (t.closed || settledTxt ? '' : '<button data-act="reply-to" data-id="' + t.id + '">↩ Reply</button>') + '<button data-act="open-task" data-id="' + t.id + '">Details ›</button></div></div></div>';
   }
   return '';
 }

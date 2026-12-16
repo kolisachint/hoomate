@@ -27,10 +27,8 @@ pub fn render(task: &Task, channel: &str, thread: &[Message]) -> String {
         let _ = writeln!(s, "\n## Thread\n");
         for m in thread {
             let who = match m.author {
-                Author::You => "You",
-                Author::Coordinator => "Coordinator",
-                Author::Worker => "Worker",
                 Author::Activity => "·",
+                a => hoomate_core::words::author_name(a),
             };
             let _ = writeln!(s, "- **{who}**: {}", m.text.replace('\n', "\n  "));
         }

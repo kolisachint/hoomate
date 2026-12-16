@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use hoomate_client::{Client, Event, Pairing, Status};
 use hoomate_core::sidebar::{Badge, NodeId, RowKind, SidebarState};
-use hoomate_core::{Workspace, feed, palette, shown, sidebar};
+use hoomate_core::{Workspace, feed, palette, shown, sidebar, words};
 use hoomate_protocol::{
     self as model, AskMode, Author, ClientMessage, OptionStyle, Place, TaskState,
 };
@@ -224,6 +224,63 @@ pub struct TaskInfo {
     pub failure: Option<String>,
     /// The files on the task's newest result, each a chip that opens the document viewer.
     pub documents: Vec<DocumentInfo>,
+    /// The colour its state is drawn in (the same as on the Mac).
+    pub tone: TaskTone,
+    /// What a task row says after the title: the step it is on, its ask, why it stopped.
+    pub line: String,
+    /// "2/5", the steps done, for a task row; None without a plan.
+    pub steps_short: Option<String>,
+    /// "Progress · 2 of 5", over the task's steps.
+    pub progress: String,
+    /// What the task's reply field says.
+    pub reply_hint: String,
+    /// The card at the top of the task (its ask, its stop or its result), or None while it works.
+    pub card: Option<TaskCardInfo>,
+    /// Whether "Documents so far" shows the files of its newest result.
+    pub documents_so_far: bool,
+}
+
+/// The colour a task's state is drawn in, decided in the shared core.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum TaskTone {
+    /// Closed, or stopped by the person.
+    Muted,
+    NeedsYou,
+    Working,
+    /// Stopped by a failure.
+    Failed,
+    Done,
+}
+
+impl From<words::Tone> for TaskTone {
+    fn from(t: words::Tone) -> Self {
+        match t {
+            words::Tone::Muted => TaskTone::Muted,
+            words::Tone::NeedsYou => TaskTone::NeedsYou,
+            words::Tone::Working => TaskTone::Working,
+            words::Tone::Failed => TaskTone::Failed,
+            words::Tone::Done => TaskTone::Done,
+        }
+    }
+}
+
+/// Which card sits at the top of a task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CardType {
+    /// 🙋 The ask, with its buttons.
+    Ask,
+    /// ⏸️ The stop, with Resume and Restart.
+    Stop,
+    /// ✅ The result, with Close task, or Reopen once closed.
+    Done,
+}
+
+/// The card at the top of a task: which one, its title, and for a stop its reason.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TaskCardInfo {
+    pub kind: CardType,
+    pub title: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -238,6 +295,8 @@ pub enum Writer {
 pub struct MessageInfo {
     pub id: String,
     pub writer: Writer,
+    /// "You", "Worker", "Channel agent" (empty for activity): the name on a thread line.
+    pub who: String,
     pub text: String,
     pub at_ms: i64,
     /// In a channel feed: the task this message is about.
@@ -365,6 +424,71 @@ pub struct HoomateClient {
 #[uniffi::export]
 pub fn document_name(path: String) -> String {
     hoomate_core::document::file_name(&path)
+}
+
+/// The word after the agent's name on a feed item: "🙋 Needs you", "✅ Done", "⏸️ Stopped", or
+/// the word alone without emoji; "🙋 Asked" once an ask is answered. The same words as the Mac's
+/// feed.
+#[uniffi::export]
+pub fn item_word(kind: ItemType, settled: bool, emoji: bool) -> String {
+    words::item_word(
+        match kind {
+            ItemType::Ask => model::ItemKind::Ask,
+            ItemType::Result => model::ItemKind::Result,
+            ItemType::Stop => model::ItemKind::Stop,
+        },
+        settled,
+        emoji,
+    )
+    .to_string()
+}
+
+/// The connection in words: "Connected", "Connecting…", "Offline: …", "Refused: …".
+#[uniffi::export]
+pub fn conn_line(state: ConnState) -> String {
+    let status = match state {
+        ConnState::Connecting => Status::Connecting,
+        ConnState::Connected { host } => Status::Connected { host },
+        ConnState::Offline { reason } => Status::Offline { reason },
+        ConnState::Refused { reason } => Status::Refused { reason },
+    };
+    status.line()
+}
+
+/// A group as the lists name it, "🗂️ Name" when none is picked.
+#[uniffi::export]
+pub fn group_label(emoji: String, name: String) -> String {
+    words::group_label(&emoji, &name)
+}
+
+/// A channel as the lists name it, "📁 Name" when none is picked.
+#[uniffi::export]
+pub fn channel_label(emoji: String, name: String) -> String {
+    words::channel_label(&emoji, &name)
+}
+
+/// Whether a file goes to the agent as a picture.
+#[uniffi::export]
+pub fn is_picture(name: String) -> bool {
+    hoomate_core::attach::is_picture(&name)
+}
+
+/// One unfolded activity line: "✓ Ran the tests".
+#[uniffi::export]
+pub fn activity_line(text: String) -> String {
+    words::activity_line(&text)
+}
+
+/// What an empty feed says (Needs you, or a channel).
+#[uniffi::export]
+pub fn empty_feed(needs_you: bool) -> String {
+    words::empty_feed(needs_you).to_string()
+}
+
+/// What a channel's message field says: "Message Garden…", or "Reply to the task…".
+#[uniffi::export]
+pub fn composer_hint(channel_name: String, replying: bool) -> String {
+    words::composer_hint(&channel_name, replying)
 }
 
 /// True for a file the Markdown viewer draws (`.md`, `.markdown`, `.mdx`).
@@ -800,6 +924,21 @@ pub(crate) fn task_info(ws: &Workspace, t: &model::Task) -> TaskInfo {
         queued: t.queued,
         failure: t.failure.clone(),
         documents: task_documents(ws, t),
+        tone: words::tone(t).into(),
+        line: words::task_line(t),
+        steps_short: words::steps_short(t),
+        progress: feed::progress_label(t),
+        reply_hint: words::reply_hint(t).to_string(),
+        card: words::task_card(t).map(|c| TaskCardInfo {
+            kind: match c.kind {
+                words::CardKind::Ask => CardType::Ask,
+                words::CardKind::Stop => CardType::Stop,
+                words::CardKind::Done => CardType::Done,
+            },
+            title: c.title.to_string(),
+            reason: c.reason,
+        }),
+        documents_so_far: words::shows_documents_so_far(t),
     }
 }
 
@@ -873,6 +1012,7 @@ pub(crate) fn infos(
                 Author::Worker => Writer::Worker,
                 Author::Activity => Writer::Activity,
             },
+            who: words::author_name(m.author).to_string(),
             text: shown::text(ws, m).into_owned(),
             at_ms: m.at,
             card: m.task_id.as_ref().is_some_and(|t| seen.insert(t.clone())),
