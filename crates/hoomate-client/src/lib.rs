@@ -207,13 +207,29 @@ fn set_status(s: &Shared, status: Status) {
 
 fn run(s: Arc<Shared>) {
     let mut backoff = Duration::from_secs(1);
+    let mut resync = false;
     while !s.stopped.load(Ordering::SeqCst) {
-        set_status(&s, Status::Connecting);
+        if !resync {
+            set_status(&s, Status::Connecting);
+        }
+        resync = false;
         let started = Instant::now();
         match session(&s) {
             Ok(Ended::Refused(reason)) => {
                 set_status(&s, Status::Refused { reason });
                 return;
+            }
+            Ok(Ended::Resync) => {
+                *lock(&s.writer) = None;
+                // A gap right after a fresh snapshot means the host is in trouble: wait then.
+                if started.elapsed() < Duration::from_secs(2) {
+                    sleep_unless_stopped(&s, backoff);
+                    backoff = (backoff * 2).min(Duration::from_secs(15));
+                } else {
+                    backoff = Duration::from_secs(1);
+                }
+                resync = true;
+                continue;
             }
             Ok(Ended::Closed) => set_status(
                 &s,
@@ -250,6 +266,8 @@ fn sleep_unless_stopped(s: &Shared, d: Duration) {
 
 enum Ended {
     Closed,
+    /// A change came out of order: reconnect at once for a fresh snapshot.
+    Resync,
     Refused(String),
 }
 
@@ -339,8 +357,9 @@ fn session(s: &Shared) -> io::Result<Ended> {
             HostMessage::Changed { rev, change } => {
                 let applied = lock(&s.workspace).apply(rev, change);
                 if applied.is_err() {
-                    // A missed change: start over with a fresh snapshot.
-                    return Ok(Ended::Closed);
+                    // A missed change: start over at once with a fresh snapshot. The apps keep
+                    // showing what they have meanwhile, and never read as offline for it.
+                    return Ok(Ended::Resync);
                 }
                 (s.listener)(Event::Changed);
             }

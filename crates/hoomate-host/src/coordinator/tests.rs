@@ -1400,3 +1400,61 @@ fn boot_drops_old_command_lines_from_the_checklist() {
         .collect();
     assert_eq!(texts, ["Find trains"]);
 }
+
+#[test]
+fn a_task_can_start_in_another_folder_named_in_full() {
+    let dir = std::env::temp_dir().join(format!("hoomate-repo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let repo = dir.to_string_lossy().to_string();
+    let (mut h, eng) = host();
+    let c = home(&h);
+    ask(&mut h, &c, "Build and test hoomate");
+    let _ = turn(&eng);
+
+    // A folder that is not there is refused, so the agent asks instead of searching the disk.
+    let (text, ok) = call(
+        &mut h,
+        &eng,
+        &c,
+        tools::TASK_START,
+        json!({"title": "Build", "brief": "build it", "folder": "/no/such/folder"}),
+    );
+    assert!(!ok);
+    assert!(text.contains("do not search the disk"), "{text}");
+    assert!(h.store.ws.tasks().is_empty());
+
+    let (_, ok) = call(
+        &mut h,
+        &eng,
+        &c,
+        tools::TASK_START,
+        json!({"title": "Build", "brief": "build it", "folder": format!("{repo}/")}),
+    );
+    assert!(ok);
+    let t = h.store.ws.tasks()[0].clone();
+    assert_eq!(t.folder, repo);
+    // Its worker, and every reply to it, runs in that folder.
+    assert_eq!(h.task_folder(&t), repo);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_task_folder_is_made_absolute() {
+    let tmp = std::env::temp_dir();
+    let home = Some(tmp.clone().into_os_string());
+    let t = tmp.to_string_lossy().trim_end_matches('/').to_string();
+    assert_eq!(task_folder_arg("~", home.clone()), Ok(t.clone()));
+    assert_eq!(task_folder_arg(&format!(" {t}/ "), home.clone()), Ok(t));
+    assert!(task_folder_arg("github/hoomate", home.clone()).is_err());
+    assert!(task_folder_arg("~/surely-not-a-folder-here", home).is_err());
+    assert!(task_folder_arg("~", None).is_err());
+}
+
+#[test]
+fn a_worker_in_another_folder_gets_full_paths_to_sent_files() {
+    assert_eq!(
+        files_for("/repo", "/w/c/", &["a.png".to_string()]),
+        ["/w/c/a.png"]
+    );
+    assert_eq!(files_for("", "/w/c", &["a.png".to_string()]), ["a.png"]);
+}

@@ -1,8 +1,8 @@
-//! The hoomate client and the shared tree, exported to Swift through UniFFI (proc-macro mode).
+//! The hoomate client and the shared sidebar, exported to Swift through UniFFI (proc-macro mode).
 //!
 //! The iPhone app (`ios/`) links `HoomateCore.xcframework` built from this crate and imports the
 //! Swift module `HoomateCore` generated into `ios/Generated/` (`scripts/build-ios-core.sh`). The
-//! connection, the workspace and the tree rows are the same code the desktop app runs
+//! connection, the workspace and the sidebar rows are the same code the desktop app runs
 //! (`hoomate-client`, `hoomate-core`); Swift only draws.
 //!
 //! Every call is cheap and returns plain records: the app reads again when its listener hears
@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use hoomate_client::{Client, Event, Pairing, Status};
-use hoomate_core::tree::{self, Filter, NodeId, RowKind, TreeState};
+use hoomate_core::sidebar::{Badge, NodeId, RowKind, SidebarState};
 use hoomate_core::{Workspace, feed, palette, sidebar};
 use hoomate_protocol::{
     self as model, AskMode, Author, ClientMessage, OptionStyle, Place, TaskState,
@@ -123,26 +123,41 @@ impl From<TaskState> for TaskStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum RowType {
     Home,
+    NeedsYou,
     Group,
     Channel,
     Task,
-    Done,
+    /// The "N closed" row of a channel.
+    Closed,
 }
 
-/// One row of the tree, as `hoomate_core::tree::rows` gives it.
+/// One row of the sidebar, as `hoomate_core::sidebar::rows` gives it: the same rows, in the
+/// same order and with the same counts, as the Mac and Linux apps draw.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct TreeRow {
-    /// Stable across updates: "home", "group:<id>", "channel:<id>", "task:<id>", "done:<id>".
+pub struct SidebarRow {
+    /// Stable across updates: "home", "needs-you", "group:<id>", "channel:<id>",
+    /// "task:<id>", "closed:<id>".
     pub key: String,
     pub row_type: RowType,
-    /// The group, channel or task id (empty for Home).
+    /// The group, channel or task id (the channel's for "N closed"; empty for Home and
+    /// Needs you).
     pub id: String,
+    /// The row's emoji, or a task's state emoji. Empty for "N closed".
+    pub emoji: String,
     pub label: String,
+    /// 0 for Home, Needs you and groups, 1 for channels and Home's tasks, 2 for tasks.
     pub depth: u8,
+    /// `Some(folded)` for a row that folds.
+    pub fold: Option<bool>,
+    /// Asks that wait on the person (amber).
+    pub asks: u32,
+    /// Open tasks (grey), shown when there are no asks.
+    pub open: u32,
     /// The task's state, for a task row.
     pub state: Option<TaskStatus>,
-    pub badge: u32,
-    /// The channel the row opens (None for a group).
+    /// A closed task (drawn dimmed), or a shown "N closed" row.
+    pub closed: bool,
+    /// The channel the row opens (None for a group and Needs you).
     pub channel_id: Option<String>,
 }
 
@@ -454,10 +469,17 @@ impl HoomateClient {
         })
     }
 
-    /// The tree, top down. `folded` holds row keys ("group:<id>", "channel:<id>", "home").
-    pub fn tree(&self, needs_you_only: bool, folded: Vec<String>) -> Vec<TreeRow> {
+    /// The sidebar, top down: the rows the Mac and Linux apps draw. `folded` holds row keys
+    /// ("home", "group:<id>", "channel:<id>"); `show_closed` holds the channel ids whose
+    /// closed tasks show; `hide_tasks` is Settings › Show tasks in sidebar turned off.
+    pub fn sidebar_rows(
+        &self,
+        folded: Vec<String>,
+        show_closed: Vec<String>,
+        hide_tasks: bool,
+    ) -> Vec<SidebarRow> {
         self.client
-            .with_workspace(|ws| tree_rows(ws, needs_you_only, &folded))
+            .with_workspace(|ws| sidebar_rows(ws, &folded, &show_closed, hide_tasks))
     }
 
     /// The command palette's rows for `query`: channels, tasks and `commands`, best first.
@@ -624,16 +646,19 @@ fn count(n: usize) -> u32 {
 fn key(id: &NodeId) -> String {
     match id {
         NodeId::Home => "home".to_string(),
+        NodeId::NeedsYou => "needs-you".to_string(),
         NodeId::Group(g) => format!("group:{g}"),
         NodeId::Channel(c) => format!("channel:{c}"),
         NodeId::Task(t) => format!("task:{t}"),
-        NodeId::Done(c) => format!("done:{c}"),
+        NodeId::Closed(c) => format!("closed:{c}"),
     }
 }
 
 fn node(key: &str) -> Option<NodeId> {
-    if key == "home" {
-        return Some(NodeId::Home);
+    match key {
+        "home" => return Some(NodeId::Home),
+        "needs-you" => return Some(NodeId::NeedsYou),
+        _ => {}
     }
     let (kind, id) = key.split_once(':')?;
     let id = id.to_string();
@@ -641,42 +666,65 @@ fn node(key: &str) -> Option<NodeId> {
         "group" => Some(NodeId::Group(id)),
         "channel" => Some(NodeId::Channel(id)),
         "task" => Some(NodeId::Task(id)),
-        "done" => Some(NodeId::Done(id)),
+        "closed" => Some(NodeId::Closed(id)),
         _ => None,
     }
 }
 
-fn tree_rows(ws: &Workspace, needs_you_only: bool, folded: &[String]) -> Vec<TreeRow> {
-    let st = TreeState {
-        filter: if needs_you_only {
-            Filter::NeedsYou
-        } else {
-            Filter::All
-        },
+fn sidebar_rows(
+    ws: &Workspace,
+    folded: &[String],
+    show_closed: &[String],
+    hide_tasks: bool,
+) -> Vec<SidebarRow> {
+    let st = SidebarState {
         folded: folded.iter().filter_map(|k| node(k)).collect(),
-        ..TreeState::default()
+        show_closed: show_closed.iter().cloned().collect(),
+        selected: None,
+        hide_tasks,
     };
-    tree::rows(ws, &st)
+    sidebar::rows(ws, &st)
         .into_iter()
         .map(|r| {
-            let channel_id = r.channel_id(ws);
-            let (row_type, id, state) = match (&r.kind, &r.id) {
-                (RowKind::Task(s), NodeId::Task(t)) => {
-                    (RowType::Task, t.clone(), Some((*s).into()))
+            let home = || ws.home().map(|c| c.id.clone());
+            let (row_type, id, state, closed, channel_id) = match (&r.kind, &r.id) {
+                (RowKind::Home, _) => (RowType::Home, String::new(), None, false, home()),
+                (RowKind::NeedsYou, _) => (RowType::NeedsYou, String::new(), None, false, None),
+                (RowKind::Group, NodeId::Group(g)) => {
+                    (RowType::Group, g.clone(), None, false, None)
                 }
-                (RowKind::Group, NodeId::Group(g)) => (RowType::Group, g.clone(), None),
-                (RowKind::Channel, NodeId::Channel(c)) => (RowType::Channel, c.clone(), None),
-                (RowKind::Done { .. }, NodeId::Done(c)) => (RowType::Done, c.clone(), None),
-                _ => (RowType::Home, String::new(), None),
+                (RowKind::Channel, NodeId::Channel(c)) => {
+                    (RowType::Channel, c.clone(), None, false, Some(c.clone()))
+                }
+                (RowKind::Task { state, closed }, NodeId::Task(t)) => (
+                    RowType::Task,
+                    t.clone(),
+                    Some((*state).into()),
+                    *closed,
+                    ws.task(t).map(|t| t.channel_id.clone()),
+                ),
+                (RowKind::Closed { shown, .. }, NodeId::Closed(c)) => {
+                    (RowType::Closed, c.clone(), None, *shown, Some(c.clone()))
+                }
+                _ => (RowType::Home, String::new(), None, false, None),
             };
-            TreeRow {
+            let (asks, open) = match r.badge {
+                Badge::None => (0, 0),
+                Badge::Amber(n) => (count(n), 0),
+                Badge::Grey(n) => (0, count(n)),
+            };
+            SidebarRow {
                 key: key(&r.id),
                 row_type,
                 id,
+                emoji: r.emoji,
                 label: r.label,
                 depth: r.depth,
+                fold: r.fold,
+                asks,
+                open,
                 state,
-                badge: count(r.badge),
+                closed,
                 channel_id,
             }
         })
@@ -852,6 +900,7 @@ mod tests {
             failure: None,
             named_by_you: false,
             started_by: None,
+            folder: String::new(),
         };
         let group = |id: &str| model::Group {
             id: id.into(),
@@ -883,10 +932,11 @@ mod tests {
     fn keys_round_trip() {
         for id in [
             NodeId::Home,
+            NodeId::NeedsYou,
             NodeId::Group("g1".into()),
             NodeId::Channel("c1".into()),
             NodeId::Task("t1".into()),
-            NodeId::Done("c1".into()),
+            NodeId::Closed("c1".into()),
         ] {
             assert_eq!(node(&key(&id)), Some(id));
         }
@@ -894,16 +944,35 @@ mod tests {
     }
 
     #[test]
+    fn the_iphone_draws_the_desktop_sidebar() {
+        let ws = sample();
+        let rows = sidebar_rows(&ws, &[], &[], false);
+        let desktop = sidebar::rows(&ws, &SidebarState::default());
+        assert_eq!(rows.len(), desktop.len());
+        for (a, b) in rows.iter().zip(&desktop) {
+            assert_eq!(a.key, key(&b.id));
+            assert_eq!(a.label, b.label);
+            assert_eq!(a.depth, b.depth);
+        }
+    }
+
+    #[test]
     fn folded_channels_hide_their_tasks() {
         let ws = sample();
-        let all = tree_rows(&ws, false, &[]);
+        let all = sidebar_rows(&ws, &[], &[], false);
         let channels: Vec<String> = all
             .iter()
             .filter(|r| r.row_type == RowType::Channel)
             .map(|r| r.key.clone())
             .collect();
-        let folded = tree_rows(&ws, false, &channels);
+        let folded = sidebar_rows(&ws, &channels, &[], false);
         assert!(folded.len() < all.len());
+        assert!(
+            folded
+                .iter()
+                .filter(|r| r.row_type == RowType::Channel)
+                .all(|r| r.fold == Some(true))
+        );
         assert!(
             folded
                 .iter()
@@ -912,14 +981,14 @@ mod tests {
     }
 
     #[test]
-    fn needs_you_lists_only_waiting_tasks() {
+    fn hidden_tasks_keep_the_counts() {
         let ws = sample();
-        let rows = tree_rows(&ws, true, &[]);
+        let rows = sidebar_rows(&ws, &[], &[], true);
         assert!(
             rows.iter()
-                .filter(|r| r.row_type == RowType::Task)
-                .all(|r| r.state == Some(TaskStatus::NeedsYou))
+                .all(|r| r.row_type != RowType::Task || r.depth == 1)
         );
+        assert!(rows.iter().any(|r| r.asks > 0 || r.open > 0));
     }
 
     #[test]

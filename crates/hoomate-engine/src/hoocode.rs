@@ -17,7 +17,7 @@
 //! sessions is open. The next message reopens the session with `thread/resume`, as after a
 //! restart, so nothing is lost but the memory and the process.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -147,11 +147,50 @@ struct Book {
     calls: HashMap<String, (String, Value)>,
     /// task id -> when its session last did something.
     used: HashMap<String, Instant>,
+    /// task id -> when its running turn last sent an event: silence, not age, tells a stuck
+    /// turn from a long one (the stall timer in hoobot).
+    heard: HashMap<String, Instant>,
+    /// Turns interrupted because they went silent: task id -> (the reason the task stops with,
+    /// or `None` when a new turn takes over at once, and when the interrupt was sent).
+    unstick: HashMap<String, (Option<String>, Instant)>,
+    /// Turns given up on without their end (they would not stop): task id -> turn ids. Their
+    /// late end is not news, whatever runs by then.
+    let_go: HashMap<String, HashSet<String>>,
 }
 
 impl Book {
     fn touch(&mut self, task_id: &str) {
         self.used.insert(task_id.to_string(), Instant::now());
+    }
+
+    /// How long a task's running turn has said nothing, or `None` when nothing runs or the turn
+    /// rightly waits (on the person's answer, or on one of hoomate's own tools).
+    fn silent_for(&self, task_id: &str, now: Instant) -> Option<Duration> {
+        if !self.turns.contains_key(task_id)
+            || self.asks.values().any(|o| o.task == task_id)
+            || self.calls.values().any(|(owner, _)| owner == task_id)
+        {
+            return None;
+        }
+        // The later of the turn's last event and the last thing sent to it (an answer, a steer):
+        // a turn that just got its answer is not silent.
+        let since = match (self.heard.get(task_id), self.used.get(task_id)) {
+            (Some(h), Some(u)) => (*h).max(*u),
+            (Some(t), None) | (None, Some(t)) => *t,
+            (None, None) => return None,
+        };
+        Some(now.saturating_duration_since(since))
+    }
+
+    /// Forgets a running turn without waiting for its end.
+    fn let_go(&mut self, task_id: &str) {
+        if let Some(turn) = self.turns.remove(task_id) {
+            self.let_go
+                .entry(task_id.to_string())
+                .or_default()
+                .insert(turn);
+        }
+        self.heard.remove(task_id);
     }
 
     /// Open sessions with nothing running or waiting that were last used before `before`.
@@ -173,6 +212,9 @@ impl Book {
         }
         self.turns.remove(task_id);
         self.used.remove(task_id);
+        self.heard.remove(task_id);
+        self.unstick.remove(task_id);
+        self.let_go.remove(task_id);
         // Its open asks and tool calls belong to the old thread: nothing can answer them now.
         self.asks.retain(|_, o| o.task != task_id);
         self.calls.retain(|_, (owner, _)| owner != task_id);
@@ -187,6 +229,24 @@ impl Book {
 
 /// How long a session may sit idle before it is closed.
 pub const IDLE_AFTER: Duration = Duration::from_secs(30 * 60);
+
+/// A running turn that sends no event for this long is stopped, so a task never hangs
+/// silently: it shows Stopped with [`STALLED`], and a reply goes on in the same session.
+pub const TURN_STALL: Duration = Duration::from_secs(10 * 60);
+
+/// Words sent to a running turn that has been silent this long restart the turn with them, so
+/// they are not stuck behind a step that may never end.
+pub const STEER_STALL: Duration = Duration::from_secs(2 * 60);
+
+/// How long an interrupted turn may take to end before the engine stops waiting for it.
+const INTERRUPT_GRACE: Duration = Duration::from_secs(30);
+
+/// Why a silent turn was stopped.
+pub const STALLED: &str = "No progress for 10 minutes, so I stopped. Reply to go on.";
+
+/// The activity line when new words restart a silent turn.
+pub const RESTARTED: &str =
+    "The last step stopped making progress, so I started again with your new message.";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -261,6 +321,11 @@ pub struct HoocodeEngine {
     servers: HashMap<String, Server>,
     spawner: Spawner,
     idle_after: Duration,
+    /// [`TURN_STALL`], [`STEER_STALL`] and how long a replaced turn may take to end (shorter
+    /// in tests).
+    turn_stall: Duration,
+    steer_stall: Duration,
+    interrupt_wait: Duration,
     /// The version the last hoocode started reported, if it said.
     hoocode: Option<(String, (u32, u32, u32))>,
 }
@@ -312,8 +377,20 @@ impl HoocodeEngine {
             servers: HashMap::new(),
             spawner,
             idle_after: IDLE_AFTER,
+            turn_stall: TURN_STALL,
+            steer_stall: STEER_STALL,
+            interrupt_wait: Duration::from_secs(5),
             hoocode: None,
         }
+    }
+
+    /// Gives up on silent turns after `turn` and restarts silent ones on new words after
+    /// `steer`, instead of [`TURN_STALL`] and [`STEER_STALL`] (tests).
+    pub fn stalls(mut self, turn: Duration, steer: Duration) -> Self {
+        self.turn_stall = turn;
+        self.steer_stall = steer;
+        self.interrupt_wait = Duration::from_millis(500);
+        self
     }
 
     /// Closes sessions after `idle` instead of [`IDLE_AFTER`].
@@ -370,18 +447,34 @@ impl HoocodeEngine {
     fn start_turn(&mut self, task_id: &str, text: &str) -> Result<(), EngineError> {
         let (thread, folder) = self.thread_of(task_id)?;
         let conn = self.server(&folder)?;
-        let running = lock(&self.book).turns.get(task_id).cloned();
+        let (running, silent) = {
+            let b = lock(&self.book);
+            (
+                b.turns.get(task_id).cloned(),
+                b.silent_for(task_id, Instant::now()),
+            )
+        };
         let input = json!([{"type": "text", "text": text}]);
         if let Some(turn) = running {
-            let steered = conn.request(
-                "turn/steer",
-                json!({"threadId": thread, "input": input, "expectedTurnId": turn}),
-            );
-            if steered.is_ok() {
-                lock(&self.book).touch(task_id);
-                return Ok(());
+            if silent.is_some_and(|s| s >= self.steer_stall) {
+                // The turn has said nothing for a while: a steer would wait behind a step that
+                // may never end. Stop it and start over with these words.
+                self.interrupt_quietly(&conn, task_id, &thread, &turn);
+                let _ = self.events.send(EngineEvent::Did {
+                    task_id: task_id.to_string(),
+                    text: RESTARTED.into(),
+                });
+            } else {
+                let steered = conn.request(
+                    "turn/steer",
+                    json!({"threadId": thread, "input": input, "expectedTurnId": turn}),
+                );
+                if steered.is_ok() {
+                    lock(&self.book).touch(task_id);
+                    return Ok(());
+                }
+                // The turn ended meanwhile: start the next one.
             }
-            // The turn ended meanwhile: start the next one.
         }
         let r = conn
             .request("turn/start", json!({"threadId": thread, "input": input}))
@@ -390,12 +483,105 @@ impl HoocodeEngine {
         if let Some(id) = r.pointer("/turn/id").and_then(Value::as_str) {
             b.turns.insert(task_id.to_string(), id.to_string());
         }
+        b.heard.insert(task_id.to_string(), Instant::now());
         b.touch(task_id);
         Ok(())
     }
 }
 
 impl HoocodeEngine {
+    /// Interrupts a silent turn that a new turn replaces at once, and waits a little for it to
+    /// end, so its end does not stop the task. A turn that will not end is let go: its late end
+    /// no longer matches the running turn and is ignored.
+    fn interrupt_quietly(&self, conn: &Connection, task_id: &str, thread: &str, turn: &str) {
+        lock(&self.book)
+            .unstick
+            .insert(task_id.to_string(), (None, Instant::now()));
+        let _ = conn.request(
+            "turn/interrupt",
+            json!({"threadId": thread, "turnId": turn}),
+        );
+        let until = Instant::now() + self.interrupt_wait;
+        while Instant::now() < until {
+            if lock(&self.book).turns.get(task_id).map(String::as_str) != Some(turn) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut b = lock(&self.book);
+        b.unstick.remove(task_id);
+        if b.turns.get(task_id).map(String::as_str) == Some(turn) {
+            b.let_go(task_id);
+        }
+    }
+
+    /// Stops turns that have been silent for [`TURN_STALL`]: the task then shows Stopped with
+    /// [`STALLED`]. A turn that does not end within [`INTERRUPT_GRACE`] of its interrupt (its
+    /// app-server hangs) is let go, and the task stops all the same.
+    fn stop_stalled(&mut self) {
+        let now = Instant::now();
+        let (stalled, gave_up): (Vec<(String, String, String)>, Vec<String>) = {
+            let mut b = lock(&self.book);
+            let mut gave_up = Vec::new();
+            let late: Vec<String> = b
+                .unstick
+                .iter()
+                .filter(|(_, (_, at))| now.saturating_duration_since(*at) >= INTERRUPT_GRACE)
+                .map(|(t, _)| t.clone())
+                .collect();
+            for t in late {
+                if let Some((Some(_), _)) = b.unstick.remove(&t)
+                    && b.turns.contains_key(&t)
+                {
+                    b.let_go(&t);
+                    gave_up.push(t);
+                }
+            }
+            let stalled = b
+                .turns
+                .iter()
+                .filter(|(t, _)| !b.unstick.contains_key(*t))
+                .filter(|(t, _)| b.silent_for(t, now).is_some_and(|s| s >= self.turn_stall))
+                .filter_map(|(t, turn)| {
+                    let (thread, _) = b.threads.get(t)?;
+                    Some((t.clone(), thread.clone(), turn.clone()))
+                })
+                .collect();
+            (stalled, gave_up)
+        };
+        for task_id in gave_up {
+            let _ = self.events.send(EngineEvent::Finished {
+                task_id,
+                result: Err(STALLED.into()),
+            });
+        }
+        for (task_id, thread, turn) in stalled {
+            lock(&self.book)
+                .unstick
+                .insert(task_id.clone(), (Some(STALLED.into()), now));
+            let sent = self.thread_of(&task_id).and_then(|(_, folder)| {
+                let conn = self.server(&folder)?;
+                conn.request(
+                    "turn/interrupt",
+                    json!({"threadId": thread, "turnId": turn}),
+                )
+                .map(|_| ())
+                .map_err(EngineError)
+            });
+            if sent.is_err() {
+                // hoocode cannot even be asked: let the turn go now.
+                let mut b = lock(&self.book);
+                b.unstick.remove(&task_id);
+                b.let_go(&task_id);
+                drop(b);
+                let _ = self.events.send(EngineEvent::Finished {
+                    task_id,
+                    result: Err(STALLED.into()),
+                });
+            }
+        }
+    }
+
     fn take_ask(&mut self, task_id: &str, ask_id: &str) -> Result<Open, EngineError> {
         let mut b = lock(&self.book);
         let open = b
@@ -643,16 +829,20 @@ fn models_from(r: &Value) -> Vec<ModelChoice> {
 fn role_instructions(brief: &TaskBrief) -> String {
     match brief.role {
         Role::Worker => format!(
-            "You are the worker for one hoomate task, \"{}\". Work in this folder. \
+            "You are the worker for one hoomate task, \"{}\". Your working folder is {}: work \
+             there and use absolute paths. If the work is clearly not in this folder (it is empty \
+             or holds another project), do not search the disk for it: ask the person which folder \
+             to use, in one short question, and stop. \
              Before you use any other tool, call TodoWrite with your plan: three to seven steps, \
              each a few plain words the person would understand (\"Read the order list\", not a \
              command or a file path). Call TodoWrite again to mark each step done as you finish \
              it, even for a small task. The person sees only that plan, not your commands. When \
              you need the person, ask one short question and stop.",
-            brief.title
+            brief.title, brief.folder
         ),
         Role::Coordinator => format!(
             "You are hoomate's channel agent for the channel \"{}\". The person talks to you here. \
+             This channel's folder is {}. \
              Answer questions and small asks yourself, in a few plain sentences. You may read files \
              in this folder, but you cannot change anything. When the person wants real work done \
              (changing files, research that takes many steps, anything that runs for a while), \
@@ -662,8 +852,10 @@ fn role_instructions(brief: &TaskBrief) -> String {
              with task_message instead of starting a new task; use task_stop and task_rename when \
              asked. A task's questions and results reach the person in the channel by themselves, \
              so don't repeat them. When the person has to choose, ask with your question tool, \
-             give the options and mark the one you would pick as recommended.",
-            brief.title
+             give the options and mark the one you would pick as recommended. When the work is in \
+             another folder than this channel's, give task_start that folder's absolute path and \
+             write absolute paths in the brief.",
+            brief.title, brief.folder
         ),
     }
 }
@@ -768,6 +960,7 @@ impl Engine for HoocodeEngine {
     }
 
     fn close_idle(&mut self) {
+        self.stop_stalled();
         let Some(before) = Instant::now().checked_sub(self.idle_after) else {
             return;
         };
@@ -822,6 +1015,8 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
             let Some(task_id) = task_of(&params) else {
                 return;
             };
+            // Any event counts as progress, so a long but busy turn is never taken for a stuck one.
+            lock(book).heard.insert(task_id.clone(), Instant::now());
             match method.as_str() {
                 "turn/started" => {
                     if let Some(id) = params.pointer("/turn/id").and_then(Value::as_str) {
@@ -847,15 +1042,45 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                     }
                 }
                 "turn/completed" => {
-                    {
+                    let done = params.pointer("/turn/id").and_then(Value::as_str);
+                    let (current, unstick) = {
                         let mut b = lock(book);
-                        b.turns.remove(&task_id);
+                        // The end of a turn that was let go: not news, whatever runs now.
+                        let gone = done.is_some_and(|d| {
+                            b.let_go.get_mut(&task_id).is_some_and(|set| set.remove(d))
+                        });
+                        let running = b.turns.get(&task_id).map(String::as_str);
+                        let current =
+                            !gone && (done.is_none() || running.is_none() || running == done);
+                        let unstick = if current {
+                            b.turns.remove(&task_id);
+                            b.heard.remove(&task_id);
+                            b.unstick.remove(&task_id).map(|(why, _)| why)
+                        } else {
+                            None
+                        };
                         b.touch(&task_id);
+                        (current, unstick)
+                    };
+                    if !current {
+                        return;
                     }
                     let status = params
                         .pointer("/turn/status")
                         .and_then(Value::as_str)
                         .unwrap_or("completed");
+                    match unstick {
+                        // Stopped to start over with new words: the next turn carries on.
+                        Some(None) => return,
+                        Some(Some(why)) if status == "interrupted" => {
+                            send(EngineEvent::Finished {
+                                task_id,
+                                result: Err(why),
+                            });
+                            return;
+                        }
+                        _ => {}
+                    }
                     let result = match status {
                         "completed" => Ok(()),
                         "interrupted" => Err("stopped".to_string()),
@@ -1391,6 +1616,204 @@ mod tests {
             EngineEvent::Finished {
                 task_id: "t1".into(),
                 result: Err("hoocode stopped".into())
+            }
+        );
+    }
+
+    /// Starts task t1 in /w with turn u1 running.
+    fn running(
+        eng: HoocodeEngine,
+        events: &mpsc::Receiver<EngineEvent>,
+        servers: &mpsc::Receiver<Fake>,
+    ) -> (HoocodeEngine, Fake) {
+        let mut eng = eng;
+        let starter = thread::spawn(move || {
+            let r = eng.send(TaskBrief {
+                task_id: "t1".into(),
+                folder: "/w".into(),
+                prompt: "go".into(),
+                ..Default::default()
+            });
+            (eng, r)
+        });
+        let server = servers.recv_timeout(Duration::from_secs(5)).unwrap();
+        let handle = serve(
+            server,
+            vec![
+                ("initialize", json!({})),
+                ("initialized", json!(null)),
+                ("thread/start", json!({"thread":{"id":"th1"}})),
+                ("turn/start", json!({"turn":{"id":"u1"}})),
+            ],
+        );
+        let (eng, r) = starter.join().unwrap();
+        r.unwrap();
+        let server = handle.join().unwrap();
+        assert!(matches!(
+            events.recv().unwrap(),
+            EngineEvent::Started { .. }
+        ));
+        (eng, server)
+    }
+
+    fn turn_ended(server: &mut Fake, turn: &str, status: &str) {
+        server.send(
+            json!({"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"th1",
+            "turn":{"id":turn,"items":[],"status":status}}}),
+        );
+    }
+
+    #[test]
+    fn a_silent_turn_is_stopped_and_the_task_says_why() {
+        let (eng, events, servers) = engine();
+        let eng = eng.stalls(Duration::ZERO, Duration::from_secs(3600));
+        let (mut eng, mut server) = running(eng, &events, &servers);
+        let stopper = thread::spawn(move || {
+            eng.close_idle();
+            eng
+        });
+        let req = server.next();
+        assert_eq!(req["method"], "turn/interrupt");
+        assert_eq!(req["params"]["turnId"], "u1");
+        server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{}}));
+        let _eng = stopper.join().unwrap();
+        turn_ended(&mut server, "u1", "interrupted");
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            EngineEvent::Finished {
+                task_id: "t1".into(),
+                result: Err(STALLED.into())
+            }
+        );
+    }
+
+    #[test]
+    fn a_turn_that_talks_is_not_stopped() {
+        let (eng, events, servers) = engine();
+        let eng = eng.stalls(Duration::from_secs(3600), Duration::from_secs(3600));
+        let (mut eng, mut server) = running(eng, &events, &servers);
+        eng.close_idle();
+        // A reply steers the running turn; nothing was interrupted.
+        let replier = thread::spawn(move || {
+            let r = eng.send(TaskBrief {
+                task_id: "t1".into(),
+                folder: "/w".into(),
+                prompt: "also this".into(),
+                ..Default::default()
+            });
+            (eng, r)
+        });
+        let req = server.next();
+        assert_eq!(req["method"], "turn/steer");
+        server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{"turnId":"u1"}}));
+        replier.join().unwrap().1.unwrap();
+    }
+
+    #[test]
+    fn a_late_answer_does_not_read_as_silence() {
+        let (eng, events, servers) = engine();
+        let eng = eng.stalls(Duration::from_millis(300), Duration::from_millis(300));
+        let (mut eng, mut server) = running(eng, &events, &servers);
+        server.send(json!({"jsonrpc":"2.0","id":7,"method":"item/fileChange/requestApproval",
+            "params":{"threadId":"th1","turnId":"u1","itemId":"i2","startedAtMs":1,"reason":"Write a.md"}}));
+        let EngineEvent::Asks { ask, .. } = events.recv().unwrap() else {
+            panic!("expected an ask")
+        };
+        // A pending ask is waiting, not silence.
+        thread::sleep(Duration::from_millis(400));
+        eng.close_idle();
+        eng.answer("t1", &ask.id, APPROVE).unwrap();
+        assert_eq!(server.next()["id"], 7);
+        // Just answered: neither stopped nor restarted.
+        let replier = thread::spawn(move || {
+            eng.close_idle();
+            let r = eng.send(TaskBrief {
+                task_id: "t1".into(),
+                folder: "/w".into(),
+                prompt: "and b.md".into(),
+                ..Default::default()
+            });
+            (eng, r)
+        });
+        let req = server.next();
+        assert_eq!(req["method"], "turn/steer");
+        server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{"turnId":"u1"}}));
+        replier.join().unwrap().1.unwrap();
+    }
+
+    #[test]
+    fn new_words_restart_a_silent_turn() {
+        let (eng, events, servers) = engine();
+        let eng = eng.stalls(Duration::from_secs(3600), Duration::ZERO);
+        let (mut eng, mut server) = running(eng, &events, &servers);
+        let replier = thread::spawn(move || {
+            let r = eng.send(TaskBrief {
+                task_id: "t1".into(),
+                folder: "/w".into(),
+                prompt: "use ~/github/hoomate".into(),
+                ..Default::default()
+            });
+            (eng, r)
+        });
+        let req = server.next();
+        assert_eq!(req["method"], "turn/interrupt");
+        server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{}}));
+        turn_ended(&mut server, "u1", "interrupted");
+        let req = server.next();
+        assert_eq!(req["method"], "turn/start");
+        assert_eq!(req["params"]["input"][0]["text"], "use ~/github/hoomate");
+        server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{"turn":{"id":"u2"}}}));
+        let (_eng, r) = replier.join().unwrap();
+        r.unwrap();
+        // The task hears that it started over, and the old turn's end did not stop it.
+        assert_eq!(
+            events.recv().unwrap(),
+            EngineEvent::Did {
+                task_id: "t1".into(),
+                text: RESTARTED.into()
+            }
+        );
+        turn_ended(&mut server, "u2", "completed");
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            EngineEvent::Finished {
+                task_id: "t1".into(),
+                result: Ok(())
+            }
+        );
+    }
+
+    #[test]
+    fn the_late_end_of_a_let_go_turn_is_ignored() {
+        let (eng, events, servers) = engine();
+        let eng = eng.stalls(Duration::from_secs(3600), Duration::ZERO);
+        let (mut eng, mut server) = running(eng, &events, &servers);
+        let replier = thread::spawn(move || {
+            let r = eng.send(TaskBrief {
+                task_id: "t1".into(),
+                folder: "/w".into(),
+                prompt: "again".into(),
+                ..Default::default()
+            });
+            (eng, r)
+        });
+        // hoocode takes the interrupt but the old turn never ends in time.
+        let req = server.next();
+        assert_eq!(req["method"], "turn/interrupt");
+        server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{}}));
+        let req = server.next();
+        assert_eq!(req["method"], "turn/start");
+        // The old turn ends at last, before the new one is even known.
+        turn_ended(&mut server, "u1", "interrupted");
+        server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{"turn":{"id":"u2"}}}));
+        replier.join().unwrap().1.unwrap();
+        assert!(matches!(events.recv().unwrap(), EngineEvent::Did { .. }));
+        turn_ended(&mut server, "u2", "completed");
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            EngineEvent::Finished {
+                task_id: "t1".into(),
+                result: Ok(())
             }
         );
     }

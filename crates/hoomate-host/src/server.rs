@@ -220,6 +220,9 @@ fn core(mut host: Host, rx: Receiver<Input>, name: String) {
     for input in rx {
         match input {
             Input::Join { client, out } => {
+                // Changes not yet sent go to the others first: the snapshot below already holds
+                // them, and sent after it they would read to the new client as a gap.
+                flush(&mut host, &mut clients);
                 let welcome = HostMessage::Welcome {
                     protocol: PROTOCOL_VERSION,
                     host: name.clone(),
@@ -249,25 +252,30 @@ fn core(mut host: Host, rx: Receiver<Input>, name: String) {
             Input::EngineFailed { task_id, error } => host.engine_failed(&task_id, &error),
             Input::Quit => break,
         }
-        let changes = host.store.drain();
-        if changes.is_empty() {
-            continue;
-        }
-        if let Err(e) = host.store.save() {
-            log(&format!("could not save: {e}"));
-        }
-        for (rev, change) in changes {
-            let m = HostMessage::Changed { rev, change };
-            clients.retain(|c| c.send(m.clone()).is_ok());
-        }
+        flush(&mut host, &mut clients);
     }
     let _ = host.store.save();
+}
+
+/// Saves and sends the changes made since the last flush, in order.
+fn flush(host: &mut Host, clients: &mut Vec<Sender<HostMessage>>) {
+    let changes = host.store.drain();
+    if changes.is_empty() {
+        return;
+    }
+    if let Err(e) = host.store.save() {
+        log(&format!("could not save: {e}"));
+    }
+    for (rev, change) in changes {
+        let m = HostMessage::Changed { rev, change };
+        clients.retain(|c| c.send(m.clone()).is_ok());
+    }
 }
 
 /// Finds the channel's folder on the core thread, then reads the file on a short thread of its
 /// own, so a slow disk never holds up the core.
 fn open_document(host: &Host, channel_id: String, path: String, out: Sender<HostMessage>) {
-    let Some(folder) = host.store.ws.channel(&channel_id).map(|c| c.folder.clone()) else {
+    let Some(channel_folder) = host.store.ws.channel(&channel_id).map(|c| c.folder.clone()) else {
         let _ = out.send(HostMessage::DocumentRefused {
             channel_id,
             path,
@@ -275,11 +283,24 @@ fn open_document(host: &Host, channel_id: String, path: String, out: Sender<Host
         });
         return;
     };
+    // A task that works in another folder names its files by their full path: they open from
+    // that task's folder.
+    let (folder, rel) = host
+        .store
+        .ws
+        .tasks_in(&channel_id)
+        .filter(|t| !t.folder.is_empty())
+        .find_map(|t| {
+            let rest = path.strip_prefix(t.folder.trim_end_matches('/'))?;
+            let rest = rest.strip_prefix('/')?;
+            Some((t.folder.clone(), rest.to_string()))
+        })
+        .unwrap_or((channel_folder, path.clone()));
     let _ = thread::Builder::new()
         .name("hoomate-document".into())
         .spawn(move || {
             use crate::documents::Opened;
-            let m = match crate::documents::open(std::path::Path::new(&folder), &path) {
+            let m = match crate::documents::open(std::path::Path::new(&folder), &rel) {
                 Ok(Opened::Text(text)) => HostMessage::Document {
                     channel_id,
                     path,

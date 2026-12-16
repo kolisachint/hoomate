@@ -134,7 +134,7 @@ pub fn note(paths: &[String]) -> String {
     }
     let mut out = String::from(
         "<attachments>\nThe person sent these files with this message. They are saved in this \
-         channel's folder; open them with your read tool:\n",
+         channel's folder (a full path says where); open them with your read tool:\n",
     );
     for p in paths {
         out.push_str("- ");

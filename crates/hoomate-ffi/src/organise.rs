@@ -1,9 +1,9 @@
-//! Reorganising the tree from the iPhone: each row's menu, add, rename, emoji, move, drag and
+//! Reorganising the sidebar from the iPhone: each row's menu, add, rename, emoji, move, drag and
 //! drop, and remove. Thin wrappers: the rules and the requests come from
 //! `hoomate_core::reorganise`, so the iPhone offers exactly what the Mac and Linux apps offer.
 //!
-//! A row is named by the same key the tree gives (`TreeRow::key`): "group:<id>",
-//! "channel:<id>" or "task:<id>". Home and the "N done" rows have no menu.
+//! A row is named by the same key the sidebar gives (`SidebarRow::key`): "group:<id>",
+//! "channel:<id>" or "task:<id>". Home, Needs you and the "N closed" rows have no menu.
 //!
 //! A call that the rules refuse before sending returns `HoomateError::Refused`. A request the
 //! host refuses comes back through `ClientListener::on_refused`.
@@ -126,7 +126,7 @@ pub fn clean_emoji(emoji: String) -> Option<String> {
 }
 
 fn organise_node(key: &str) -> Option<Node> {
-    Node::from_tree(&node(key)?)
+    Node::from_sidebar(&node(key)?)
 }
 
 fn group_info(ws: &Workspace, g: &hoomate_protocol::Group) -> GroupInfo {

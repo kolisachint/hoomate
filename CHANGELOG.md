@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed: the Mac and iPhone show the same things, and stuck tasks recover (2026-12-16)
+- The iPhone no longer lists archived groups, and Needs you and Home no longer show asks and
+  results from archived channels on either app.
+- A device joining while the laptop was busy no longer flashes Offline and reconnects.
+- A task can work in another folder than its channel's; the agent is told its folder and asks
+  where the work is instead of searching the disk.
+- A task whose agent goes quiet for 10 minutes stops and says why; a new message to a task
+  quiet for 2 minutes starts it over with that message.
+
 ### Changed: plain agent to-dos and no code on the main screens, prototype v6.0 (2026-12-15)
 - A task's checklist is now the agent's own plan of 3 to 7 steps in plain words, ticked as it
   goes; commands and file changes fold into **Activity · N steps**.

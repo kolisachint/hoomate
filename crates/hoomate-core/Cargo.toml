@@ -1,6 +1,6 @@
 [package]
 name = "hoomate-core"
-description = "The client core shared by the desktop and iOS apps: the workspace a client holds, the sidebar tree and its keyboard moves (no window, no network)"
+description = "The client core shared by the desktop and iOS apps: the workspace a client holds, the sidebar rows both apps draw and their keyboard moves (no window, no network)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
