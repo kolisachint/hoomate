@@ -357,6 +357,14 @@ pub fn task_result<'a>(ws: &'a Workspace, t: &Task) -> Option<(&'a Message, &'a 
         })
 }
 
+/// The words of a done task's card, the same on both apps: its newest result as the person sees
+/// it ([`shown::text`]), else its summary.
+pub fn result_words(ws: &Workspace, t: &Task) -> String {
+    task_result(ws, t)
+        .map(|(m, _)| shown::text(ws, m).into_owned())
+        .unwrap_or_else(|| t.summary.clone())
+}
+
 /// "Progress · 2 of 5", the label over a task's steps.
 pub fn progress_label(t: &Task) -> String {
     let done = t.steps.iter().filter(|s| s.done).count();

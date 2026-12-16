@@ -52,14 +52,11 @@ pub fn prose(text: &str) -> Cow<'_, str> {
     strip(text, None)
 }
 
-/// An opening fence, CommonMark's way: three or more backticks or tildes, indented by at most
-/// three spaces; a backtick fence's info string holds no backtick. Gives the fence's character
-/// and length.
+/// An opening fence, CommonMark's way: three or more backticks or tildes; a backtick fence's
+/// info string holds no backtick. Gives the fence's character and length. Any indent counts, as
+/// a fence inside a list item is indented by the item.
 fn fence_open(line: &str) -> Option<(char, usize)> {
-    let t = line.trim_start_matches(' ');
-    if line.len() - t.len() > 3 {
-        return None;
-    }
+    let t = line.trim_start();
     let c = t.chars().next().filter(|c| *c == '`' || *c == '~')?;
     let n = t.chars().take_while(|x| *x == c).count();
     if n < 3 || (c == '`' && t[n..].contains('`')) {
@@ -71,6 +68,7 @@ fn fence_open(line: &str) -> Option<(char, usize)> {
 /// Whether `line` closes a fence of `n` `c`s: as many or more of them, and nothing else.
 fn fence_close(line: &str, (c, n): (char, usize)) -> bool {
     let t = line.trim_matches(|x: char| x == ' ' || x == '\r');
+    let t = t.trim_start();
     t.chars().count() >= n && t.chars().all(|x| x == c)
 }
 
@@ -252,6 +250,15 @@ mod tests {
     fn a_closing_fence_can_be_longer_but_not_another_kind() {
         let t = "```\na\n~~~\nb\n`````\nAfter.";
         assert_eq!(without_code(t), format!("{CODE_LEFT_OUT}\nAfter."));
+    }
+
+    #[test]
+    fn a_fence_in_a_list_item_goes_too() {
+        let t = "Steps:\n\n1. Run:\n\n    ```sh\n    rm -rf x\n    ```\n2. Done.";
+        assert_eq!(
+            without_code(t),
+            format!("Steps:\n\n1. Run:\n\n{CODE_LEFT_OUT}\n2. Done.")
+        );
     }
 
     #[test]

@@ -46,8 +46,8 @@ struct TaskScreen: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(RoundedRectangle(cornerRadius: 10).fill(Color(.secondarySystemBackground)))
                     }
-                    // No summary line here: it holds the worker's newest words, which Final
-                    // answer keeps back until the turn ends (the Mac shows none either).
+                    // No summary line here, as on the Mac: it holds the worker's newest words, which
+                    // Final answer keeps back until the turn ends. The Done card shows the result.
                     stateCard(task)
                     if !task.steps.isEmpty {
                         progress(task)
@@ -115,6 +115,9 @@ struct TaskScreen: View {
             .accessibilityIdentifier("task.stopped")
         case .done:
             Card(title: task.closed ? "✅ Closed" : "✅ Done · ready to review", color: Palette.done) {
+                if !task.result.isEmpty {
+                    Text(task.result).textSelection(.enabled)
+                }
                 if !task.documents.isEmpty {
                     DocumentChips(documents: task.documents) { open($0, of: task) }
                 }

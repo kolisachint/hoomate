@@ -209,6 +209,9 @@ pub struct TaskInfo {
     /// A finished task the person closed: it folds away in the tree.
     pub closed: bool,
     pub summary: String,
+    /// A done task's card words: its result as the person sees it, else its summary (as the
+    /// Mac shows them).
+    pub result: String,
     pub ask: Option<AskInfo>,
     pub steps: Vec<StepInfo>,
     /// The command that opens the hidden hoocode session in its TUI (session integration is
@@ -781,6 +784,7 @@ pub(crate) fn task_info(ws: &Workspace, t: &model::Task) -> TaskInfo {
         state_emoji: sidebar::state_emoji(t.state).to_string(),
         state_label: sidebar::state_label(t).to_string(),
         summary: t.summary.clone(),
+        result: feed::result_words(ws, t),
         ask: t.ask.as_ref().map(ask_info),
         steps: feed::checklist(t)
             .into_iter()

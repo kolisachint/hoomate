@@ -1153,10 +1153,9 @@ impl Host {
             EngineEvent::Said { task_id, text } => {
                 if let Some(mut t) = self.task(&task_id) {
                     self.say(Place::Task(task_id.clone()), Author::Worker, &text, None);
-                    // Words that were only code keep the last summary.
-                    if let Some(summary) = summary_of(&text) {
-                        t.summary = summary;
-                    }
+                    // Words that were only code leave no summary, so a result made of them reads
+                    // "<title> is done." rather than older in-between words.
+                    t.summary = summary_of(&text).unwrap_or_else(|| "Working on it.".into());
                     self.put(t);
                 }
             }

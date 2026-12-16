@@ -136,11 +136,13 @@ impl Hoomate {
         let open_ask =
             feed::open_ask(&self.ws, self.task.as_deref(), &entries).map(|(_, a)| a.id.clone());
         let mut list: Vec<AnyElement> = Vec::new();
+        let every_step = shown::every_step(&self.ws);
         let mut i = 0;
         while i < entries.len() {
             let e = &entries[i];
-            // A run of tool activity folds to "▸ Activity · N steps".
-            if e.message.author == Author::Activity {
+            // With every step, a run of tool activity folds to "▸ Activity · N steps". With final
+            // answers only, the few plain lines left stand alone.
+            if e.message.author == Author::Activity && every_step {
                 let start = i;
                 while i < entries.len()
                     && entries[i].message.author == Author::Activity
@@ -439,8 +441,16 @@ impl Hoomate {
         let t = self.theme;
         let m = e.message;
         match m.author {
-            // Folded by the caller into "▸ Activity · N steps".
-            Author::Activity => None,
+            // With every step the caller folds these into "▸ Activity · N steps"; alone, one
+            // quiet line, as on the iPhone.
+            Author::Activity => Some(
+                div()
+                    .pl(px(44.))
+                    .text_xs()
+                    .text_color(t.muted)
+                    .child(m.text.clone())
+                    .into_any_element(),
+            ),
             Author::You => {
                 let to = m.task_id.as_ref().and_then(|id| self.ws.task(id));
                 let files = self.sent_files(i, e.channel, m.task_id.as_deref(), &m.attachments, cx);

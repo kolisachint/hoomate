@@ -16,8 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A task's in-between words stay back until the worker's turn ends.
 - In Final answer, agents are told to answer in a few plain sentences; workers name files
   instead of showing code, and the channel agent says it in words or starts a task.
-- Task summaries never carry code. The iPhone task page no longer shows the summary line the
-  Mac does not show.
+- Task summaries never carry code. The iPhone task page drops its summary line and shows the
+  result on the Done card, as the Mac does. In Final answer, plain notices stand alone on both
+  apps instead of folding into "Activity".
 
 ### Fixed: the Mac and iPhone show the same things, and stuck tasks recover (2026-12-16)
 - The iPhone no longer lists archived groups, and Needs you and Home no longer show asks and

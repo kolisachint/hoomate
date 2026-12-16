@@ -138,7 +138,7 @@ impl HoomateClient {
                 })
                 .collect()
             };
-            fold_feed(list)
+            fold_feed(list, shown::every_step(ws))
         })
     }
 
@@ -280,10 +280,13 @@ fn entries(ws: &Workspace, list: Vec<feed::Entry<'_>>) -> Vec<FeedEntry> {
 }
 
 /// Folds each run of plain activity lines (no item on them) into one block.
-fn fold_feed(list: Vec<FeedEntry>) -> Vec<FeedBlock> {
+/// Runs of activity fold into one block, with every step only: with final answers the few plain
+/// lines left stand alone (as on the Mac).
+fn fold_feed(list: Vec<FeedEntry>, every_step: bool) -> Vec<FeedBlock> {
     let mut out: Vec<FeedBlock> = Vec::new();
     for e in list {
-        let activity = e.message.writer == Writer::Activity && e.message.item.is_none();
+        let activity =
+            every_step && e.message.writer == Writer::Activity && e.message.item.is_none();
         match out.last_mut() {
             Some(last) if activity && last.activity => last.entries.push(e),
             _ => out.push(FeedBlock {
@@ -585,13 +588,16 @@ mod tests {
                 attachments: vec![],
             },
         };
-        let blocks = fold_feed(vec![
-            line("a", Writer::You),
-            line("b", Writer::Activity),
-            line("c", Writer::Activity),
-            line("d", Writer::Coordinator),
-            line("e", Writer::Activity),
-        ]);
+        let blocks = fold_feed(
+            vec![
+                line("a", Writer::You),
+                line("b", Writer::Activity),
+                line("c", Writer::Activity),
+                line("d", Writer::Coordinator),
+                line("e", Writer::Activity),
+            ],
+            true,
+        );
         let shape: Vec<(&str, bool, &str, usize)> = blocks
             .iter()
             .map(|b| {

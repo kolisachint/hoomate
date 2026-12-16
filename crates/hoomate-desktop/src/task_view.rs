@@ -101,10 +101,11 @@ impl Hoomate {
                 )
             }
             TaskState::Done => {
-                let (text, docs) = self
+                let text = feed::result_words(&self.ws, task);
+                let docs = self
                     .result_of(task)
-                    .map(|(s, d)| (s.to_string(), d.to_vec()))
-                    .unwrap_or_else(|| (task.summary.clone(), Vec::new()));
+                    .map(|(_, d)| d.to_vec())
+                    .unwrap_or_default();
                 let id = task.id.clone();
                 let closed = task.closed;
                 Some(
@@ -316,7 +317,7 @@ impl Hoomate {
         for (i, b) in feed::thread(
             &messages,
             shown::every_step(&self.ws),
-            task.state == TaskState::Working,
+            shown::working(&self.ws, &Place::Task(task.id.clone())),
         )
         .iter()
         .enumerate()
