@@ -46,12 +46,18 @@ pub const SECTIONS: [(&str, &str, &str, Shows); 9] = [
 
 /// The keyboard shortcuts the Mac app takes, with their words: the macOS keys, the keys
 /// elsewhere, and what they do.
-pub const KEYS: [(&str, &str, &str); 12] = [
+pub const KEYS: [(&str, &str, &str); 14] = [
     ("⌘K", "Ctrl K", "Search and commands"),
     ("⌘J", "Ctrl J", "Needs you, and back"),
     ("⌘\\", "Ctrl \\", "Hide or show the sidebar"),
     ("⇧⌘\\", "Ctrl Shift \\", "Hide or show the task pane"),
-    ("⌘]", "Ctrl ]", "Hide the channel beside an open task"),
+    ("⌘[", "Alt ←", "Back to the place before"),
+    ("⌘]", "Alt →", "Forward again"),
+    (
+        "⌥⌘\\",
+        "Ctrl Alt \\",
+        "Hide the channel beside an open task",
+    ),
     ("⌘1", "Ctrl 1", "Go to the sidebar"),
     ("⌘N", "Ctrl N", "Write in this channel"),
     ("⇧⌘N", "Ctrl Shift N", "New channel"),

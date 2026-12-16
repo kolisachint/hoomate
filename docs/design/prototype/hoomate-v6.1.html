@@ -371,6 +371,9 @@ body.notes-open .stage{right:440px}
 .icomp .cbox{border-radius:21px;display:flex;align-items:flex-end;gap:6px;padding:4px}
 .icomp textarea{font-size:16px;padding:6px 0;max-height:96px}
 .icomp .send{width:32px;height:32px;padding:0;border-radius:16px;justify-content:center;margin:0}
+.icomp .hidekb{display:none;width:32px;height:32px;align-items:center;justify-content:center;color:var(--muted);flex:none;margin-left:auto}
+.icomp.typing.empty .hidekb{display:flex}
+.icomp.typing.empty .send{display:none}
 .icomp .plus{width:32px;height:32px;display:flex;align-items:center;justify-content:center;color:var(--muted);flex:none}
 .icomp .mlbl{font-size:12px;color:var(--muted);padding:0 8px 4px}
 .isheet-scrim{position:absolute;inset:0;background:var(--scrim);z-index:10;display:flex;flex-direction:column;justify-content:flex-end;padding:8px 8px 30px}
@@ -434,6 +437,8 @@ window.addEventListener('unhandledrejection',function(e){show(String(e.reason));
 - **Mac and iPhone show the same workspace.** Archived groups and channels leave every list on both apps. The iPhone list is built from the same rows as the Mac sidebar.
 - **A task can work in another folder.** The channel agent names the folder in full. A worker asks which folder to use rather than searching the disk.
 - **Drag the side panes' widths (desktop).** Drag the inner edge of the sidebar or of the task pane; double click puts the default back. The sidebar takes 200 to 440 points, the task pane 320 to 760, and the channel between keeps 440. Each computer keeps its own widths. The iPhone keeps its system layout.
+- **Back and Forward on the desktop.** ‹ › in the channel's header (in the task's header while the channel is hidden), ⌘[ and ⌘] on the Mac, Alt ← and Alt → elsewhere, go through the places seen: the channel or Home and the open task. A closed or archived place is passed over. Hide the channel moves to ⌥⌘\\, next to the other pane keys.
+- **The iPhone keyboard comes and goes by itself.** Reply on an item brings the keyboard up with the cursor in the field. When the field takes the cursor, the feed scrolls to its newest line. While the field is empty, a ⌨︎ button in Send's place hides the keyboard, and dragging the feed down hides it too. Back closes it with the screen.
 - **A silent task recovers.** A turn that says nothing for 10 minutes stops and the task says why. New words to a task that stays silent for 2 minutes restart its turn.
 
 ## What changed in v6.0
@@ -565,7 +570,7 @@ Rules:
 - **Approvals:** the question in plain words. **Show details ›** opens the raw detail.
 - **Offline:** a line says "Offline. What you type stays here until the laptop is back." Send is off until the laptop is back.
 - **Pairing:** a new device opens on "Pair with your laptop". Paste the line from the laptop's Settings › Workstation › Pair a device.
-- **Task view (override):** opens on the right. The channel can hide (⌘]) so the task fills the window.
+- **Task view (override):** opens on the right. The channel can hide (⌥⌘\) so the task fills the window.
 - **Document viewer:** Read, Live and Source modes, outline, copy. The Inkuno renderer in the app.
 - **Settings window:** ⌘, opens it. Sections on the left, settings on the right.
 - **Command palette:** ⌘K for channels, tasks and commands.
@@ -575,7 +580,9 @@ Rules:
 | ⌘K | Search and commands |
 | ⌘J | Needs you, and back |
 | ⌘\ | Hide or show the sidebar |
-| ⌘] | Hide or show the channel |
+| ⌘[ | Back to the place before |
+| ⌘] | Forward again |
+| ⌥⌘\\ | Hide or show the channel |
 | ⌘N | Focus the composer |
 | ⌘R | Reply to the open task |
 | ⌘W | Close the task view |
@@ -1618,6 +1625,7 @@ var ICON = {
   chevR:'<svg class="i chv" viewBox="0 0 16 16"><path d="m6 3 5 5-5 5"/></svg>',
   back:'<svg class="i" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg>',
   x:'<svg class="i" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg>',
+  kbd:'<svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="11" rx="2"/><path d="M7 8h.01M11 8h.01M15 8h.01M8 12h8M9 18l3 3 3-3"/></svg>',
   search:'<svg class="i" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>',
   more:'<svg class="i" viewBox="0 0 16 16"><circle cx="3.5" cy="8" r=".9"/><circle cx="8" cy="8" r=".9"/><circle cx="12.5" cy="8" r=".9"/></svg>',
   moreL:'<svg class="i" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg>',
@@ -1845,7 +1853,7 @@ var SETTINGS = [
   { id:'about', emoji:'ℹ️', name:'About', items:[
     { label:'hoomate', type:'info', v:'0.1.12' }, { label:'hoocode', type:'info', v:'1.0.14' } ] }
 ];
-var KEYS = [['⌘K','Search and commands'],['⌘J','Needs you, and back'],['⌘\\','Hide or show the sidebar'],['⌘]','Hide or show the channel'],['⌘N','Focus the composer'],['⌘⇧N','New channel'],['⌘R','Reply to the open task'],['⌘W','Close the task view'],['⌘,','Settings'],['1 2 3','Answer the open ask'],['↑ ↓','Next or previous task'],['Esc','Close viewer, palette or menu']];
+var KEYS = [['⌘K','Search and commands'],['⌘J','Needs you, and back'],['⌘\\','Hide or show the sidebar'],['⌘[','Back to the place before'],['⌘]','Forward again'],['⌥⌘\\','Hide or show the channel'],['⌘N','Focus the composer'],['⌘⇧N','New channel'],['⌘R','Reply to the open task'],['⌘W','Close the task view'],['⌘,','Settings'],['1 2 3','Answer the open ask'],['↑ ↓','Next or previous task'],['Esc','Close viewer, palette or menu']];
 function secById(id){ return SETTINGS.filter(function(s){ return s.id === id; })[0]; }
 function settingDef(k){ var it = null; SETTINGS.forEach(function(s){ (s.items || []).forEach(function(x){ if (x.id === k) it = x; }); }); return it; }
 function applySettings(){
@@ -1948,10 +1956,10 @@ function sbTaskRows(c, ts, cl){
 function viewMeta(ch){ if (ch === 'needs') return { emoji:'🙋', name:'Needs you', desc:'Every open ask, from all channels' }; return D.channels[ch] || D.channels.home; }
 function dkChannel(){
   var u = UI.dk, c = viewMeta(u.ch), h = '';
-  h += '<div class="ph">' + (!u.sb ? lights() + '<button class="ib" data-act="toggle-sb" title="Show sidebar (⌘\\)">' + ICON.sidebar + '</button>' : '') +
+  h += '<div class="ph">' + (!u.sb ? lights() + '<button class="ib" data-act="toggle-sb" title="Show sidebar (⌘\\)">' + ICON.sidebar + '</button>' : '') + goBtns() +
     '<span class="grow trunc ttl" data-pin="P9">' + E(c.emoji) + esc(c.name) + '<span class="desc trunc">' + esc(c.desc || '') + '</span></span>' +
     (u.ch !== 'needs' && u.ch !== 'home' ? '<button class="ib" data-act="ch-settings" title="Channel settings">' + ICON.info + '</button>' : '') +
-    (u.task ? '<button class="ib" data-act="toggle-ch" title="Hide channel (⌘])">' + ICON.right + '</button>' : '') + '</div>';
+    (u.task ? '<button class="ib" data-act="toggle-ch" title="Hide channel (⌥⌘\\)">' + ICON.right + '</button>' : '') + '</div>';
   if (!D.online) h += '<div class="offbar">' + OFFLINE + '</div>';
   h += '<div class="feed" id="dkFeed">' + feedHtml(u.ch, u.task, 'dk') + '</div>';
   if (u.ch !== 'needs'){
@@ -1981,7 +1989,7 @@ function dkTask(){
   tp.hidden = !t; ch.hidden = !!t && !u.chPane; ch.classList.toggle('solo', !t); tp.classList.toggle('wide', !!t && !u.chPane); $('dkSb').hidden = !u.sb;
   if (!t){ tp.innerHTML = ''; dkTask.id = null; return; }
   var k = stateKey(t), h = '<div class="ph">';
-  if (!u.chPane) h += (!u.sb ? lights() + '<button class="ib" data-act="toggle-sb" title="Show sidebar">' + ICON.sidebar + '</button>' : '') + '<button class="ib" data-act="toggle-ch" title="Show channel (⌘])">' + ICON.right + '</button>';
+  if (!u.chPane) h += (!u.sb ? lights() + '<button class="ib" data-act="toggle-sb" title="Show sidebar">' + ICON.sidebar + '</button>' : '') + '<button class="ib" data-act="toggle-ch" title="Show channel (⌥⌘\\)">' + ICON.right + '</button>' + goBtns();
   h += '<span class="grow ttl">' + stIcon(k) + (isRen('task', t.id) ? renInput('task', t.id, t.title) : '<span class="trunc" data-act="rename-task" data-id="' + t.id + '" title="Double-click to rename">' + esc(t.title) + '</span>') + '</span>';
   if (t.state === 'working' || t.state === 'needs') h += '<button class="btn sm dan" data-act="stop" data-id="' + t.id + '">Stop</button>';
   if (!t.closed) h += '<button class="btn sm" data-act="close" data-id="' + t.id + '">Close task</button>';
@@ -2100,7 +2108,21 @@ function dkChannelsSettings(){
   if (arch.length) h += '<h3 style="font-size:13px;margin:6px 0 8px">Archived</h3><div class="sgrp">' + arch.map(function(c){ return '<div class="srow">' + E(D.channels[c].emoji) + '<span class="lb">' + esc(D.channels[c].name) + '</span><button class="btn sm" data-act="restore" data-id="' + c + '">Restore</button></div>'; }).join('') + '</div>';
   return h;
 }
-function dkRender(){ if (UI.dk.ch !== 'needs' && !liveChannel(UI.dk.ch)) UI.dk.ch = 'home'; dkSidebar(); dkChannel(); dkTask(); dkLayer(); placeRz(); }
+function dkRender(){ if (UI.dk.ch !== 'needs' && !liveChannel(UI.dk.ch)) UI.dk.ch = 'home'; histSeen(); dkSidebar(); dkChannel(); dkTask(); dkLayer(); placeRz(); }
+/* Back and Forward (⌘[ ⌘]) through the places seen: the middle view and the open task, as hoomate_core::nav::History. */
+var HIST = { here:null, back:[], fwd:[] };
+function histHere(){ return { ch:UI.dk.ch, task:UI.dk.task || null }; }
+function histSame(a, b){ return !!a && !!b && a.ch === b.ch && a.task === b.task; }
+function histSeen(){ var p = histHere(); if (!HIST.here){ HIST.here = p; return; } if (histSame(HIST.here, p)) return; HIST.back.push(HIST.here); if (HIST.back.length > 50) HIST.back.shift(); HIST.fwd = []; HIST.here = p; }
+function histGo(fwd){
+  var from = fwd ? HIST.fwd : HIST.back, to = fwd ? HIST.back : HIST.fwd, u = UI.dk;
+  while (from.length){
+    var p = from.pop(); to.push(HIST.here); HIST.here = p;
+    if ((p.ch === 'needs' || liveChannel(p.ch)) && (!p.task || D.tasks[p.task])){ u.ch = p.ch; u.task = p.task; u.viewer = null; if (!p.task) u.chPane = true; break; }
+  }
+  dkRender();
+}
+function goBtns(){ return '<button class="ib" data-act="go-back" title="Back (⌘[)"' + (HIST.back.length ? '' : ' style="opacity:.35"') + '>' + ICON.back + '</button><button class="ib" data-act="go-fwd" title="Forward (⌘])"' + (HIST.fwd.length ? '' : ' style="opacity:.35"') + '>' + ICON.chevR + '</button>'; }
 listeners.push(dkRender);
 
 function dkOpenTask(id){ var t = D.tasks[id]; if (!t) return; UI.dk.task = id; UI.dk.viewer = null; if (UI.dk.ch !== 'home' && UI.dk.ch !== 'needs' && UI.dk.ch !== t.ch) UI.dk.ch = t.ch; dkRender(); }
@@ -2151,7 +2173,7 @@ function act(sh, el, e){
     case 'reply-to':
       u.replyTo = id;
       if (sh === 'dk'){ if (u.ch === 'needs' || (u.ch !== 'home' && u.ch !== D.tasks[id].ch)) u.ch = D.tasks[id].ch; dkRender(); var ta = $('dkAsk'); if (ta) ta.focus(); }
-      else { var f = ipTop(); if (f.s !== 'ch') ipPush({ s:'ch', id:D.tasks[id].ch }); else ipRender(); }
+      else { var f = ipTop(); if (f.s !== 'ch') ipPush({ s:'ch', id:D.tasks[id].ch }); else ipRender(); var it = $('ipText'); if (it) it.focus(); }
       break;
     case 'reply-clear': u.replyTo = null; if (sh === 'dk') dkRender(); else ipRender(); break;
     case 'acts': u.acts[id] = !u.acts[id]; emit(); break;
@@ -2174,6 +2196,8 @@ function act(sh, el, e){
     case 'tfold': u.tshut[id] = !u.tshut[id]; dkRender(); break;
     case 'toggle-sb': u.sb = !u.sb; dkRender(); break;
     case 'toggle-ch': u.chPane = !u.chPane; dkRender(); break;
+    case 'go-back': histGo(false); break;
+    case 'go-fwd': histGo(true); break;
     case 'close-task': u.task = null; u.viewer = null; u.chPane = true; dkRender(); break;
     case 'vmode': u.vmode = el.dataset.m; if (sh === 'dk') dkTask(); else ipRender(); break;
     case 'outline': u.outline = !u.outline; dkTask(); break;
@@ -2312,8 +2336,10 @@ document.addEventListener('keydown', function(e){
   if (mod && k === 'k'){ e.preventDefault(); palOpen(); return; }
   if (mod && k === ','){ e.preventDefault(); u.settings = u.settings ? null : 'general'; u.setCh = null; dkRender(); return; }
   if (mod && k === 'j'){ e.preventDefault(); if (u.ch === 'needs') u.ch = u.prevCh || 'home'; else { u.prevCh = u.ch; u.ch = 'needs'; } dkRender(); return; }
+  if (mod && e.altKey && (k === '\\' || e.code === 'Backslash')){ e.preventDefault(); if (u.task){ u.chPane = !u.chPane; dkRender(); } return; }
   if (mod && (k === '\\' || e.code === 'Backslash')){ e.preventDefault(); u.sb = !u.sb; dkRender(); return; }
-  if (mod && (k === ']' || e.code === 'BracketRight')){ e.preventDefault(); if (u.task){ u.chPane = !u.chPane; dkRender(); } return; }
+  if (mod && (k === '[' || e.code === 'BracketLeft')){ e.preventDefault(); histGo(false); return; }
+  if (mod && (k === ']' || e.code === 'BracketRight')){ e.preventDefault(); histGo(true); return; }
   if (mod && e.shiftKey && k === 'n'){ e.preventDefault(); openNew('dk', 'channel'); return; }
   if (mod && k === 'n'){ e.preventDefault(); var ta = $('dkAsk'); if (ta) ta.focus(); return; }
   if (mod && k === 'r'){ e.preventDefault(); if (u.task){ u.viewer = null; dkTask(); $('dkReply').focus(); } return; }
@@ -2358,7 +2384,7 @@ function inav(title, sub, right, back, left){
 function icomposer(ch){
   var u = UI.ip, rt = u.replyTo && D.tasks[u.replyTo];
   return trayHtml(ch) + '<div class="icomp" data-pin="P16">' + (rt ? '<div class="replyto">↩ Replying to ' + stIcon(stateKey(rt)) + '<b class="trunc grow">' + esc(rt.title) + '</b><button data-act="reply-clear" aria-label="Cancel reply">' + ICON.x + '</button></div>' : (u.mode !== 'auto' ? '<div class="mlbl">' + esc(MODE_LABEL[u.mode]) + '</div>' : '<div class="mlbl">/task starts a task · /new starts fresh</div>')) + attRow('ip') +
-    '<div class="cbox"><button class="plus" data-act="ip-plus" aria-label="More" data-pin="P33">' + ICON.plusL + '</button><textarea id="ipText" rows="1" placeholder="' + esc(rt ? 'Reply to the task' : 'Message ' + (D.channels[ch] ? D.channels[ch].name : '')) + '"></textarea><button class="send" data-act="ip-send" aria-label="Send"' + (D.online ? '' : ' disabled') + '>' + ICON.up + '</button></div></div>';
+    '<div class="cbox"><button class="plus" data-act="ip-plus" aria-label="More" data-pin="P33">' + ICON.plusL + '</button><textarea id="ipText" rows="1" placeholder="' + esc(rt ? 'Reply to the task' : 'Message ' + (D.channels[ch] ? D.channels[ch].name : '')) + '"></textarea><button class="hidekb" data-act="ip-hidekb" aria-label="Hide keyboard">' + ICON.kbd + '</button><button class="send" data-act="ip-send" aria-label="Send"' + (D.online ? '' : ' disabled') + '>' + ICON.up + '</button></div></div>';
 }
 function ipWorkspace(){
   var u = UI.ip, h = '', edit = u.edit, emo = SET().emoji;
@@ -2399,7 +2425,7 @@ function ipTask(id){
   var t = D.tasks[id]; if (!t) return inav('Task', '', '', true) + '<div class="empty">This task is gone.</div>';
   var h = inav(esc(t.title), D.channels[t.ch].emoji + ' ' + D.channels[t.ch].name, '<button class="ac" data-act="menu" data-kind="task" data-id="' + t.id + '" aria-label="Task actions" data-pin="P25">' + ICON.moreL + '</button>', true);
   h += '<div class="ibody" id="ipBody">' + taskBody(t, 'ip') + '</div>';
-  h += '<div class="icomp"><div class="cbox"><span style="width:8px"></span><textarea id="ipText" rows="1" placeholder="' + (t.state === 'needs' && t.ask && t.ask.kind === 'question' ? 'Answer in your own words' : t.state === 'done' ? 'Ask for a change' : 'Message the worker') + '"></textarea><button class="send" data-act="ip-send" aria-label="Send"' + (D.online ? '' : ' disabled') + '>' + ICON.up + '</button></div></div>';
+  h += '<div class="icomp"><div class="cbox"><span style="width:8px"></span><textarea id="ipText" rows="1" placeholder="' + (t.state === 'needs' && t.ask && t.ask.kind === 'question' ? 'Answer in your own words' : t.state === 'done' ? 'Ask for a change' : 'Message the worker') + '"></textarea><button class="hidekb" data-act="ip-hidekb" aria-label="Hide keyboard">' + ICON.kbd + '</button><button class="send" data-act="ip-send" aria-label="Send"' + (D.online ? '' : ' disabled') + '>' + ICON.up + '</button></div></div>';
   return h;
 }
 function ipDoc(id){
@@ -2499,7 +2525,7 @@ function ipRender(fresh){
   if (keepNew !== null && $('ipNewName')) $('ipNewName').value = keepNew;
   if (keepNewDesc !== null && $('ipNewDesc')) $('ipNewDesc').value = keepNewDesc;
   var key = ipKey(f), b = $('ipBody'), ta = $('ipText');
-  if (ta){ ta.value = UI.ip.drafts[key] || ''; if (hadFocus && ipRender.key === key) ta.focus(); }
+  if (ta){ ta.value = UI.ip.drafts[key] || ''; if (hadFocus && ipRender.key === key) ta.focus(); kbSync(); }
   if (b){
     if (f.s === 'ch' && (fresh || ipRender.key !== key || wasBottom)) b.scrollTop = b.scrollHeight;
     else if (!fresh && key in ipScroll) b.scrollTop = ipScroll[key];
@@ -2533,6 +2559,7 @@ function ipAct(a, el, id, e){
     case 'ip-plus': u.sheet = { type:'plus' }; ipRender(); break;
     case 'ip-mode': u.mode = el.dataset.m; u.sheet = null; ipRender(); break;
     case 'ip-send': ipSend(); break;
+    case 'ip-hidekb': { var t = $('ipText'); if (t) t.blur(); break; }
     case 'sheet-scrim': if (e && e.target === el){ u.sheet = null; ipRender(); } break;
     case 'sheet-close': u.sheet = null; ipRender(); break;
     case 'ip-menu-run': var item = u.menuItems && u.menuItems[+el.dataset.i]; u.sheet = null; if (item && !item.off) item.run('ip'); ipRender(); break;
@@ -2565,7 +2592,18 @@ ipEl.addEventListener('keydown', function(e){
   if (e.target.id === 'ipPairIn' && e.key === 'Enter'){ e.preventDefault(); act('ip', { dataset:{ act:'pair-go' } }, e); }
 });
 ipEl.addEventListener('change', function(e){ var el = e.target; if (el.dataset && el.dataset.settx) Act.setSetting(el.dataset.settx, el.value.trim()); });
-ipEl.addEventListener('input', function(e){ var el = e.target; if (el.id === 'ipText'){ el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 96) + 'px'; UI.ip.drafts[ipKey(ipTop())] = el.value; } });
+ipEl.addEventListener('input', function(e){ var el = e.target; if (el.id === 'ipText'){ el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 96) + 'px'; UI.ip.drafts[ipKey(ipTop())] = el.value; kbSync(); } });
+/* The keyboard: the field taking the cursor scrolls the feed to its end; while the field is empty,
+   Send's place hides the keyboard; dragging the feed back toward older lines hides it too. */
+function kbSync(){
+  var ta = $('ipText'), c = ta && ta.closest('.icomp'); if (!c) return;
+  var on = document.activeElement === ta;
+  c.classList.toggle('typing', on);
+  c.classList.toggle('empty', !ta.value.trim() && !(ipTop().s === 'ch' && UI.ip.att.length));
+}
+ipEl.addEventListener('focusin', function(e){ if (e.target.id === 'ipText'){ kbSync(); var b = $('ipBody'); if (b) b.scrollTop = b.scrollHeight; } });
+ipEl.addEventListener('focusout', function(e){ if (e.target.id === 'ipText') setTimeout(kbSync, 0); });
+ipEl.addEventListener('wheel', function(e){ var ta = $('ipText'); if (ta && document.activeElement === ta && e.deltaY < 0 && e.target.closest('#ipBody')) ta.blur(); }, { passive:true });
 
 /* ---------------- 8. prototype bar, labels, spec ---------------- */
 $('pViews').addEventListener('click', function(e){ var b = e.target.closest('button'); if (!b) return; UI.view = b.dataset.view; layout(); });
