@@ -17,7 +17,7 @@
 //! sessions is open. The next message reopens the session with `thread/resume`, as after a
 //! restart, so nothing is lost but the memory and the process.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -153,6 +153,9 @@ struct Book {
     /// Turns interrupted because they went silent: task id -> (the reason the task stops with,
     /// or `None` when a new turn takes over at once, and when the interrupt was sent).
     unstick: HashMap<String, (Option<String>, Instant)>,
+    /// Turns given up on without their end (they would not stop): task id -> turn ids. Their
+    /// late end is not news, whatever runs by then.
+    let_go: HashMap<String, HashSet<String>>,
 }
 
 impl Book {
@@ -169,8 +172,25 @@ impl Book {
         {
             return None;
         }
-        let since = self.heard.get(task_id).or_else(|| self.used.get(task_id))?;
-        Some(now.saturating_duration_since(*since))
+        // The later of the turn's last event and the last thing sent to it (an answer, a steer):
+        // a turn that just got its answer is not silent.
+        let since = match (self.heard.get(task_id), self.used.get(task_id)) {
+            (Some(h), Some(u)) => (*h).max(*u),
+            (Some(t), None) | (None, Some(t)) => *t,
+            (None, None) => return None,
+        };
+        Some(now.saturating_duration_since(since))
+    }
+
+    /// Forgets a running turn without waiting for its end.
+    fn let_go(&mut self, task_id: &str) {
+        if let Some(turn) = self.turns.remove(task_id) {
+            self.let_go
+                .entry(task_id.to_string())
+                .or_default()
+                .insert(turn);
+        }
+        self.heard.remove(task_id);
     }
 
     /// Open sessions with nothing running or waiting that were last used before `before`.
@@ -194,6 +214,7 @@ impl Book {
         self.used.remove(task_id);
         self.heard.remove(task_id);
         self.unstick.remove(task_id);
+        self.let_go.remove(task_id);
         // Its open asks and tool calls belong to the old thread: nothing can answer them now.
         self.asks.retain(|_, o| o.task != task_id);
         self.calls.retain(|_, (owner, _)| owner != task_id);
@@ -490,7 +511,7 @@ impl HoocodeEngine {
         let mut b = lock(&self.book);
         b.unstick.remove(task_id);
         if b.turns.get(task_id).map(String::as_str) == Some(turn) {
-            b.turns.remove(task_id);
+            b.let_go(task_id);
         }
     }
 
@@ -510,9 +531,9 @@ impl HoocodeEngine {
                 .collect();
             for t in late {
                 if let Some((Some(_), _)) = b.unstick.remove(&t)
-                    && b.turns.remove(&t).is_some()
+                    && b.turns.contains_key(&t)
                 {
-                    b.heard.remove(&t);
+                    b.let_go(&t);
                     gave_up.push(t);
                 }
             }
@@ -551,8 +572,7 @@ impl HoocodeEngine {
                 // hoocode cannot even be asked: let the turn go now.
                 let mut b = lock(&self.book);
                 b.unstick.remove(&task_id);
-                b.turns.remove(&task_id);
-                b.heard.remove(&task_id);
+                b.let_go(&task_id);
                 drop(b);
                 let _ = self.events.send(EngineEvent::Finished {
                     task_id,
@@ -1025,9 +1045,13 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                     let done = params.pointer("/turn/id").and_then(Value::as_str);
                     let (current, unstick) = {
                         let mut b = lock(book);
+                        // The end of a turn that was let go: not news, whatever runs now.
+                        let gone = done.is_some_and(|d| {
+                            b.let_go.get_mut(&task_id).is_some_and(|set| set.remove(d))
+                        });
                         let running = b.turns.get(&task_id).map(String::as_str);
-                        // The end of a turn that was let go, while a newer one runs: not news.
-                        let current = done.is_none() || running.is_none() || running == done;
+                        let current =
+                            !gone && (done.is_none() || running.is_none() || running == done);
                         let unstick = if current {
                             b.turns.remove(&task_id);
                             b.heard.remove(&task_id);
@@ -1686,6 +1710,38 @@ mod tests {
     }
 
     #[test]
+    fn a_late_answer_does_not_read_as_silence() {
+        let (eng, events, servers) = engine();
+        let eng = eng.stalls(Duration::from_millis(300), Duration::from_millis(300));
+        let (mut eng, mut server) = running(eng, &events, &servers);
+        server.send(json!({"jsonrpc":"2.0","id":7,"method":"item/fileChange/requestApproval",
+            "params":{"threadId":"th1","turnId":"u1","itemId":"i2","startedAtMs":1,"reason":"Write a.md"}}));
+        let EngineEvent::Asks { ask, .. } = events.recv().unwrap() else {
+            panic!("expected an ask")
+        };
+        // A pending ask is waiting, not silence.
+        thread::sleep(Duration::from_millis(400));
+        eng.close_idle();
+        eng.answer("t1", &ask.id, APPROVE).unwrap();
+        assert_eq!(server.next()["id"], 7);
+        // Just answered: neither stopped nor restarted.
+        let replier = thread::spawn(move || {
+            eng.close_idle();
+            let r = eng.send(TaskBrief {
+                task_id: "t1".into(),
+                folder: "/w".into(),
+                prompt: "and b.md".into(),
+                ..Default::default()
+            });
+            (eng, r)
+        });
+        let req = server.next();
+        assert_eq!(req["method"], "turn/steer");
+        server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{"turnId":"u1"}}));
+        replier.join().unwrap().1.unwrap();
+    }
+
+    #[test]
     fn new_words_restart_a_silent_turn() {
         let (eng, events, servers) = engine();
         let eng = eng.stalls(Duration::from_secs(3600), Duration::ZERO);
@@ -1747,10 +1803,11 @@ mod tests {
         server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{}}));
         let req = server.next();
         assert_eq!(req["method"], "turn/start");
+        // The old turn ends at last, before the new one is even known.
+        turn_ended(&mut server, "u1", "interrupted");
         server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{"turn":{"id":"u2"}}}));
         replier.join().unwrap().1.unwrap();
         assert!(matches!(events.recv().unwrap(), EngineEvent::Did { .. }));
-        turn_ended(&mut server, "u1", "interrupted");
         turn_ended(&mut server, "u2", "completed");
         assert_eq!(
             events.recv_timeout(Duration::from_secs(5)).unwrap(),

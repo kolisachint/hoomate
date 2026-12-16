@@ -861,12 +861,12 @@ impl Host {
         self.worker_turn(TaskBrief {
             task_id: task_id.clone(),
             title: title.to_string(),
+            prompt: attach::with_note(prompt, &files_for(&folder, &channel.folder, files)),
             folder: if folder.is_empty() {
                 channel.folder.clone()
             } else {
                 folder
             },
-            prompt: attach::with_note(prompt, files),
             role: Role::Worker,
             resume: None,
             settings: self.store.ws.settings.for_channel(channel),
@@ -889,7 +889,8 @@ impl Host {
         } else {
             self.say_with_files(Place::Task(t.id.clone()), text, files);
         }
-        let words = attach::with_note(text, files);
+        let base = self.folder_of(&t.channel_id);
+        let words = attach::with_note(text, &files_for(&t.folder, &base, files));
         // Waiting in line: the words go with the turn that starts it.
         if t.queued {
             if let Some(b) = self.queue.iter_mut().find(|b| b.task_id == t.id) {
@@ -1611,6 +1612,16 @@ fn chose(ask: &hoomate_protocol::Ask, option: &hoomate_protocol::AskOption) -> S
         }
     }
     format!("You chose {}.", option.label)
+}
+
+/// The paths to tell a worker of the files saved in its channel's folder: full paths when it
+/// works in another folder (`task_folder`), which does not know the channel's.
+fn files_for(task_folder: &str, channel_folder: &str, files: &[String]) -> Vec<String> {
+    if task_folder.is_empty() {
+        return files.to_vec();
+    }
+    let base = channel_folder.trim_end_matches('/');
+    files.iter().map(|f| format!("{base}/{f}")).collect()
 }
 
 fn relative(path: &str, folder: &str) -> String {

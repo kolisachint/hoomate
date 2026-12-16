@@ -3,7 +3,7 @@
 //! states (Close, Reopen, Resume, Restart). The lists come from `hoomate_core::feed`, the same
 //! code the desktop draws from.
 
-use hoomate_core::{Workspace, feed, summary};
+use hoomate_core::{Workspace, feed, sidebar, summary};
 use hoomate_protocol::{self as model, AskMode, ClientMessage, ItemKind};
 
 use crate::{
@@ -145,24 +145,7 @@ impl HoomateClient {
     /// The workspace list: each group with its channels (Home left out; it has its own row).
     /// `emoji` is the person's "Use emoji for states" setting, for the line under each channel.
     pub fn workspace_groups(&self, emoji: bool) -> Vec<WorkspaceGroup> {
-        // The same groups and channels as the desktop sidebar: archived ones left out.
-        self.with(|ws| {
-            ws.live_groups()
-                .map(|g| WorkspaceGroup {
-                    id: g.id.clone(),
-                    name: g.name.clone(),
-                    emoji: Workspace::group_emoji(g).to_string(),
-                    channels: ws
-                        .shown_channels_in(&g.id)
-                        .map(|c| {
-                            let mut info = channel_info(ws, c);
-                            info.line = summary::channel_line(ws, &c.id, emoji);
-                            info
-                        })
-                        .collect(),
-                })
-                .collect()
-        })
+        self.with(|ws| workspace_groups(ws, emoji))
     }
 
     /// The line under the 🏠 Home row: every channel's open tasks by state.
@@ -332,6 +315,40 @@ pub(crate) fn item_info(ws: &Workspace, channel_id: &str, m: &model::Message) ->
     })
 }
 
+/// The iPhone's workspace list, from the desktop's sidebar rows.
+fn workspace_groups(ws: &Workspace, emoji: bool) -> Vec<WorkspaceGroup> {
+    // Built from the desktop's own sidebar rows, so both apps list the same groups and
+    // channels in the same order (archived ones left out).
+    let st = sidebar::SidebarState {
+        hide_tasks: true,
+        ..Default::default()
+    };
+    let mut out: Vec<WorkspaceGroup> = Vec::new();
+    for row in sidebar::rows(ws, &st) {
+        match row.id {
+            sidebar::NodeId::Group(id) => {
+                if let Some(g) = ws.group(&id) {
+                    out.push(WorkspaceGroup {
+                        id,
+                        name: g.name.clone(),
+                        emoji: Workspace::group_emoji(g).to_string(),
+                        channels: Vec::new(),
+                    });
+                }
+            }
+            sidebar::NodeId::Channel(id) => {
+                if let (Some(c), Some(group)) = (ws.channel(&id), out.last_mut()) {
+                    let mut info = channel_info(ws, c);
+                    info.line = summary::channel_line(ws, &c.id, emoji);
+                    group.channels.push(info);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,6 +452,36 @@ mod tests {
                 ..Default::default()
             },
         )
+    }
+
+    #[test]
+    fn the_iphone_lists_the_groups_and_channels_the_mac_does() {
+        let mut ws = ws();
+        let names = |ws: &Workspace| -> Vec<(String, Vec<String>)> {
+            workspace_groups(ws, true)
+                .into_iter()
+                .map(|g| (g.id, g.channels.into_iter().map(|c| c.id).collect()))
+                .collect()
+        };
+        assert_eq!(names(&ws), [("g".to_string(), vec!["garden".to_string()])]);
+        ws.apply_unchecked(Change::Group {
+            group: Group {
+                id: "old".into(),
+                name: "Old".into(),
+                archived: true,
+                ..Default::default()
+            },
+        });
+        ws.apply_unchecked(Change::Channel {
+            channel: Channel {
+                id: "attic".into(),
+                group_id: "old".into(),
+                name: "attic".into(),
+                ..Default::default()
+            },
+        });
+        // An archived group, and the channels in it, show on neither app.
+        assert_eq!(names(&ws), [("g".to_string(), vec!["garden".to_string()])]);
     }
 
     #[test]

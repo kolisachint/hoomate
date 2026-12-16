@@ -275,7 +275,7 @@ fn flush(host: &mut Host, clients: &mut Vec<Sender<HostMessage>>) {
 /// Finds the channel's folder on the core thread, then reads the file on a short thread of its
 /// own, so a slow disk never holds up the core.
 fn open_document(host: &Host, channel_id: String, path: String, out: Sender<HostMessage>) {
-    let Some(folder) = host.store.ws.channel(&channel_id).map(|c| c.folder.clone()) else {
+    let Some(channel_folder) = host.store.ws.channel(&channel_id).map(|c| c.folder.clone()) else {
         let _ = out.send(HostMessage::DocumentRefused {
             channel_id,
             path,
@@ -283,11 +283,24 @@ fn open_document(host: &Host, channel_id: String, path: String, out: Sender<Host
         });
         return;
     };
+    // A task that works in another folder names its files by their full path: they open from
+    // that task's folder.
+    let (folder, rel) = host
+        .store
+        .ws
+        .tasks_in(&channel_id)
+        .filter(|t| !t.folder.is_empty())
+        .find_map(|t| {
+            let rest = path.strip_prefix(t.folder.trim_end_matches('/'))?;
+            let rest = rest.strip_prefix('/')?;
+            Some((t.folder.clone(), rest.to_string()))
+        })
+        .unwrap_or((channel_folder, path.clone()));
     let _ = thread::Builder::new()
         .name("hoomate-document".into())
         .spawn(move || {
             use crate::documents::Opened;
-            let m = match crate::documents::open(std::path::Path::new(&folder), &path) {
+            let m = match crate::documents::open(std::path::Path::new(&folder), &rel) {
                 Ok(Opened::Text(text)) => HostMessage::Document {
                     channel_id,
                     path,

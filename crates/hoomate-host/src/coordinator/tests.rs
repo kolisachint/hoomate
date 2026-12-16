@@ -1449,3 +1449,12 @@ fn a_task_folder_is_made_absolute() {
     assert!(task_folder_arg("~/surely-not-a-folder-here", home).is_err());
     assert!(task_folder_arg("~", None).is_err());
 }
+
+#[test]
+fn a_worker_in_another_folder_gets_full_paths_to_sent_files() {
+    assert_eq!(
+        files_for("/repo", "/w/c/", &["a.png".to_string()]),
+        ["/w/c/a.png"]
+    );
+    assert_eq!(files_for("", "/w/c", &["a.png".to_string()]), ["a.png"]);
+}
