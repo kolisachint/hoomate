@@ -46,6 +46,17 @@ impl Status {
     pub fn is_connected(&self) -> bool {
         matches!(self, Status::Connected { .. })
     }
+
+    /// The connection in words, the same on both apps: "Connected", "Connecting…",
+    /// "Offline: …", "Refused: …".
+    pub fn line(&self) -> String {
+        match self {
+            Status::Connected { .. } => "Connected".into(),
+            Status::Connecting => "Connecting…".into(),
+            Status::Offline { reason } => format!("Offline: {reason}"),
+            Status::Refused { reason } => format!("Refused: {reason}"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

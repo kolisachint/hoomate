@@ -56,12 +56,12 @@ impl Hoomate {
             .as_ref()
             .map(|w| (w.name.clone(), hoomate_core::summary::workstation_detail(w)))
             .unwrap_or_else(|| ("hoomate".into(), String::new()));
-        let (status_color, status_text) = match &self.status {
-            Status::Connected { .. } => (t.green, "Connected".to_string()),
-            Status::Connecting => (t.muted, "Connecting…".to_string()),
-            Status::Offline { reason } => (t.muted, format!("Offline: {reason}")),
-            Status::Refused { reason } => (t.red, reason.clone()),
+        let status_color = match &self.status {
+            Status::Connected { .. } => t.green,
+            Status::Connecting | Status::Offline { .. } => t.muted,
+            Status::Refused { .. } => t.red,
         };
+        let status_text = self.status.line();
         let mut list: Vec<gpui::AnyElement> = Vec::new();
         for (i, row) in sidebar::rows(&self.ws, &self.side).into_iter().enumerate() {
             // An empty group's line goes in with its row: one child per row keeps the tree's

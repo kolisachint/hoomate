@@ -87,14 +87,8 @@ private struct WorkstationPage: View {
 
     private func known(_ v: String) -> String { v.isEmpty ? "Not known yet" : v }
 
-    private var connection: String {
-        switch store.conn {
-        case .connecting: "Connecting…"
-        case .connected: "Connected"
-        case .offline(let reason): "Offline: \(reason)"
-        case .refused(let reason): "Refused: \(reason)"
-        }
-    }
+    /// The same words as the Mac's settings.
+    private var connection: String { connLine(state: store.conn) }
 }
 
 /// Versions: this app, the host and its hoocode.
@@ -151,7 +145,7 @@ private struct ChannelsPage: View {
                     Button("＋ New channel") { adding = .channel(groupId: group.id) }
                 } header: {
                     HStack {
-                        Text("\(group.emoji.isEmpty ? "🗂️" : group.emoji) \(group.name)")
+                        Text(groupLabel(emoji: group.emoji, name: group.name))
                         Spacer()
                         Menu {
                             RowMenuItems(key: "group:\(group.id)") { entry in
@@ -179,7 +173,7 @@ private struct ChannelsPage: View {
                 Section("Archived") {
                     ForEach(archivedGroups, id: \.id) { group in
                         HStack {
-                            Text("\(group.emoji.isEmpty ? "🗂️" : group.emoji) \(group.name)")
+                            Text(groupLabel(emoji: group.emoji, name: group.name))
                             Text("Group").font(.caption).foregroundStyle(.secondary)
                             Spacer()
                             Button("Restore") {
@@ -192,7 +186,7 @@ private struct ChannelsPage: View {
                     ForEach(archivedChannels, id: \.id) { channel in
                         let groupLive = groups.first { $0.id == channel.groupId }.map { !$0.archived } ?? true
                         HStack {
-                            Text("\(channel.emoji.isEmpty ? "📁" : channel.emoji) \(channel.name)")
+                            Text(channelLabel(emoji: channel.emoji, name: channel.name))
                             Spacer()
                             if groupLive {
                                 Button("Restore") {
@@ -515,7 +509,7 @@ struct ChannelSettingsScreen: View {
                     }
                     Picker("Group", selection: binding(edit, \.groupId)) {
                         ForEach(store.groupEdits.filter { !$0.archived }, id: \.id) { g in
-                            Text("\(g.emoji.isEmpty ? "🗂️" : g.emoji) \(g.name)").tag(g.id)
+                            Text(groupLabel(emoji: g.emoji, name: g.name)).tag(g.id)
                         }
                     }
                     VStack(alignment: .leading, spacing: 2) {
@@ -584,7 +578,7 @@ struct ChannelSettingsScreen: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .navigationTitle(edit.map { "\($0.emoji.isEmpty ? "📁" : $0.emoji) \($0.name)" } ?? "Channel")
+        .navigationTitle(edit.map { channelLabel(emoji: $0.emoji, name: $0.name) } ?? "Channel")
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("channelsettings")
         .onAppear {

@@ -10,21 +10,13 @@ use std::borrow::Cow;
 use hoomate_core::feed::{self, AskOwner, Block};
 use hoomate_core::shown;
 use hoomate_core::sidebar::state_emoji;
+use hoomate_core::words::{self, CardKind, Tone};
 use hoomate_protocol::{
-    AskKind, Author, ClientMessage, Document, Message, OptionStyle, Place, Task, TaskState,
+    Author, ClientMessage, Document, Message, OptionStyle, Place, Task, TaskState,
 };
 
-use super::{Composer, Hoomate, Pane, mono, now_ms};
+use super::{Composer, Hoomate, Pane, now_ms};
 use crate::chrome::{self, BAND, Tip};
-
-/// What the reply field says, by where the task stands.
-pub(super) fn reply_hint(task: &Task) -> &'static str {
-    match (&task.ask, task.state) {
-        (Some(a), TaskState::NeedsYou) if a.kind == AskKind::Input => "Answer in your own words…",
-        (_, TaskState::Done) => "Ask for a change (reopens the work)…",
-        _ => "Message the worker directly…",
-    }
-}
 
 /// An uppercase label over a part of the task view ("PROGRESS · 2 OF 5").
 fn section_label(text: impl Into<gpui::SharedString>, t: crate::theme::Theme) -> gpui::Div {
@@ -39,13 +31,12 @@ impl Hoomate {
     /// The colour of the task's state word: amber waits on you, accent works, red failed.
     fn state_color(&self, task: &Task) -> gpui::Hsla {
         let t = self.theme;
-        match task.state {
-            _ if task.closed => t.muted,
-            TaskState::NeedsYou => t.amber,
-            TaskState::Working => t.accent,
-            TaskState::Stopped if task.failure.is_some() => t.red,
-            TaskState::Stopped => t.muted,
-            TaskState::Done => t.green,
+        match words::tone(task) {
+            Tone::Muted => t.muted,
+            Tone::NeedsYou => t.amber,
+            Tone::Working => t.accent,
+            Tone::Failed => t.red,
+            Tone::Done => t.green,
         }
     }
 
@@ -76,31 +67,26 @@ impl Hoomate {
                 .text_color(t.muted)
                 .child(s)
         };
-        match task.state {
-            TaskState::NeedsYou => {
+        let tc = words::task_card(task)?;
+        match tc.kind {
+            CardKind::Ask => {
                 let ask = task.ask.as_ref()?;
                 let owner = AskOwner::Task(task.id.clone());
                 Some(
                     card(t.amber_soft)
-                        .child(head("🙋 Needs you"))
+                        .child(head(tc.title))
                         .child(self.ask_block(9_000, &owner, ask, true, cx))
                         .into_any_element(),
                 )
             }
-            TaskState::Stopped => {
-                let reason = match &task.failure {
-                    Some(f) => format!("Failed: {f}"),
-                    None => "You stopped this task. Resume picks up where it left off.".into(),
-                };
-                Some(
-                    card(t.panel)
-                        .child(head("⏸️ Stopped"))
-                        .child(div().child(reason))
-                        .child(self.stop_buttons("task", task, "Restart in a new session", cx))
-                        .into_any_element(),
-                )
-            }
-            TaskState::Done => {
+            CardKind::Stop => Some(
+                card(t.panel)
+                    .child(head(tc.title))
+                    .child(div().child(tc.reason))
+                    .child(self.stop_buttons("task", task, "Restart in a new session", cx))
+                    .into_any_element(),
+            ),
+            CardKind::Done => {
                 let text = feed::result_words(&self.ws, task);
                 let docs = self
                     .result_of(task)
@@ -110,11 +96,7 @@ impl Hoomate {
                 let closed = task.closed;
                 Some(
                     card(t.panel)
-                        .child(head(if closed {
-                            "✅ Closed"
-                        } else {
-                            "✅ Done · ready to review"
-                        }))
+                        .child(head(tc.title))
                         .when(!text.is_empty(), |d| d.child(div().child(text)))
                         .children(self.document_chips(
                             9_000,
@@ -151,7 +133,6 @@ impl Hoomate {
                         .into_any_element(),
                 )
             }
-            TaskState::Working => None,
         }
     }
 
@@ -220,16 +201,11 @@ impl Hoomate {
             return div()
                 .text_xs()
                 .text_color(t.muted)
-                .child(m.text.clone())
+                .child(shown::text(&self.ws, m).into_owned())
                 .into_any_element();
         }
         let files = self.sent_files(i, &task.channel_id, Some(&task.id), &m.attachments, cx);
-        let who = match m.author {
-            Author::You => "You",
-            Author::Worker => "Worker",
-            Author::Coordinator => "Channel agent",
-            Author::Activity => "",
-        };
+        let who = words::author_name(m.author);
         div()
             .flex()
             .flex_col()
@@ -302,9 +278,8 @@ impl Hoomate {
                     div()
                         .pl(px(14.))
                         .text_xs()
-                        .font_family(mono())
                         .text_color(t.muted)
-                        .child(m.text.clone())
+                        .child(words::activity_line(&shown::text(&self.ws, m)))
                 }))
             })
             .into_any_element()
@@ -330,12 +305,12 @@ impl Hoomate {
         let head = feed::task_head(&self.ws, task, now_ms());
         let state_color = self.state_color(task);
         // While the task is open, the documents its newest result made so far.
-        let docs: Vec<Document> = if task.state == TaskState::Done {
-            Vec::new()
-        } else {
+        let docs: Vec<Document> = if words::shows_documents_so_far(task) {
             self.result_of(task)
                 .map(|(_, d)| d.to_vec())
                 .unwrap_or_default()
+        } else {
+            Vec::new()
         };
         let (stop_id, close_id, menu_id) = (task.id.clone(), task.id.clone(), task.id.clone());
         let stoppable = matches!(task.state, TaskState::Working | TaskState::NeedsYou);

@@ -31,12 +31,82 @@ pub fn working(ws: &Workspace, place: &Place) -> bool {
 }
 
 /// A message's text as the person sees it: an agent's words lose their code and commands
-/// unless the person asked for every step.
+/// unless the person asked for every step. An activity line never shows a command: "Ran cargo
+/// test" reads "Ran the tests" (see [`plain_step`]).
 pub fn text<'a>(ws: &Workspace, m: &'a Message) -> Cow<'a, str> {
     match m.author {
         Author::Coordinator | Author::Worker if !every_step(ws) => without_code(&m.text),
+        Author::Activity => plain_step(&m.text),
         _ => Cow::Borrowed(&m.text),
     }
+}
+
+/// An activity line in plain words. The engine writes "Ran <command>", "Ran <command> (exit N)"
+/// and "Declined: <command>"; the person sees what kind of work it was, never the command:
+/// "Ran the tests", "Built the project (it failed)", "Declined a command". A line whose rest is
+/// already plain words ("Ran the tests") stays as it is.
+pub fn plain_step(text: &str) -> Cow<'_, str> {
+    if text.starts_with("Declined: ") {
+        return Cow::Borrowed("Declined a command");
+    }
+    let Some(rest) = text.strip_prefix("Ran ") else {
+        return Cow::Borrowed(text);
+    };
+    let (cmd, failed) = match rest.rfind(" (exit ") {
+        Some(i) if rest.ends_with(')') => (&rest[..i], true),
+        _ => (rest, false),
+    };
+    let Some(what) = command_words(cmd) else {
+        return Cow::Borrowed(text);
+    };
+    Cow::Owned(if failed {
+        format!("{what} (it failed)")
+    } else {
+        what.to_string()
+    })
+}
+
+/// What a command does, in words; `None` when `cmd` reads as plain words already.
+fn command_words(cmd: &str) -> Option<&'static str> {
+    let mut words = cmd
+        .split_whitespace()
+        .filter(|w| !w.contains('=') && *w != "sudo" && *w != "env");
+    let first = words.next()?;
+    let tool = first.rsplit('/').next().unwrap_or(first);
+    let rest: Vec<&str> = words.collect();
+    let next = rest.first().copied().unwrap_or("");
+    let has = |w: &[&str]| rest.iter().any(|r| w.contains(r));
+    const RUNNERS: [&str; 16] = [
+        "cargo", "npm", "pnpm", "yarn", "npx", "go", "swift", "python", "python3", "node", "bash",
+        "sh", "zsh", "docker", "deno", "bun",
+    ];
+    let known = match (tool, next) {
+        ("pytest" | "jest" | "vitest" | "rspec" | "ctest", _) => Some("Ran the tests"),
+        ("make" | "ninja" | "xcodebuild" | "gradle" | "tsc", _) => Some("Built the project"),
+        ("git" | "gh", _) => Some("Used git"),
+        (
+            "ls" | "find" | "cat" | "head" | "tail" | "rg" | "grep" | "sed" | "awk" | "wc" | "tree"
+            | "pwd" | "stat" | "file" | "less",
+            _,
+        ) => Some("Looked through the files"),
+        ("mkdir" | "cp" | "mv" | "rm" | "touch" | "chmod" | "ln", _) => Some("Changed files"),
+        (
+            "npm" | "pnpm" | "yarn" | "pip" | "pip3" | "brew" | "apt" | "apt-get" | "uv",
+            "install" | "add" | "i",
+        ) => Some("Installed packages"),
+        ("curl" | "wget", _) => Some("Fetched a page"),
+        _ if RUNNERS.contains(&tool) && has(&["test", "tests", "check"]) => Some("Ran the tests"),
+        _ if RUNNERS.contains(&tool) && has(&["build"]) => Some("Built the project"),
+        _ if RUNNERS.contains(&tool) => Some("Ran a command"),
+        _ => None,
+    };
+    if known.is_some() {
+        return known;
+    }
+    // Anything with a path, a flag, a pipe or a quote is a command, whatever it runs.
+    let looks_like_code = cmd.chars().any(|c| "/-.=|&<>$\"'`;_*~".contains(c))
+        || tool.chars().any(|c| c.is_ascii_digit());
+    looks_like_code.then_some("Ran a command")
 }
 
 /// `text` without its code: each fenced block (``` or ~~~, closed or not) becomes one line of
@@ -394,5 +464,34 @@ mod tests {
         started.task_id = Some("t1".into());
         let list = vec![started, m("2", Author::Coordinator, "Anything else?")];
         assert_eq!(ids(visible(&list, false, false, false)), ["1", "2"]);
+    }
+
+    #[test]
+    fn steps_never_show_a_command() {
+        assert_eq!(plain_step("Ran cargo test"), "Ran the tests");
+        assert_eq!(
+            plain_step("Ran cargo test (exit 101)"),
+            "Ran the tests (it failed)"
+        );
+        assert_eq!(plain_step("Ran ls"), "Looked through the files");
+        assert_eq!(
+            plain_step("Ran /bin/zsh -lc 'npm run build'"),
+            "Ran a command"
+        );
+        assert_eq!(plain_step("Ran npm run build"), "Built the project");
+        assert_eq!(plain_step("Ran cargo fmt"), "Ran a command");
+        assert_eq!(plain_step("Ran FOO=1 make"), "Built the project");
+        assert_eq!(plain_step("Ran git status"), "Used git");
+        assert_eq!(plain_step("Ran ./deploy.sh"), "Ran a command");
+        assert_eq!(plain_step("Declined: rm -rf build"), "Declined a command");
+        assert_eq!(plain_step("Ran the tests"), "Ran the tests");
+        assert_eq!(
+            plain_step("Changed 2 files: a.md, b.md"),
+            "Changed 2 files: a.md, b.md"
+        );
+        assert_eq!(
+            plain_step("Read the channel's notes"),
+            "Read the channel's notes"
+        );
     }
 }

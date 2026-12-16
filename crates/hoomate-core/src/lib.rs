@@ -16,6 +16,7 @@
 //! - [`shown`]: what the person sees of the agents' work: final answers only, or every step.
 //! - [`time`]: short relative times ("now", "5m", "2h", "3d").
 //! - [`document`]: a document open in the viewer: its title and where its text stands.
+//! - [`words`]: the words both apps show for the same thing (item heads, task cards, hints).
 //!
 //! Nothing here touches a window, a socket, a disk or a clock: times are passed in.
 
@@ -31,6 +32,7 @@ pub mod shown;
 pub mod sidebar;
 pub mod summary;
 pub mod time;
+pub mod words;
 mod workspace;
 
 pub use workspace::{ApplyError, Workspace};

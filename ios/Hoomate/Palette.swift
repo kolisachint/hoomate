@@ -17,6 +17,17 @@ enum Palette {
         case .done: done
         }
     }
+
+    /// A task's colour from the shared words: grey once closed or stopped by the person.
+    static func color(_ tone: TaskTone) -> Color {
+        switch tone {
+        case .muted: .secondary
+        case .needsYou: needsYou
+        case .working: working
+        case .failed: stopped
+        case .done: done
+        }
+    }
 }
 
 /// A task's state as a small dot.
