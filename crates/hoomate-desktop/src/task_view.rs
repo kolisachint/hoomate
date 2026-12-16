@@ -342,7 +342,7 @@ impl Hoomate {
         let wide = !self.show_channel;
         div()
             .when(wide, |d| d.flex_1())
-            .when(!wide, |d| d.w(px(440.)).flex_none())
+            .when(!wide, |d| d.w(px(self.pane_w)).flex_none())
             .h_full()
             .flex()
             .flex_col()

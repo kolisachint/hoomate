@@ -11,6 +11,7 @@
 //! - [`choices`]: what the Settings pickers offer (emoji, idle times, efforts).
 //! - [`nav`]: where the apps open.
 //! - [`palette`]: the command palette's rows for what you type.
+//! - [`panes`]: how wide the desktop's sidebar and task pane may be dragged.
 //! - [`reorganise`]: rename, move and remove rows: their menus, drag and drop, and the rules.
 //! - [`shown`]: what the person sees of the agents' work: final answers only, or every step.
 //! - [`time`]: short relative times ("now", "5m", "2h", "3d").
@@ -24,6 +25,7 @@ pub mod document;
 pub mod feed;
 pub mod nav;
 pub mod palette;
+pub mod panes;
 pub mod reorganise;
 pub mod shown;
 pub mod sidebar;

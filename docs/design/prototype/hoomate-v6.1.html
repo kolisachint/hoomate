@@ -180,9 +180,15 @@ body.notes-open .stage{right:440px}
 .lights{display:flex;gap:8px;padding:0 6px 0 2px;flex:none}
 .lights i{width:12px;height:12px;border-radius:50%;display:block}
 .lights i:nth-child(1){background:#ff5f57}.lights i:nth-child(2){background:#febc2e}.lights i:nth-child(3){background:#28c840}
-.sb{width:252px;flex:none;background:var(--panel);border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
+.sb{width:var(--sbw,272px);flex:none;background:var(--panel);border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
 .sb .ph{border-bottom:0}
 .sbb{flex:1;overflow:auto;padding:2px 8px 10px}
+/* v6.1: the inner edges of the sidebar and the task pane drag; double click puts the default back */
+.rz{position:absolute;top:40px;bottom:0;width:6px;margin-left:-1px;cursor:col-resize;z-index:20;display:flex}
+.rz::after{content:"";width:2px;height:100%}
+.rz:hover::after{background:var(--border)}
+.rz.on::after{background:var(--accent)}
+.rz[hidden]{display:none}
 .wsw{display:flex;align-items:center;gap:8px;width:100%;padding:5px 8px;border-radius:7px}
 .wsw:hover{background:var(--hover)}
 .wsw small{display:block;color:var(--muted);font-size:11px}
@@ -208,12 +214,12 @@ body.notes-open .stage{right:440px}
 .r.g.drop{box-shadow:inset 0 0 0 1px var(--accent)}
 .sbf{border-top:1px solid var(--border);padding:6px 8px;display:flex;align-items:center;gap:4px;font-size:12px;color:var(--muted)}
 .sbf .r{width:auto;flex:1}
-.ch{flex:1;min-width:380px;display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--border)}
+.ch{flex:1;min-width:440px;display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--border)}
 .ch.solo{border-right:0}
 .ch .ttl{font-weight:600;font-size:14px;display:flex;align-items:center;gap:6px}
 .ch .desc{color:var(--muted);font-size:12px;margin-left:4px;font-weight:400}
 .offbar{background:var(--surface);color:var(--muted);font-size:12px;padding:6px 16px}
-.tp{width:430px;flex:none;display:flex;flex-direction:column;min-height:0;position:relative;background:var(--bg)}
+.tp{width:var(--tpw,440px);flex:none;display:flex;flex-direction:column;min-height:0;position:relative;background:var(--bg)}
 .tp.wide{flex:1;width:auto}
 .tp .tb{flex:1;overflow:auto;padding-bottom:12px}
 .tp .ttl{font-weight:600;font-size:14px;display:flex;align-items:center;gap:6px;min-width:0}
@@ -427,6 +433,7 @@ window.addEventListener('unhandledrejection',function(e){show(String(e.reason));
 - **Show: Final answer or Every step.** Settings › Agents › Show replaces "Post to the channel". **Final answer** (the default) shows each turn's last words, with code left out ("Code left out. Turn on Every step in Settings to see it."), no command lines, no in-between messages and no tool steps (commands run, files changed, plan steps). The person's own choices ("You approved.") and plain notices still show. A task's newest words wait until the worker's turn ends. Agents are told to answer in plain words. **Every step** shows everything and posts each finished step to the channel. Both apps take this from the shared core, so they show the same.
 - **Mac and iPhone show the same workspace.** Archived groups and channels leave every list on both apps. The iPhone list is built from the same rows as the Mac sidebar.
 - **A task can work in another folder.** The channel agent names the folder in full. A worker asks which folder to use rather than searching the disk.
+- **Drag the side panes' widths (desktop).** Drag the inner edge of the sidebar or of the task pane; double click puts the default back. The sidebar takes 200 to 440 points, the task pane 320 to 760, and the channel between keeps 440. Each computer keeps its own widths. The iPhone keeps its system layout.
 - **A silent task recovers.** A turn that says nothing for 10 minutes stops and the task says why. New words to a task that stays silent for 2 minutes restart its turn.
 
 ## What changed in v6.0
@@ -1854,7 +1861,35 @@ function toggleHtml(id, on){ return '<button class="sw" role="switch" aria-check
 
 /* ---------------- 6. desktop ---------------- */
 var dk = $('dk');
-dk.innerHTML = '<aside class="sb" id="dkSb"></aside><section class="ch" id="dkCh"></section><section class="tp" id="dkTp"></section><div id="dkLayer"></div><div class="toast" id="dkToast"></div>';
+dk.innerHTML = '<aside class="sb" id="dkSb"></aside><section class="ch" id="dkCh"></section><section class="tp" id="dkTp"></section><div class="rz" id="rzSb" title="Drag to resize, double click to reset"></div><div class="rz" id="rzTp" title="Drag to resize, double click to reset"></div><div id="dkLayer"></div><div class="toast" id="dkToast"></div>';
+/* Pane widths: limits as in hoomate_core::panes (sidebar 200 to 440, task pane 320 to 760, channel 440 at least). */
+var PANES = { sb: { v: '--sbw', def: 272, min: 200, max: 440 }, tp: { v: '--tpw', def: 440, min: 320, max: 760 } };
+var paneW = { sb: PANES.sb.def, tp: PANES.tp.def };
+function setPane(k, w){
+  var o = k === 'sb' ? 'tp' : 'sb', other = $(o === 'sb' ? 'dkSb' : 'dkTp');
+  var room = dk.clientWidth - 440 - (other && !other.hidden && !other.classList.contains('wide') ? paneW[o] : 0);
+  paneW[k] = Math.round(Math.max(PANES[k].min, Math.min(w, PANES[k].max, room)));
+  dk.style.setProperty(PANES[k].v, paneW[k] + 'px');
+  placeRz();
+}
+function placeRz(){
+  var sb = $('dkSb'), tp = $('dkTp'), ch = $('dkCh'), a = $('rzSb'), b = $('rzTp');
+  a.hidden = sb.hidden; a.style.left = sb.offsetWidth + 'px';
+  b.hidden = tp.hidden || ch.hidden || tp.classList.contains('wide'); b.style.left = tp.offsetLeft + 'px';
+}
+[['rzSb', 'sb', 1], ['rzTp', 'tp', -1]].forEach(function(r){
+  var el = $(r[0]);
+  el.addEventListener('mousedown', function(e){
+    if (e.button !== 0) return;
+    e.preventDefault();
+    var x0 = e.clientX, w0 = paneW[r[1]];
+    el.classList.add('on'); document.body.style.cursor = 'col-resize';
+    function mv(ev){ if (!(ev.buttons & 1)) return up(); setPane(r[1], w0 + r[2] * (ev.clientX - x0)); }
+    function up(){ el.classList.remove('on'); document.body.style.cursor = ''; document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); }
+    document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+  });
+  el.addEventListener('dblclick', function(){ setPane(r[1], PANES[r[1]].def); });
+});
 function dkToast(m){ var el = $('dkToast'); el.textContent = m; el.classList.add('on'); clearTimeout(dkToast.t); dkToast.t = setTimeout(function(){ el.classList.remove('on'); }, 2200); }
 function lights(){ return '<span class="lights"><i></i><i></i><i></i></span>'; }
 function renInput(kind, id, val){ return '<input class="ren" data-ren="' + kind + ':' + id + '" value="' + esc(val) + '">'; }
@@ -2065,7 +2100,7 @@ function dkChannelsSettings(){
   if (arch.length) h += '<h3 style="font-size:13px;margin:6px 0 8px">Archived</h3><div class="sgrp">' + arch.map(function(c){ return '<div class="srow">' + E(D.channels[c].emoji) + '<span class="lb">' + esc(D.channels[c].name) + '</span><button class="btn sm" data-act="restore" data-id="' + c + '">Restore</button></div>'; }).join('') + '</div>';
   return h;
 }
-function dkRender(){ if (UI.dk.ch !== 'needs' && !liveChannel(UI.dk.ch)) UI.dk.ch = 'home'; dkSidebar(); dkChannel(); dkTask(); dkLayer(); }
+function dkRender(){ if (UI.dk.ch !== 'needs' && !liveChannel(UI.dk.ch)) UI.dk.ch = 'home'; dkSidebar(); dkChannel(); dkTask(); dkLayer(); placeRz(); }
 listeners.push(dkRender);
 
 function dkOpenTask(id){ var t = D.tasks[id]; if (!t) return; UI.dk.task = id; UI.dk.viewer = null; if (UI.dk.ch !== 'home' && UI.dk.ch !== 'needs' && UI.dk.ch !== t.ch) UI.dk.ch = t.ch; dkRender(); }

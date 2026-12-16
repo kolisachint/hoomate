@@ -110,7 +110,7 @@ impl Hoomate {
             cx,
         );
         div()
-            .w(px(272.))
+            .w(px(self.sidebar_w))
             .flex_none()
             .h_full()
             .flex()
