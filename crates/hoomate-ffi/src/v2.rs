@@ -8,7 +8,7 @@ use hoomate_protocol::{self as model, AskMode, ClientMessage, ItemKind};
 
 use crate::{
     AskInfo, ChannelInfo, FileToSend, HoomateClient, HoomateError, MessageInfo, TaskInfo, Writer,
-    ask_info, attachments_of, channel_info, messages, task_info,
+    ask_info, attachments_of, channel_info, infos, messages, task_info,
 };
 
 /// What a feed item is about.
@@ -173,15 +173,16 @@ impl HoomateClient {
     /// A task's conversation with runs of activity folded.
     pub fn task_thread(&self, task_id: String) -> Vec<ThreadBlock> {
         self.with(|ws| {
-            let list = ws.messages(&model::Place::Task(task_id));
-            feed::thread(list, shown::every_step(ws))
+            let place = model::Place::Task(task_id);
+            let list = ws.messages(&place);
+            feed::thread(list, shown::every_step(ws), shown::working(ws, &place))
                 .into_iter()
                 .map(|b| match b {
                     feed::Block::Message(m) => ThreadBlock {
                         id: m.id.clone(),
                         activity: false,
                         summary: String::new(),
-                        messages: messages(ws, None, std::slice::from_ref(m)),
+                        messages: infos(ws, None, vec![m]),
                     },
                     feed::Block::Activity { id, lines } => ThreadBlock {
                         id: id.to_string(),
@@ -189,7 +190,7 @@ impl HoomateClient {
                         summary: feed::activity_summary(lines.len()),
                         messages: lines
                             .into_iter()
-                            .flat_map(|m| messages(ws, None, std::slice::from_ref(m)))
+                            .flat_map(|m| infos(ws, None, vec![m]))
                             .collect(),
                     },
                 })
@@ -265,7 +266,7 @@ impl HoomateClient {
 fn entries(ws: &Workspace, list: Vec<feed::Entry<'_>>) -> Vec<FeedEntry> {
     list.into_iter()
         .filter_map(|e| {
-            let message = messages(ws, Some(e.channel), std::slice::from_ref(e.message)).pop()?;
+            let message = infos(ws, Some(e.channel), vec![e.message]).pop()?;
             let c = ws.channel(e.channel)?;
             let info = channel_info(ws, c);
             Some(FeedEntry {
@@ -416,6 +417,7 @@ mod tests {
                 settled: settled.then(|| "✓ You approved".to_string()),
             }),
             attachments: vec![],
+            step: false,
         }
     }
 

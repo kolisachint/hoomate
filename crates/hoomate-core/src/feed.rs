@@ -92,20 +92,21 @@ pub fn entry<'a>(ws: &'a Workspace, channel: &'a str, m: &'a Message) -> Entry<'
 /// A channel's feed, oldest first: the messages [`shown::visible`] keeps.
 pub fn channel<'a>(ws: &'a Workspace, channel_id: &'a str) -> Vec<Entry<'a>> {
     let list = ws.messages(&Place::Channel(channel_id.to_string()));
-    shown::visible(list, shown::every_step(ws), false)
+    shown::visible(list, shown::every_step(ws), false, false)
         .into_iter()
         .map(|m| entry(ws, channel_id, m))
         .collect()
 }
 
-/// Home: [`Workspace::home_feed`] (the home channel's own feed, with every other channel's
-/// asks, results and stops mixed in by time, oldest first), each entry with its channel.
+/// Home: the home channel's own feed as [`shown::visible`] keeps it, with every other channel's
+/// asks, results and stops mixed in by time, oldest first, each entry with its channel. The same
+/// channels and order as [`Workspace::home_feed`].
 pub fn home(ws: &Workspace) -> Vec<Entry<'_>> {
     let Some(home) = ws.home() else {
         return Vec::new();
     };
     let list = ws.messages(&Place::Channel(home.id.clone()));
-    let mut out: Vec<Entry<'_>> = shown::visible(list, shown::every_step(ws), false)
+    let mut out: Vec<Entry<'_>> = shown::visible(list, shown::every_step(ws), false, false)
         .into_iter()
         .map(|m| entry(ws, &home.id, m))
         .collect();
@@ -247,12 +248,16 @@ pub enum Block<'a> {
     },
 }
 
-/// A task's conversation, with runs of activity lines folded into one block each. With final
-/// answers only (`every_step` false), the messages [`shown::visible`] keeps: no activity.
-pub fn thread(messages: &[Message], every_step: bool) -> Vec<Block<'_>> {
+/// A task's conversation, with runs of activity lines folded into one block each (with every
+/// step; with final answers only, the few activity lines left stand alone). With final
+/// answers only (`every_step` false), the messages [`shown::visible`] keeps; `working` while the
+/// task's worker is at work ([`shown::working`]).
+pub fn thread(messages: &[Message], every_step: bool, working: bool) -> Vec<Block<'_>> {
     let mut out: Vec<Block<'_>> = Vec::new();
-    for m in shown::visible(messages, every_step, true) {
-        if m.author == Author::Activity {
+    for m in shown::visible(messages, every_step, true, working) {
+        // With final answers only, the activity left is the person's own choices and plain
+        // notices: each shows as its own line, not folded away.
+        if m.author == Author::Activity && every_step {
             if let Some(Block::Activity { lines, .. }) = out.last_mut() {
                 lines.push(m);
                 continue;
@@ -387,6 +392,7 @@ mod tests {
             task_id: task.map(Into::into),
             item,
             attachments: Vec::new(),
+            step: false,
         }
     }
 
@@ -630,6 +636,7 @@ mod tests {
             task_id: None,
             item: None,
             attachments: Vec::new(),
+            step: false,
         };
         let msgs = vec![
             m("a", Author::Worker),
@@ -638,7 +645,7 @@ mod tests {
             m("d", Author::Worker),
             m("e", Author::Activity),
         ];
-        let blocks = thread(&msgs, true);
+        let blocks = thread(&msgs, true, false);
         assert_eq!(blocks.len(), 4);
         match &blocks[1] {
             Block::Activity { id, lines } => {
@@ -649,6 +656,9 @@ mod tests {
         }
         assert_eq!(activity_summary(2), "2 steps");
         assert_eq!(activity_summary(1), "1 step");
+        // With final answers only, the activity left (your choices) stands alone.
+        let blocks = thread(&msgs, false, false);
+        assert!(blocks.iter().all(|b| matches!(b, Block::Message(_))));
     }
 
     #[test]

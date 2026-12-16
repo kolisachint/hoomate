@@ -460,7 +460,7 @@ impl HoocodeEngine {
                 // The turn has said nothing for a while: a steer would wait behind a step that
                 // may never end. Stop it and start over with these words.
                 self.interrupt_quietly(&conn, task_id, &thread, &turn);
-                let _ = self.events.send(EngineEvent::Did {
+                let _ = self.events.send(EngineEvent::Note {
                     task_id: task_id.to_string(),
                     text: RESTARTED.into(),
                 });
@@ -701,7 +701,7 @@ impl HoocodeEngine {
             match answer {
                 Ok(r) => reopened = Some(r),
                 Err(_) => {
-                    let _ = self.events.send(EngineEvent::Did {
+                    let _ = self.events.send(EngineEvent::Note {
                         task_id: brief.task_id.clone(),
                         text: REOPEN_FAILED.into(),
                     });
@@ -782,7 +782,11 @@ fn session_params(brief: &TaskBrief, once: bool) -> Value {
 fn instructions(brief: &TaskBrief) -> String {
     let mut base = role_instructions(brief);
     if brief.settings.post == PostToChannel::ResultsAndAsks {
-        base = format!("{base} {FINAL_ANSWER}");
+        let line = match brief.role {
+            Role::Worker => FINAL_ANSWER,
+            Role::Coordinator => FINAL_ANSWER_CHANNEL,
+        };
+        base = format!("{base} {line}");
     }
     match brief.settings.approvals.always_ask.instruction() {
         Some(line) if brief.role == Role::Worker => format!("{base} {line}"),
@@ -790,10 +794,16 @@ fn instructions(brief: &TaskBrief) -> String {
     }
 }
 
-/// The line of every session's instructions while the person sees only final answers.
+/// The line of a worker's instructions while the person sees only final answers. A change to
+/// Show reaches a session when it next opens.
 pub const FINAL_ANSWER: &str = "The person sees only your final answer, so write it in a few \
-plain sentences: no code, no commands, no diffs and no step-by-step log. Put code in files and \
-name the file instead.";
+plain sentences: no code, no commands, no diffs and no step-by-step log. When the task asks for \
+code, it belongs in the project's files: name the file instead of showing it.";
+
+/// The same line for the channel agent, which reads and does not write files.
+pub const FINAL_ANSWER_CHANNEL: &str = "The person sees only your final answer, so write it in \
+a few plain sentences: no code, no commands and no step-by-step log. Say what code does in \
+words, or start a task when code has to change.";
 
 /// The menu entries in a `model/list` answer.
 fn models_from(r: &Value) -> Vec<ModelChoice> {
@@ -1110,7 +1120,7 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                             .pointer("/error/message")
                             .and_then(Value::as_str)
                             .unwrap_or("hoocode reported an error");
-                        send(EngineEvent::Did {
+                        send(EngineEvent::Note {
                             task_id,
                             text: format!("Error: {msg}"),
                         });
@@ -1776,7 +1786,7 @@ mod tests {
         // The task hears that it started over, and the old turn's end did not stop it.
         assert_eq!(
             events.recv().unwrap(),
-            EngineEvent::Did {
+            EngineEvent::Note {
                 task_id: "t1".into(),
                 text: RESTARTED.into()
             }
@@ -1815,7 +1825,7 @@ mod tests {
         turn_ended(&mut server, "u1", "interrupted");
         server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{"turn":{"id":"u2"}}}));
         replier.join().unwrap().1.unwrap();
-        assert!(matches!(events.recv().unwrap(), EngineEvent::Did { .. }));
+        assert!(matches!(events.recv().unwrap(), EngineEvent::Note { .. }));
         turn_ended(&mut server, "u2", "completed");
         assert_eq!(
             events.recv_timeout(Duration::from_secs(5)).unwrap(),
@@ -1992,7 +2002,7 @@ mod tests {
         sender.join().unwrap().unwrap();
         assert_eq!(
             events.recv().unwrap(),
-            EngineEvent::Did {
+            EngineEvent::Note {
                 task_id: "channel:c1".into(),
                 text: REOPEN_FAILED.into()
             }
@@ -2188,9 +2198,10 @@ mod tests {
         };
         assert!(instructions(&brief).contains(FINAL_ANSWER));
         brief.role = Role::Coordinator;
-        assert!(instructions(&brief).contains(FINAL_ANSWER));
-        brief.settings.post = PostToChannel::Everything;
+        assert!(instructions(&brief).contains(FINAL_ANSWER_CHANNEL));
         assert!(!instructions(&brief).contains(FINAL_ANSWER));
+        brief.settings.post = PostToChannel::Everything;
+        assert!(!instructions(&brief).contains(FINAL_ANSWER_CHANNEL));
     }
 
     #[test]

@@ -424,7 +424,7 @@ window.addEventListener('unhandledrejection',function(e){show(String(e.reason));
 
 ## What changed in v6.1
 
-- **Show: Final answer or Every step.** Settings › Agents › Show replaces "Post to the channel". **Final answer** (the default) shows each turn's last words, with code left out ("Code left out. Turn on Every step in Settings to see it."), no command lines, no in-between messages and no tool activity. Agents are told to answer in plain words. **Every step** shows everything and posts each finished step to the channel. Both apps take this from the shared core, so they show the same.
+- **Show: Final answer or Every step.** Settings › Agents › Show replaces "Post to the channel". **Final answer** (the default) shows each turn's last words, with code left out ("Code left out. Turn on Every step in Settings to see it."), no command lines, no in-between messages and no tool steps (commands run, files changed, plan steps). The person's own choices ("You approved.") and plain notices still show. A task's newest words wait until the worker's turn ends. Agents are told to answer in plain words. **Every step** shows everything and posts each finished step to the channel. Both apps take this from the shared core, so they show the same.
 - **Mac and iPhone show the same workspace.** Archived groups and channels leave every list on both apps. The iPhone list is built from the same rows as the Mac sidebar.
 - **A task can work in another folder.** The channel agent names the folder in full. A worker asks which folder to use rather than searching the disk.
 - **A silent task recovers.** A turn that says nothing for 10 minutes stops and the task says why. New words to a task that stays silent for 2 minutes restart its turn.

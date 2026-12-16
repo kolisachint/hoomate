@@ -385,23 +385,32 @@ struct ThreadLine: View {
     /// Opens a file sent with the message, from the task's channel folder.
     var open: (DocumentInfo) -> Void = { _ in }
 
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(message.writer == .you ? "You" : message.writer == .activity ? "" : "Worker")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 52, alignment: .leading)
-            VStack(alignment: .leading, spacing: 4) {
-                if !message.text.isEmpty {
-                    Text(message.text)
-                        .font(message.writer == .activity ? .footnote : .body)
-                        .foregroundStyle(message.writer == .activity ? .secondary : .primary)
-                        .textSelection(.enabled)
-                }
-                DocumentChips(documents: message.attachments, open: open)
-            }
-            Spacer(minLength: 0)
+    /// The same names as the Mac's task view.
+    private var who: String {
+        switch message.writer {
+        case .you: return "You"
+        case .worker: return "Worker"
+        case .coordinator: return "Channel agent"
+        case .activity: return ""
         }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if message.writer != .activity {
+                Text(who)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            if !message.text.isEmpty {
+                Text(message.text)
+                    .font(message.writer == .activity ? .footnote : .body)
+                    .foregroundStyle(message.writer == .activity ? .secondary : .primary)
+                    .textSelection(.enabled)
+            }
+            DocumentChips(documents: message.attachments, open: open)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

@@ -9,7 +9,7 @@
 
 use std::borrow::Cow;
 
-use hoomate_protocol::{Author, Message, PostToChannel};
+use hoomate_protocol::{Author, Message, Place, PostToChannel, TaskState};
 
 use crate::Workspace;
 
@@ -19,6 +19,15 @@ pub const CODE_LEFT_OUT: &str = "Code left out. Turn on Every step in Settings t
 /// Whether the person sees every step, not only final answers.
 pub fn every_step(ws: &Workspace) -> bool {
     ws.settings.agents.post == PostToChannel::Everything
+}
+
+/// Whether an agent's turn still runs in `place`: a task whose worker is at work. Its newest
+/// words are in-between words until the turn ends, so [`visible`] holds them back.
+pub fn working(ws: &Workspace, place: &Place) -> bool {
+    match place {
+        Place::Task(id) => ws.task(id).is_some_and(|t| t.state == TaskState::Working),
+        Place::Channel(_) => false,
+    }
 }
 
 /// A message's text as the person sees it: an agent's words lose their code and commands
@@ -34,31 +43,65 @@ pub fn text<'a>(ws: &Workspace, m: &'a Message) -> Cow<'a, str> {
 /// [`CODE_LEFT_OUT`], and a line that is a shell prompt ("$ cargo test") goes. Inline `names`
 /// stay: they are words, not code to run.
 pub fn without_code(text: &str) -> Cow<'_, str> {
-    let fenced = |l: &str| {
-        let t = l.trim_start();
-        t.starts_with("```") || t.starts_with("~~~")
-    };
-    let prompt = |l: &str| {
-        let t = l.trim_start();
-        t.starts_with("$ ") || t == "$"
-    };
-    if !text.lines().any(|l| fenced(l) || prompt(l)) {
+    strip(text, Some(CODE_LEFT_OUT))
+}
+
+/// `text` without its code and with nothing in its place: for a one-line summary, which has no
+/// room for the note. Empty when the text was only code.
+pub fn prose(text: &str) -> Cow<'_, str> {
+    strip(text, None)
+}
+
+/// An opening fence, CommonMark's way: three or more backticks or tildes, indented by at most
+/// three spaces; a backtick fence's info string holds no backtick. Gives the fence's character
+/// and length.
+fn fence_open(line: &str) -> Option<(char, usize)> {
+    let t = line.trim_start_matches(' ');
+    if line.len() - t.len() > 3 {
+        return None;
+    }
+    let c = t.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let n = t.chars().take_while(|x| *x == c).count();
+    if n < 3 || (c == '`' && t[n..].contains('`')) {
+        return None;
+    }
+    Some((c, n))
+}
+
+/// Whether `line` closes a fence of `n` `c`s: as many or more of them, and nothing else.
+fn fence_close(line: &str, (c, n): (char, usize)) -> bool {
+    let t = line.trim_matches(|x: char| x == ' ' || x == '\r');
+    t.chars().count() >= n && t.chars().all(|x| x == c)
+}
+
+fn prompt(line: &str) -> bool {
+    let t = line.trim_start();
+    // "$ cargo test", not "$5 a month": a word right after the "$ ".
+    t == "$"
+        || t.strip_prefix("$ ").is_some_and(|rest| {
+            rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '.' || c == '/')
+        })
+}
+
+fn strip<'a>(text: &'a str, note: Option<&'static str>) -> Cow<'a, str> {
+    if !text.lines().any(|l| fence_open(l).is_some() || prompt(l)) {
         return Cow::Borrowed(text);
     }
     let mut out: Vec<&str> = Vec::new();
-    let mut fence: Option<&str> = None;
+    let mut fence: Option<(char, usize)> = None;
     for line in text.lines() {
-        let t = line.trim_start();
         if let Some(open) = fence {
-            if t.starts_with(open) && t[open.len()..].trim().is_empty() {
+            if fence_close(line, open) {
                 fence = None;
             }
             continue;
         }
-        if fenced(line) {
-            fence = Some(if t.starts_with("```") { "```" } else { "~~~" });
-            if out.last() != Some(&CODE_LEFT_OUT) {
-                out.push(CODE_LEFT_OUT);
+        if let Some(open) = fence_open(line) {
+            fence = Some(open);
+            if let Some(note) = note
+                && out.last() != Some(&note)
+            {
+                out.push(note);
             }
             continue;
         }
@@ -81,36 +124,52 @@ pub fn without_code(text: &str) -> Cow<'_, str> {
     Cow::Owned(tidy.join("\n"))
 }
 
+/// Whether an activity line is about the agents' tool work, shown with Every step only. The
+/// host marks such lines ([`Message::step`]); lines saved before it did are known by their form:
+/// in a task the engine's "Ran …", "Declined: …" and "Changed …", in a channel a task's step.
+fn is_step(m: &Message, in_task: bool) -> bool {
+    m.author == Author::Activity
+        && (m.step
+            || if in_task {
+                ["Ran ", "Declined: ", "Changed "]
+                    .iter()
+                    .any(|p| m.text.starts_with(p))
+            } else {
+                m.task_id.is_some() && m.item.is_none()
+            })
+}
+
 /// The messages of one place that the person sees, in order. With every step, all of them.
 /// With final answers only:
-/// - an agent's answer stays when it is the last word before the person speaks again (or the
-///   last word so far; in a task, the channel agent's brief speaks for the person), or when it carries an item (an ask, a result), a task card or files;
-/// - activity lines go in a task (`in_task`); in a channel only those about a task do (its
-///   posted steps), so a line like "I could not reach hoocode" still shows.
-pub fn visible(list: &[Message], every_step: bool, in_task: bool) -> Vec<&Message> {
+/// - lines about the agents' tool work go: commands, file changes, posted plan steps;
+/// - an agent's in-between words go: of a run of the agent's words, only the last stays, and
+///   none while its turn still runs (`working`, a task's worker at work). The person's words,
+///   the channel agent's brief in a task, an activity line in plain words ("You approved."), an
+///   ask, a result, a task card and files end a run, and always show.
+pub fn visible(list: &[Message], every_step: bool, in_task: bool, working: bool) -> Vec<&Message> {
     if every_step {
         return list.iter().collect();
     }
-    // In a task the channel agent writes the brief, so it asks as the person does; the worker
-    // answers. In a channel the channel agent answers.
-    let asks =
-        |m: &Message| m.author == Author::You || (in_task && m.author == Author::Coordinator);
-    let plain = |m: &Message| {
-        !asks(m)
-            && matches!(m.author, Author::Coordinator | Author::Worker)
-            && m.item.is_none()
-            && m.task_id.is_none()
-            && m.attachments.is_empty()
+    // In a task the worker answers; in a channel the channel agent does.
+    let answers = if in_task {
+        Author::Worker
+    } else {
+        Author::Coordinator
+    };
+    let words = |m: &Message| {
+        m.author == answers && m.item.is_none() && m.task_id.is_none() && m.attachments.is_empty()
     };
     list.iter()
         .enumerate()
-        .filter(|(i, m)| match m.author {
-            Author::Activity => !in_task && m.task_id.is_none(),
-            _ if plain(m) => list[i + 1..]
-                .iter()
-                .find(|n| asks(n) || plain(n))
-                .is_none_or(asks),
-            _ => true,
+        .filter(|(_, m)| !is_step(m, in_task))
+        .filter(|(i, m)| {
+            if !words(m) {
+                return true;
+            }
+            match list[i + 1..].iter().find(|n| !is_step(n, in_task)) {
+                Some(next) => !words(next),
+                None => !working,
+            }
         })
         .map(|(_, m)| m)
         .collect()
@@ -130,6 +189,7 @@ mod tests {
             task_id: None,
             item: None,
             attachments: Vec::new(),
+            step: false,
         }
     }
 
@@ -169,8 +229,84 @@ mod tests {
 
     #[test]
     fn shell_prompts_go() {
-        let t = "To check:\n$ cargo test\n  $ ls\nIt passes.";
+        let t = "To check:\n$ cargo test\n  $ ls\n$ ./run.sh\nIt passes.";
         assert_eq!(without_code(t), "To check:\nIt passes.");
+    }
+
+    #[test]
+    fn a_price_is_not_a_prompt() {
+        let t = "Plans:\n$ 20 for basic\n$5 a month";
+        assert!(matches!(without_code(t), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn a_longer_fence_holds_shorter_ones() {
+        let t = "Use this:\n````md\n```sh\nrm x\n```\nsecret\n````\nAfter.";
+        assert_eq!(
+            without_code(t),
+            format!("Use this:\n{CODE_LEFT_OUT}\nAfter.")
+        );
+    }
+
+    #[test]
+    fn a_closing_fence_can_be_longer_but_not_another_kind() {
+        let t = "```\na\n~~~\nb\n`````\nAfter.";
+        assert_eq!(without_code(t), format!("{CODE_LEFT_OUT}\nAfter."));
+    }
+
+    #[test]
+    fn backticks_inside_a_line_are_words() {
+        let t = "```foo``` is the flag.\nIt works.";
+        assert!(matches!(without_code(t), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn prose_leaves_no_note() {
+        assert_eq!(prose("Done:\n```\nx\n```\nAll good."), "Done:\nAll good.");
+        assert_eq!(prose("```\nx\n```"), "");
+    }
+
+    #[test]
+    fn your_choices_show_and_tool_steps_do_not() {
+        let mut ran = m("3", Author::Activity, "Ran cargo test");
+        ran.step = true;
+        let list = vec![
+            m("1", Author::You, "fix it"),
+            m("2", Author::Worker, "I will fix the login."),
+            m("3", Author::Activity, "You approved."),
+            ran,
+            m("5", Author::Activity, "Declined: rm -rf"),
+            m("6", Author::Worker, "Fixed."),
+            m("7", Author::Activity, "Stopped: you stopped it."),
+        ];
+        assert_eq!(
+            ids(visible(&list, false, true, false)),
+            ["1", "2", "3", "6", "7"]
+        );
+    }
+
+    #[test]
+    fn the_newest_words_wait_while_the_worker_is_at_work() {
+        let list = vec![
+            m("1", Author::You, "fix it"),
+            m("2", Author::Worker, "Looking at the code."),
+        ];
+        assert_eq!(ids(visible(&list, false, true, true)), ["1"]);
+        assert_eq!(ids(visible(&list, false, true, false)), ["1", "2"]);
+        assert_eq!(visible(&list, true, true, true).len(), 2);
+    }
+
+    #[test]
+    fn only_a_task_at_work_is_working() {
+        use hoomate_protocol::Change;
+        let mut ws = Workspace::default();
+        let mut task = crate::workspace::tests::task("t1", "c1", TaskState::Working, 0);
+        ws.apply_unchecked(Change::Task { task: task.clone() });
+        assert!(working(&ws, &Place::Task("t1".into())));
+        task.state = TaskState::NeedsYou;
+        ws.apply_unchecked(Change::Task { task });
+        assert!(!working(&ws, &Place::Task("t1".into())));
+        assert!(!working(&ws, &Place::Channel("c1".into())));
     }
 
     #[test]
@@ -195,11 +331,17 @@ mod tests {
             m("5", Author::You, "thanks, and the docs?"),
             m("6", Author::Worker, "Reading them."),
         ];
-        assert_eq!(ids(visible(&list, false, true)), ["1", "4", "5", "6"]);
+        assert_eq!(
+            ids(visible(&list, false, true, false)),
+            ["1", "4", "5", "6"]
+        );
         let mut briefed = list.clone();
         briefed[0].author = Author::Coordinator;
-        assert_eq!(ids(visible(&briefed, false, true)), ["1", "4", "5", "6"]);
-        assert_eq!(visible(&list, true, true).len(), 6);
+        assert_eq!(
+            ids(visible(&briefed, false, true, false)),
+            ["1", "4", "5", "6"]
+        );
+        assert_eq!(visible(&list, true, true, false).len(), 6);
     }
 
     #[test]
@@ -219,7 +361,11 @@ mod tests {
             files,
             m("4", Author::Worker, "Done."),
         ];
-        assert_eq!(ids(visible(&list, false, true)), ["2", "3", "4"]);
+        // The words before an ask say what it is about, so they stay.
+        assert_eq!(
+            ids(visible(&list, false, true, false)),
+            ["1", "2", "3", "4"]
+        );
     }
 
     #[test]
@@ -232,7 +378,7 @@ mod tests {
             m("3", Author::Activity, "I could not reach hoocode: gone"),
             m("4", Author::Coordinator, "Hello."),
         ];
-        assert_eq!(ids(visible(&list, false, false)), ["1", "3", "4"]);
+        assert_eq!(ids(visible(&list, false, false, false)), ["1", "3", "4"]);
     }
 
     #[test]
@@ -240,6 +386,6 @@ mod tests {
         let mut started = m("1", Author::Coordinator, "I started a task for it.");
         started.task_id = Some("t1".into());
         let list = vec![started, m("2", Author::Coordinator, "Anything else?")];
-        assert_eq!(ids(visible(&list, false, false)), ["1", "2"]);
+        assert_eq!(ids(visible(&list, false, false, false)), ["1", "2"]);
     }
 }

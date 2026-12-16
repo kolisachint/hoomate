@@ -214,6 +214,14 @@ impl Hoomate {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
+        // A plain-word activity line ("You approved."): one quiet line, as on the iPhone.
+        if m.author == Author::Activity {
+            return div()
+                .text_xs()
+                .text_color(t.muted)
+                .child(m.text.clone())
+                .into_any_element();
+        }
         let files = self.sent_files(i, &task.channel_id, Some(&task.id), &m.attachments, cx);
         let who = match m.author {
             Author::You => "You",
@@ -305,9 +313,13 @@ impl Hoomate {
         let t = self.theme;
         let messages: Vec<Message> = self.ws.messages(&Place::Task(task.id.clone())).to_vec();
         let mut convo = div().flex().flex_col().gap(px(12.));
-        for (i, b) in feed::thread(&messages, shown::every_step(&self.ws))
-            .iter()
-            .enumerate()
+        for (i, b) in feed::thread(
+            &messages,
+            shown::every_step(&self.ws),
+            task.state == TaskState::Working,
+        )
+        .iter()
+        .enumerate()
         {
             convo = convo.child(match b {
                 Block::Message(m) => self.thread_message(i, task, m, cx),

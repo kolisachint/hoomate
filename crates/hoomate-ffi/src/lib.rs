@@ -530,8 +530,17 @@ impl HoomateClient {
 
     /// The task's thread, oldest first.
     pub fn thread(&self, task_id: String) -> Vec<MessageInfo> {
-        self.client
-            .with_workspace(|ws| messages(ws, None, ws.messages(&Place::Task(task_id))))
+        self.client.with_workspace(|ws| {
+            let place = Place::Task(task_id);
+            let list = ws.messages(&place);
+            let shown = shown::visible(
+                list,
+                shown::every_step(ws),
+                true,
+                shown::working(ws, &place),
+            );
+            infos(ws, None, shown)
+        })
     }
 
     /// Ask in a channel: the coordinator starts a task for it.
@@ -832,14 +841,23 @@ pub(crate) fn ask_info(a: &model::Ask) -> AskInfo {
     }
 }
 
+/// A channel's messages as the person sees them: final answers without code, or every step.
 pub(crate) fn messages(
     ws: &Workspace,
     channel_id: Option<&str>,
     list: &[model::Message],
 ) -> Vec<MessageInfo> {
+    let shown = shown::visible(list, shown::every_step(ws), channel_id.is_none(), false);
+    infos(ws, channel_id, shown)
+}
+
+/// Messages already picked for the person, as the iPhone draws them.
+pub(crate) fn infos(
+    ws: &Workspace,
+    channel_id: Option<&str>,
+    list: Vec<&model::Message>,
+) -> Vec<MessageInfo> {
     let mut seen = std::collections::HashSet::new();
-    // What the person sees: final answers without code, or every step (as the Mac shows it).
-    let list = shown::visible(list, shown::every_step(ws), channel_id.is_none());
     let mut out: Vec<MessageInfo> = list
         .into_iter()
         .rev()
@@ -1003,6 +1021,7 @@ mod tests {
             task_id: task.map(Into::into),
             item: None,
             attachments: vec![],
+            step: false,
         };
         let ws = sample();
         let out = messages(
@@ -1026,6 +1045,7 @@ mod tests {
             task_id: None,
             item: None,
             attachments: vec!["attachments/plan 2.pdf".into()],
+            step: false,
         };
         let out = messages(&sample(), None, &[m]);
         assert_eq!(
@@ -1065,6 +1085,7 @@ mod tests {
                 settled: None,
             }),
             attachments: vec![],
+            step: false,
         };
         let item = m.item.unwrap();
         assert_eq!(

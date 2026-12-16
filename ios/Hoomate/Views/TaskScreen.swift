@@ -46,9 +46,8 @@ struct TaskScreen: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(RoundedRectangle(cornerRadius: 10).fill(Color(.secondarySystemBackground)))
                     }
-                    if !task.summary.isEmpty {
-                        Text(task.summary)
-                    }
+                    // No summary line here: it holds the worker's newest words, which Final
+                    // answer keeps back until the turn ends (the Mac shows none either).
                     stateCard(task)
                     if !task.steps.isEmpty {
                         progress(task)

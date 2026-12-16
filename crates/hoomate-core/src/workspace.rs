@@ -431,6 +431,7 @@ pub(crate) mod tests {
             task_id: None,
             item: None,
             attachments: Vec::new(),
+            step: false,
         };
         ws.apply_unchecked(Change::Message {
             place: place.clone(),
@@ -481,6 +482,7 @@ pub(crate) mod tests {
                 settled: None,
             }),
             attachments: Vec::new(),
+            step: false,
         };
         let mut ws = sample();
         ws.messages.insert(

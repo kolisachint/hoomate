@@ -1458,3 +1458,16 @@ fn a_worker_in_another_folder_gets_full_paths_to_sent_files() {
     );
     assert_eq!(files_for("", "/w/c", &["a.png".to_string()]), ["a.png"]);
 }
+
+#[test]
+fn a_summary_has_no_code_and_no_note() {
+    assert_eq!(
+        summary_of("```sh\ncargo test\n```\n\nAll tests pass.").as_deref(),
+        Some("All tests pass.")
+    );
+    assert_eq!(
+        summary_of("Fixed it:\n```rust\nfn a() {}\n```").as_deref(),
+        Some("Fixed it:")
+    );
+    assert_eq!(summary_of("```\nonly code\n```"), None);
+}
