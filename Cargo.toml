@@ -22,10 +22,10 @@ serde_json = "1"
 # the core that Inkuno's Swift package InkunoMarkdown calls (inkuno-ffi). Every Inkuno crate is pinned to
 # the same Inkuno commit or tag, and scripts/fetch-inkuno-package.sh reads the pin from inkuno-ffi's line
 # to fetch the Swift package at that same commit, so the Swift bindings match the linked Rust code.
-inkuno-markdown = { git = "https://github.com/kolisachint/inkuno", branch = "feat/shared-picture-viewer" }
-inkuno-ui = { git = "https://github.com/kolisachint/inkuno", branch = "feat/shared-picture-viewer" }
-inkuno-logic = { git = "https://github.com/kolisachint/inkuno", branch = "feat/shared-picture-viewer" }
-inkuno-ffi = { git = "https://github.com/kolisachint/inkuno", branch = "feat/shared-picture-viewer" }
+inkuno-markdown = { git = "https://github.com/kolisachint/inkuno", tag = "v0.1.12" }
+inkuno-ui = { git = "https://github.com/kolisachint/inkuno", tag = "v0.1.12" }
+inkuno-logic = { git = "https://github.com/kolisachint/inkuno", tag = "v0.1.12" }
+inkuno-ffi = { git = "https://github.com/kolisachint/inkuno", tag = "v0.1.12" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

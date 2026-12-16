@@ -78,6 +78,8 @@ actions!(
         ToggleSidebar,
         ToggleTaskPane,
         ToggleChannel,
+        GoBack,
+        GoForward,
         CloseTask,
         Escape,
         FocusTree,
@@ -116,7 +118,9 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(w("cmd-j", "ctrl-j"), ToggleNeedsYou, app),
         KeyBinding::new(w("cmd-\\", "ctrl-\\"), ToggleSidebar, app),
         KeyBinding::new(w("cmd-shift-\\", "ctrl-shift-\\"), ToggleTaskPane, app),
-        KeyBinding::new(w("cmd-]", "ctrl-]"), ToggleChannel, app),
+        KeyBinding::new(w("cmd-alt-\\", "ctrl-alt-\\"), ToggleChannel, app),
+        KeyBinding::new(w("cmd-[", "alt-left"), GoBack, app),
+        KeyBinding::new(w("cmd-]", "alt-right"), GoForward, app),
         KeyBinding::new(w("cmd-1", "ctrl-1"), FocusTree, app),
         KeyBinding::new(w("cmd-n", "ctrl-n"), FocusComposer, app),
         KeyBinding::new(w("cmd-shift-n", "ctrl-shift-n"), NewChannel, app),
@@ -127,6 +131,22 @@ pub fn bindings() -> Vec<KeyBinding> {
     .into_iter()
     .chain(palette::bindings())
     .collect()
+}
+
+/// A place Back and Forward return to: the middle pane's view and the open task, if any.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Spot {
+    view: View,
+    task: Option<String>,
+}
+
+/// A place is gone when its channel is archived or its task closed away.
+fn spot_is_live(ws: &Workspace, p: &Spot) -> bool {
+    let view = match &p.view {
+        View::Channel(c) => ws.is_live(c),
+        View::Home | View::NeedsYou => true,
+    };
+    view && p.task.as_ref().is_none_or(|t| ws.task(t).is_some())
 }
 
 /// What the middle pane shows.
@@ -164,6 +184,8 @@ pub struct Hoomate {
     view: View,
     /// The view Cmd-J goes back to from Needs you.
     back: Option<View>,
+    /// Back and Forward (⌘[ and ⌘]) through the places seen.
+    history: hoomate_core::nav::History<Spot>,
     task: Option<String>,
     /// A result file open in the viewer, in the task pane's place.
     document: Option<Entity<DocumentView>>,
@@ -305,6 +327,7 @@ impl Hoomate {
             },
             view: View::Home,
             back: None,
+            history: Default::default(),
             task: None,
             document: None,
             inbox: Arc::default(),
@@ -642,6 +665,70 @@ impl Hoomate {
         self.feed_scroll.scroll_to_bottom();
     }
 
+    /// ⌘[ and ⌘]: the place before, or the one Back left. A place whose channel or task is gone
+    /// is passed over.
+    fn go(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = &self.ws;
+        let live = |p: &Spot| spot_is_live(ws, p);
+        let next = if forward {
+            self.history.forward(live)
+        } else {
+            self.history.back(live)
+        };
+        if let Some(place) = next {
+            if place.view != self.view {
+                let from = self.view.clone();
+                self.show_view(place.view.clone());
+                // Cmd-J from a Needs you reached this way goes back to where you were.
+                if place.view == View::NeedsYou {
+                    self.back = Some(from);
+                }
+            }
+            match place.task {
+                Some(task) => self.open_task(task, false),
+                None => {
+                    self.document = None;
+                    if let Some(open) = self.task.take() {
+                        self.last_task = Some(open);
+                    }
+                    self.show_channel = true;
+                }
+            }
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// ‹ › in the header of the pane on the left of the window's middle: the channel's, or the
+    /// task's or file's while the channel is hidden.
+    fn go_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex_none()
+            .flex()
+            .child(self.go_button(false, cx))
+            .child(self.go_button(true, cx))
+    }
+
+    fn go_button(&self, forward: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let can = if forward {
+            self.history.can_go_forward()
+        } else {
+            self.history.can_go_back()
+        };
+        let mac = cfg!(target_os = "macos");
+        let (id, icon, tip) = match (forward, mac) {
+            (false, true) => ("go-back", "back.svg", "Back  ⌘["),
+            (false, false) => ("go-back", "back.svg", "Back  Alt+←"),
+            (true, true) => ("go-forward", "forward.svg", "Forward  ⌘]"),
+            (true, false) => ("go-forward", "forward.svg", "Forward  Alt+→"),
+        };
+        chrome::icon_button(id, icon, false, tip, self.theme)
+            .when(!can, |d| d.opacity(0.35))
+            .on_click(
+                cx.listener(move |this, _: &ClickEvent, window, cx| this.go(forward, window, cx)),
+            )
+    }
+
     /// Cmd-J: Needs you, and back to where you were.
     fn toggle_needs_you(&mut self, cx: &mut Context<Self>) {
         if self.view == View::NeedsYou {
@@ -862,6 +949,7 @@ impl Hoomate {
                     .when(self.left_pane == Pane::Task, |d| {
                         d.child(self.sidebar_toggle(cx))
                     })
+                    .when(wide, |d| d.child(self.go_buttons(cx)))
                     .child(div().flex_none().child("📄"))
                     .child(
                         div()
@@ -1185,6 +1273,17 @@ impl Render for Hoomate {
         {
             self.view = View::Home;
         }
+        // Back and Forward: note the place shown, once the first snapshot is in and the view is
+        // settled, and drop places that are gone so the buttons tell true.
+        if self.started {
+            let place = Spot {
+                view: self.view.clone(),
+                task: self.task.clone(),
+            };
+            self.history.seen(&place);
+            let ws = &self.ws;
+            self.history.prune(|p| spot_is_live(ws, p));
+        }
         let task = self.task.as_ref().and_then(|id| self.ws.task(id)).cloned();
         // The grey hints follow the view and the task: "Message Garden plan…".
         let hint = self.composer_hint();
@@ -1272,6 +1371,8 @@ impl Render for Hoomate {
                 this.show_sidebar = !this.show_sidebar;
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &GoBack, window, cx| this.go(false, window, cx)))
+            .on_action(cx.listener(|this, _: &GoForward, window, cx| this.go(true, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleChannel, _, cx| {
                 // Hiding the channel only makes sense with a task open: the task takes its place.
                 if this.task.is_some() {

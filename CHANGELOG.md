@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: Back and Forward, and an iPhone keyboard that comes and goes (2026-12-16)
+- Desktop: ‹ › in the channel's header (in the task's header while the channel is hidden), or
+  Cmd [ and Cmd ] on the Mac (Alt ← and Alt → elsewhere), go back and forward through the
+  places you saw: a channel or Home, with the task that was open. A closed or archived place is
+  passed over. Hide the channel moves from Cmd ] to Cmd Alt \, next to the other pane keys.
+- iPhone: Reply on an item brings the keyboard up with the cursor in the field. When the field
+  takes the cursor, the feed scrolls to its newest line. While the field is empty, a keyboard
+  button in Send's place hides the keyboard; dragging the feed down hides it too.
+
 ### Changed: pictures open in Inkuno's viewer (2026-12-16)
 - A picture you sent opens in the same viewer as Inkuno's, on the Mac and the iPhone: fitted,
   never enlarged, with its name and size under it.

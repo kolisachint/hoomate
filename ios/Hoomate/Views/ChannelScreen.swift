@@ -10,6 +10,10 @@ struct ChannelScreen: View {
     @State private var mode: ComposeMode = .auto
     /// The task the next message goes to (↩ Reply on an item, or a tray chip's Reply).
     @State private var replyTo: String?
+    /// Goes up when the field takes the cursor, so the feed scrolls to its newest line.
+    @State private var typing = 0
+    /// Goes up at each Reply, so the field takes the cursor, also on the same item again.
+    @State private var focusAsk = 0
     /// Activity blocks the person unfolded.
     @State private var unfolded: Set<String> = []
 
@@ -19,7 +23,10 @@ struct ChannelScreen: View {
         let morning = channel?.home == true ? store.morningLine : nil
         let actions = FeedActions(
             openTask: { path.append(.task($0)) },
-            replyTo: { replyTo = $0 },
+            replyTo: {
+                replyTo = $0
+                focusAsk += 1
+            },
             openDocument: { path.append(.document(channel: $0, path: $1.path)) })
         ScrollViewReader { proxy in
             ScrollView {
@@ -54,8 +61,12 @@ struct ChannelScreen: View {
                 .padding(16)
             }
             .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
             .onChange(of: blocks.last?.entries.last?.message.id) { _, last in
                 if last != nil { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
+            }
+            .onChange(of: typing) { _, _ in
+                withAnimation { proxy.scrollTo("end", anchor: .bottom) }
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
@@ -136,7 +147,10 @@ struct ChannelScreen: View {
                     .accessibilityIdentifier("composer.mode")
             }
             Composer(
-                placeholder: target != nil ? "Reply to the task" : "Message \(channel?.name ?? "")"
+                placeholder: target != nil ? "Reply to the task" : "Message \(channel?.name ?? "")",
+                // Reply on an item brings the keyboard up for it.
+                focusAsk: focusAsk,
+                onFocus: { if $0 { typing += 1 } }
             ) { text, files in
                 let sent = store.say(
                     channel: channelId, text: text, mode: mode, task: replyTo, files: files)

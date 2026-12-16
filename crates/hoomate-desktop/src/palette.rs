@@ -14,8 +14,8 @@ use hoomate_core::sidebar::{NodeId, Open};
 
 use super::organise_view::{NewChannel, NewGroup};
 use super::{
-    CloseTask, FocusComposer, FocusReply, FocusTree, Hoomate, ToggleChannel, ToggleNeedsYou,
-    ToggleSidebar, ToggleTaskPane, mono,
+    CloseTask, FocusComposer, FocusReply, FocusTree, GoBack, GoForward, Hoomate, ToggleChannel,
+    ToggleNeedsYou, ToggleSidebar, ToggleTaskPane, mono,
 };
 use crate::field::FieldEvent;
 
@@ -52,8 +52,17 @@ fn commands() -> Vec<(Command, Box<dyn Action>)> {
             Box::new(ToggleTaskPane),
         ),
         (
-            c("channel", "Hide or show the channel", key("⌘]", "Ctrl+]")),
+            c(
+                "channel",
+                "Hide or show the channel",
+                key("⌥⌘\\", "Ctrl+Alt+\\"),
+            ),
             Box::new(ToggleChannel),
+        ),
+        (c("back", "Back", key("⌘[", "Alt+←")), Box::new(GoBack)),
+        (
+            c("forward", "Forward", key("⌘]", "Alt+→")),
+            Box::new(GoForward),
         ),
         (
             c("ask", "Ask in this channel", key("⌘N", "Ctrl+N")),
