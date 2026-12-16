@@ -544,6 +544,7 @@ mod tests {
                 queued: false,
                 failure: None,
                 started_by: None,
+                folder: String::new(),
             },
         });
         let mut arch = now.clone();

@@ -108,7 +108,8 @@ pub fn home(ws: &Workspace) -> Vec<Entry<'_>> {
         .iter()
         .map(|m| entry(ws, &home.id, m))
         .collect();
-    for c in ws.channels.iter().filter(|c| !c.home) {
+    // Live channels only, the same as `Workspace::home_feed`: both apps show one Home.
+    for c in ws.channels.iter().filter(|c| !c.home && ws.is_live(&c.id)) {
         out.extend(
             ws.messages(&Place::Channel(c.id.clone()))
                 .iter()
@@ -123,9 +124,12 @@ pub fn home(ws: &Workspace) -> Vec<Entry<'_>> {
 
 /// Needs you: every ask that still waits, from every channel, oldest first.
 pub fn needs_you(ws: &Workspace) -> Vec<Entry<'_>> {
+    // Live channels only, as the counts beside 🙋 Needs you (`Workspace::needs_you`) take them:
+    // an archived channel's old ask must not show on one device and not be counted on another.
     let mut out: Vec<Entry<'_>> = ws
         .channels
         .iter()
+        .filter(|c| ws.is_live(&c.id))
         .flat_map(|c| {
             ws.messages(&Place::Channel(c.id.clone()))
                 .iter()
@@ -434,6 +438,36 @@ mod tests {
         );
         post(&mut ws, "home", msg("h1", 4, None, None));
         ws
+    }
+
+    #[test]
+    fn an_archived_group_leaves_every_list_on_both_apps() {
+        let mut ws = ws();
+        assert_eq!(needs_you(&ws).len(), ws.needs_you_in_group("personal"));
+        assert!(home(&ws).iter().any(|e| e.message.id == "i2"));
+        let mut code = ws.group("code").unwrap().clone();
+        code.archived = true;
+        ws.apply_unchecked(Change::Group { group: code });
+        // The result of hoomate's task leaves Home, and no list names the archived group.
+        assert!(home(&ws).iter().all(|e| e.message.id != "i2"));
+        assert!(ws.live_groups().all(|g| g.id != "code"));
+        assert_eq!(ws.shown_channels_in("code").count(), 0);
+        let rows = crate::sidebar::rows(&ws, &crate::sidebar::SidebarState::default());
+        assert!(
+            rows.iter()
+                .all(|r| r.label != "Code" && r.label != "hoomate")
+        );
+    }
+
+    #[test]
+    fn an_archived_channel_ask_is_neither_listed_nor_counted() {
+        let mut ws = ws();
+        assert_eq!(needs_you(&ws).len(), 1);
+        let mut garden = ws.channel("garden").unwrap().clone();
+        garden.archived = true;
+        ws.apply_unchecked(Change::Channel { channel: garden });
+        assert_eq!(needs_you(&ws).len(), 0);
+        assert_eq!(ws.needs_you(), 0);
     }
 
     #[test]

@@ -162,6 +162,15 @@ impl Workspace {
             .filter(move |c| c.group_id == group_id && !c.home && !c.archived)
     }
 
+    /// The channels of a group that every app lists (the desktop sidebar and the iPhone list
+    /// alike): live ones, in the host's order.
+    pub fn shown_channels_in<'a>(
+        &'a self,
+        group_id: &'a str,
+    ) -> impl Iterator<Item = &'a Channel> + 'a {
+        self.channels_in(group_id).filter(|c| self.is_live(&c.id))
+    }
+
     /// The groups the sidebar shows: all but the archived ones.
     pub fn live_groups(&self) -> impl Iterator<Item = &Group> {
         self.groups.iter().filter(|g| !g.archived)
@@ -310,6 +319,7 @@ pub(crate) mod tests {
             failure: None,
             named_by_you: false,
             started_by: None,
+            folder: String::new(),
         }
     }
 

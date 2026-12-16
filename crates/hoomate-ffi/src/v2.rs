@@ -145,15 +145,15 @@ impl HoomateClient {
     /// The workspace list: each group with its channels (Home left out; it has its own row).
     /// `emoji` is the person's "Use emoji for states" setting, for the line under each channel.
     pub fn workspace_groups(&self, emoji: bool) -> Vec<WorkspaceGroup> {
+        // The same groups and channels as the desktop sidebar: archived ones left out.
         self.with(|ws| {
-            ws.groups
-                .iter()
+            ws.live_groups()
                 .map(|g| WorkspaceGroup {
                     id: g.id.clone(),
                     name: g.name.clone(),
                     emoji: Workspace::group_emoji(g).to_string(),
                     channels: ws
-                        .channels_in(&g.id)
+                        .shown_channels_in(&g.id)
                         .map(|c| {
                             let mut info = channel_info(ws, c);
                             info.line = summary::channel_line(ws, &c.id, emoji);
@@ -371,6 +371,7 @@ mod tests {
             queued: false,
             failure: None,
             started_by: None,
+            folder: String::new(),
         }
     }
 

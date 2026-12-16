@@ -220,6 +220,9 @@ fn core(mut host: Host, rx: Receiver<Input>, name: String) {
     for input in rx {
         match input {
             Input::Join { client, out } => {
+                // Changes not yet sent go to the others first: the snapshot below already holds
+                // them, and sent after it they would read to the new client as a gap.
+                flush(&mut host, &mut clients);
                 let welcome = HostMessage::Welcome {
                     protocol: PROTOCOL_VERSION,
                     host: name.clone(),
@@ -249,19 +252,24 @@ fn core(mut host: Host, rx: Receiver<Input>, name: String) {
             Input::EngineFailed { task_id, error } => host.engine_failed(&task_id, &error),
             Input::Quit => break,
         }
-        let changes = host.store.drain();
-        if changes.is_empty() {
-            continue;
-        }
-        if let Err(e) = host.store.save() {
-            log(&format!("could not save: {e}"));
-        }
-        for (rev, change) in changes {
-            let m = HostMessage::Changed { rev, change };
-            clients.retain(|c| c.send(m.clone()).is_ok());
-        }
+        flush(&mut host, &mut clients);
     }
     let _ = host.store.save();
+}
+
+/// Saves and sends the changes made since the last flush, in order.
+fn flush(host: &mut Host, clients: &mut Vec<Sender<HostMessage>>) {
+    let changes = host.store.drain();
+    if changes.is_empty() {
+        return;
+    }
+    if let Err(e) = host.store.save() {
+        log(&format!("could not save: {e}"));
+    }
+    for (rev, change) in changes {
+        let m = HostMessage::Changed { rev, change };
+        clients.retain(|c| c.send(m.clone()).is_ok());
+    }
 }
 
 /// Finds the channel's folder on the core thread, then reads the file on a short thread of its

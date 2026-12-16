@@ -11,7 +11,8 @@
 //! │ │ 2 closed                shows or hides the channel's closed tasks
 //! ```
 //!
-//! The iPhone app still draws [`crate::tree`] until its own v2 screens move it here.
+//! The iPhone app draws the same rows through `hoomate-ffi` (`sidebar_rows`), so both apps
+//! list the same groups, channels, tasks and counts.
 
 use std::collections::HashSet;
 
@@ -168,7 +169,7 @@ pub fn rows(ws: &Workspace, st: &SidebarState) -> Vec<Row> {
         if g_folded {
             continue;
         }
-        for c in ws.channels_in(&g.id).filter(|c| ws.is_live(&c.id)) {
+        for c in ws.shown_channels_in(&g.id) {
             let cid = NodeId::Channel(c.id.clone());
             let has_tasks = !st.hide_tasks && ws.tasks_in(&c.id).next().is_some();
             let c_folded = st.folded.contains(&cid);

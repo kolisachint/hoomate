@@ -214,6 +214,10 @@ pub struct Task {
     /// Who started the task. `None` for a task from a host before v0.2.4.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<StartedBy>,
+    /// The absolute folder the task's agent works in, when it is not its channel's own folder
+    /// (the channel agent named another one, such as a repository). Empty: the channel's folder.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
 }
 
 /// Who started a task: the person, or the channel's agent on its own.

@@ -6,14 +6,14 @@ use std::time::{Duration, Instant};
 
 use hoomate_client::{Client, Pairing, Status};
 use hoomate_core::Workspace;
-use hoomate_core::tree::{self, RowKind, TreeState};
+use hoomate_core::sidebar::{self, Badge, NodeId, RowKind, SidebarState};
 use hoomate_engine::Engine;
 use hoomate_engine::hoocode::HoocodeEngine;
 use hoomate_engine::scripted::ScriptedEngine;
 use hoomate_host::alert::{Alerts, NtfyAlerts};
 use hoomate_host::store::Store;
 use hoomate_host::{Host, Listen, Paths, Workers, config, now_ms, token};
-use hoomate_protocol::{ClientMessage, TaskState};
+use hoomate_protocol::ClientMessage;
 
 const HELP: &str = "\
 hoomate: one person and a swarm of agents, on your own laptop.
@@ -353,32 +353,32 @@ fn ask(args: &[String]) -> Result<(), String> {
 }
 
 fn print_tree(ws: &Workspace) {
-    let st = TreeState::default();
+    let st = SidebarState::default();
     let host = ws
         .workstation
         .as_ref()
         .map(|w| w.name.as_str())
         .unwrap_or("hoomate");
     println!("{host}  ({} need you)", ws.needs_you());
-    for row in tree::rows(ws, &st) {
-        let mark = match &row.kind {
-            RowKind::Task(TaskState::Working) => "◐ ",
-            RowKind::Task(TaskState::NeedsYou) => "● ",
-            RowKind::Task(TaskState::Stopped) => "■ ",
-            RowKind::Task(TaskState::Done) => "✓ ",
-            _ => "",
+    for row in sidebar::rows(ws, &st) {
+        if row.kind == RowKind::NeedsYou {
+            continue;
+        }
+        let badge = match row.badge {
+            Badge::Amber(n) | Badge::Grey(n) if n > 0 => format!("  ({n})"),
+            _ => String::new(),
         };
-        let badge = if row.badge > 0 {
-            format!("  ({})", row.badge)
-        } else {
+        let emoji = if row.emoji.is_empty() {
             String::new()
+        } else {
+            format!("{} ", row.emoji)
         };
         println!(
-            "{}{mark}{}{badge}",
+            "{}{emoji}{}{badge}",
             "  ".repeat(row.depth as usize),
             row.label
         );
-        if let hoomate_core::tree::NodeId::Task(id) = &row.id
+        if let NodeId::Task(id) = &row.id
             && let Some(t) = ws.task(id)
             && let Some(ask) = &t.ask
         {

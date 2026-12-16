@@ -1,6 +1,6 @@
 [package]
 name = "hoomate-ffi"
-description = "UniFFI bridge for the iPhone app: the client and the shared tree, exported to Swift"
+description = "UniFFI bridge for the iPhone app: the client and the shared sidebar, exported to Swift"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -471,6 +471,15 @@ impl Host {
             .unwrap_or_default()
     }
 
+    /// Where a task's agent works: the folder the task was started in, else its channel's.
+    fn task_folder(&self, t: &Task) -> String {
+        if t.folder.is_empty() {
+            self.folder_of(&t.channel_id)
+        } else {
+            t.folder.clone()
+        }
+    }
+
     // ---- the queue ----------------------------------------------------------------------
 
     /// Tasks whose worker runs now (not waiting in line, not waiting on the person).
@@ -535,7 +544,7 @@ impl Host {
         TaskBrief {
             task_id: t.id.clone(),
             title: t.title.clone(),
-            folder: self.folder_of(&t.channel_id),
+            folder: self.task_folder(t),
             prompt,
             role: Role::Worker,
             resume: t
@@ -720,7 +729,7 @@ impl Host {
                 } else {
                     title_of(rest)
                 };
-                let id = self.start_task(&channel, &title, rest, Author::You, files);
+                let id = self.start_task(&channel, &title, rest, Author::You, files, None);
                 self.say(
                     Place::Channel(channel.id.clone()),
                     Author::Coordinator,
@@ -816,8 +825,10 @@ impl Host {
         prompt: &str,
         author: Author,
         files: &[String],
+        folder: Option<String>,
     ) -> String {
         let task_id = self.store.id("t");
+        let folder = folder.unwrap_or_default();
         let now = self.now();
         let task = Task {
             id: task_id.clone(),
@@ -839,6 +850,7 @@ impl Host {
             } else {
                 StartedBy::Agent
             }),
+            folder: folder.clone(),
         };
         if files.is_empty() {
             self.say(Place::Task(task_id.clone()), author, prompt, None);
@@ -849,7 +861,11 @@ impl Host {
         self.worker_turn(TaskBrief {
             task_id: task_id.clone(),
             title: title.to_string(),
-            folder: channel.folder.clone(),
+            folder: if folder.is_empty() {
+                channel.folder.clone()
+            } else {
+                folder
+            },
             prompt: attach::with_note(prompt, files),
             role: Role::Worker,
             resume: None,
@@ -911,7 +927,7 @@ impl Host {
         let brief = TaskBrief {
             task_id: t.id.clone(),
             title: t.title.clone(),
-            folder: self.folder_of(&t.channel_id),
+            folder: self.task_folder(&t),
             prompt: words,
             role: Role::Worker,
             resume: t
@@ -1408,7 +1424,15 @@ impl Host {
                     t if t.is_empty() => title_of(&brief),
                     t => cut(&t, 60),
                 };
-                let id = self.start_task(channel, &title, &brief, Author::Coordinator, &[]);
+                let folder = match arg("folder") {
+                    f if f.is_empty() => None,
+                    f => match task_folder_arg(&f, std::env::var_os("HOME")) {
+                        Ok(path) if path == channel.folder.trim_end_matches('/') => None,
+                        Ok(path) => Some(path),
+                        Err(why) => return (why, false),
+                    },
+                };
+                let id = self.start_task(channel, &title, &brief, Author::Coordinator, &[], folder);
                 let line = "On it. Running this as a task.".to_string();
                 self.cards
                     .entry(channel.id.clone())
@@ -1545,7 +1569,36 @@ pub fn title_of(text: &str) -> String {
     cut(line, 60)
 }
 
-/// `path` relative to `folder` when it is inside it.
+/// The folder `task_start` names, made absolute (`~` is `home`), when it is an existing folder;
+/// else what to tell the channel agent.
+fn task_folder_arg(arg: &str, home: Option<std::ffi::OsString>) -> Result<String, String> {
+    let raw = arg.trim();
+    let path = match raw.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => match home {
+            Some(h) => {
+                let mut p = PathBuf::from(h);
+                p.push(rest.trim_start_matches('/'));
+                p
+            }
+            None => return Err("task_start: ~ is unknown here; give the full path.".into()),
+        },
+        _ => PathBuf::from(raw),
+    };
+    if !path.is_absolute() {
+        return Err(format!(
+            "task_start: folder must be an absolute path, not {raw}. Ask the person where the work is if you do not know."
+        ));
+    }
+    if !path.is_dir() {
+        return Err(format!(
+            "task_start: there is no folder {}. Ask the person where the work is; do not search the disk.",
+            path.display()
+        ));
+    }
+    let shown = path.to_string_lossy();
+    Ok(shown.trim_end_matches('/').to_string())
+}
+
 /// The line an answered ask settles to: "You approved for this task." for an approval,
 /// "You chose Start a task." for a question.
 fn chose(ask: &hoomate_protocol::Ask, option: &hoomate_protocol::AskOption) -> String {

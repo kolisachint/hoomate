@@ -99,7 +99,7 @@ pub enum Role {
 pub struct TaskBrief {
     pub task_id: String,
     pub title: String,
-    /// The channel's folder: the session's working directory.
+    /// The session's working directory, absolute: the task's own folder, else its channel's.
     pub folder: String,
     /// The text of this turn: the person's words, with any context the host adds.
     pub prompt: String,
@@ -214,10 +214,14 @@ pub fn channel_tools() -> serde_json::Value {
             "description": "Start a task: a worker that does real work in this channel's folder \
                 (changing files, research over many steps, anything that runs a while). It answers \
                 with the new task's id. Its questions and its result reach the person in the \
-                channel, not you.",
+                channel, not you. When the work is in another folder (the person names a project \
+                or a path such as ~/github/app), pass that folder's absolute path as folder, and \
+                write absolute paths in the brief.",
             "inputSchema": s(json!({
                 "title": text("A short title, a few plain words."),
-                "brief": text("Everything the worker needs to know to do it."),
+                "brief": text("Everything the worker needs to know to do it, with absolute paths."),
+                "folder": text("Optional: the absolute path of the folder the work is in, when it \
+                    is not this channel's folder. ~ means the home folder."),
             }), &["title", "brief"]),
         },
         {

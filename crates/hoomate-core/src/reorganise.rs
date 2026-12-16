@@ -64,8 +64,8 @@ pub const EMOJI: &[&str] = &[
     "🌙",
 ];
 
-/// A row that can be reorganised. Home and the "N closed" rows are none: the sidebar's and the
-/// tree's ids turn into one with `Node::from_sidebar` and `Node::from_tree`, which gives `None` for those.
+/// A row that can be reorganised. Home, Needs you and the "N closed" rows are none: the
+/// sidebar's ids turn into one with `Node::from_sidebar`, which gives `None` for those.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Node {
     Group(String),
@@ -516,7 +516,7 @@ pub fn group_order_after_move(ws: &Workspace, group_id: &str, to_index: usize) -
 }
 
 impl Node {
-    /// The row of the v2 desktop sidebar, if it can be reorganised.
+    /// The row of the sidebar (both apps), if it can be reorganised.
     pub fn from_sidebar(id: &crate::sidebar::NodeId) -> Option<Node> {
         use crate::sidebar::NodeId as S;
         match id {
@@ -524,17 +524,6 @@ impl Node {
             S::Channel(c) => Some(Node::Channel(c.clone())),
             S::Task(t) => Some(Node::Task(t.clone())),
             S::Home | S::NeedsYou | S::Closed(_) => None,
-        }
-    }
-
-    /// The row of the iPhone's tree, if it can be reorganised.
-    pub fn from_tree(id: &crate::tree::NodeId) -> Option<Node> {
-        use crate::tree::NodeId as T;
-        match id {
-            T::Group(g) => Some(Node::Group(g.clone())),
-            T::Channel(c) => Some(Node::Channel(c.clone())),
-            T::Task(t) => Some(Node::Task(t.clone())),
-            T::Home | T::Done(_) => None,
         }
     }
 }

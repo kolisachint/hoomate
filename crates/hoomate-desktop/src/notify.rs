@@ -111,6 +111,7 @@ mod tests {
                     failure: None,
                     named_by_you: false,
                     started_by: None,
+                    folder: String::new(),
                 },
             });
         }

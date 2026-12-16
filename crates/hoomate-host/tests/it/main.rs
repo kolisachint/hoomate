@@ -241,3 +241,90 @@ fn open_a_document_in_a_channel_folder() {
     ));
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+/// Starts a client that counts the times it read as offline.
+fn counted(
+    addr: std::net::SocketAddr,
+    name: &str,
+) -> (Client, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let offline = std::sync::Arc::new(AtomicUsize::new(0));
+    let seen = offline.clone();
+    let pairing = Pairing::parse(&format!("hoomate://{addr}?token=secret")).unwrap();
+    let client = Client::start(
+        pairing,
+        name,
+        Box::new(move |e| {
+            if let hoomate_client::Event::Status(Status::Offline { .. }) = e {
+                seen.fetch_add(1, Ordering::SeqCst);
+            }
+        }),
+    );
+    (client, offline)
+}
+
+#[test]
+fn every_device_shows_the_same_workspace_however_they_join() {
+    use std::sync::atomic::Ordering;
+    let addr = start_host("secret");
+    let (mac, mac_offline) = counted(addr, "mac");
+    wait_for(&mac, "the welcome", |ws| ws.home().is_some());
+
+    // The Mac adds, renames and archives groups and channels while phones join at odd moments.
+    let mut phones = Vec::new();
+    for i in 0..24 {
+        mac.send(&ClientMessage::AddGroup {
+            name: format!("Group {i}"),
+            emoji: String::new(),
+        })
+        .unwrap();
+        if i % 6 == 3 {
+            phones.push(counted(addr, &format!("phone {i}")));
+        }
+        if i % 4 == 1 {
+            let ws = wait_for(&mac, "the new group", |ws| {
+                ws.groups.iter().any(|g| g.name == format!("Group {i}"))
+            });
+            let mut g = ws
+                .groups
+                .iter()
+                .find(|g| g.name == format!("Group {i}"))
+                .unwrap()
+                .clone();
+            mac.send(&ClientMessage::AddChannel {
+                group: String::new(),
+                group_id: Some(g.id.clone()),
+                name: format!("Channel {i}"),
+                folder: Some(std::env::temp_dir().to_string_lossy().into()),
+                emoji: String::new(),
+                description: String::new(),
+                group_emoji: String::new(),
+            })
+            .unwrap();
+            g.archived = i % 8 == 1;
+            mac.send(&ClientMessage::EditGroup { group: g }).unwrap();
+        }
+    }
+    mac.send(&ClientMessage::AddGroup {
+        name: "Last".into(),
+        emoji: String::new(),
+    })
+    .unwrap();
+    let want = wait_for(&mac, "the last group", |ws| {
+        ws.groups.iter().any(|g| g.name == "Last")
+    });
+    for (phone, offline) in &phones {
+        let got = wait_for(phone, "the same revision", |ws| ws.rev == want.rev);
+        assert_eq!(got, want, "a phone shows something else than the Mac");
+        assert_eq!(
+            got.live_groups().map(|g| &g.id).collect::<Vec<_>>(),
+            want.live_groups().map(|g| &g.id).collect::<Vec<_>>()
+        );
+        assert_eq!(offline.load(Ordering::SeqCst), 0, "a phone read as offline");
+    }
+    assert_eq!(mac_offline.load(Ordering::SeqCst), 0);
+    mac.stop();
+    for (p, _) in phones {
+        p.stop();
+    }
+}
