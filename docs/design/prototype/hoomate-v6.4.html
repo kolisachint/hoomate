@@ -675,7 +675,7 @@ Turn on **Labels** in the pink bar to see each number (Q1 to Q7) on the screens.
 
 | # | Where | What changed | Why |
 |---|---|---|---|
-| Q1 | Both | **Home has two sections.** One summary line, then **Needs you** (open decisions first, then stopped tasks, then results to review, the oldest first in each, one card each) and **Running** (working and queued tasks, one line each with a progress bar). The four count tiles and the per-state sections are gone. | The tiles repeated the section counts. Two sections answer the two questions: what waits on me, and what moves on its own. |
+| Q1 | Both | **Home has two sections.** One summary line, then **Your turn** (open decisions first, then stopped tasks, then results to review, the oldest first in each, one card each) and **Running** (working and queued tasks, one line each with a progress bar). The four count tiles and the per-state sections are gone. | The tiles repeated the section counts. The summary counts decisions the same way as the Needs you badge. Two sections answer the two questions: what waits on me, and what moves on its own. |
 | Q2 | Both | **One decision card.** An approval or a question looks the same on Home, in a channel and in the task: the question in bold, then the options or Approve / Decline. Once answered, it folds to one line. | You learn one shape and see it everywhere. |
 | Q3 | Both | **The task view has one order.** The title, one status line ("Working, step 3 of 5, in 🦉 Hoomate"), the **Now** card, then **Decisions**, **Steps** and **Messages**. The Now card always sits in the same place and shows the one thing that matters now: the open decision, the stop and its reason, the result, or the step in progress with its latest activity. Files sit in the Now card. | Every task reads the same way, top to bottom. |
 | Q4 | Both | **A decision track.** Each choice you made on the task is one line: what you chose, on which question, and when. "✓ Approved, move the Markdown view into its own part, 6m". Approve, decline, answer, stop, resume, restart, close and reopen all add a line. | You can see why the task went the way it did without reading the chat. |
@@ -1499,7 +1499,7 @@ var POINTS = JSON.parse($('design-points').textContent);
  ['M6','Fewer repeats','No Active chips, no hints in the box.'],
  ['M7','Home is an overview','Counts, what stands out, and each open task by state, with its buttons.'],
  ['M8','Same on the phone','The same bubbles, steps and overview at phone sizes.']].forEach(function(p){ POINTS[p[0]] = [p[1], p[2], 'What changed in v6.3']; });
-[['Q1','Home: two sections','Needs you (oldest first, one card each) and Running (one line each).'],
+[['Q1','Home: two sections','Your turn (decisions first, one card each) and Running (one line each).'],
  ['Q2','One decision card','The same card on Home, in a channel and in the task.'],
  ['Q3','One task order','Status line, Now, Decisions, Steps, Messages.'],
  ['Q4','Decision track','Each choice you made, one line with when.'],
@@ -2133,11 +2133,16 @@ function homeHtml(sh){
   run.sort(function(a, b){ return (a.queued ? 1 : 0) - (b.queued ? 1 : 0) || b.updated - a.updated; });
   if (!ts.length) return '<div class="hempty">' + E('🎉') + ' All clear. Nothing is open.</div>';
   var q = run.filter(function(t){ return t.queued; }).length, r = run.length - q;
-  var sum = need.length ? need.length + (need.length === 1 ? ' thing needs' : ' things need') + ' you, the oldest for ' + rel(waitAt(need[0])).replace('now', 'a moment') + '.' : 'Nothing needs you.';
+  var cnt = { needs:0, stopped:0, done:0 }; need.forEach(function(t){ cnt[t.state]++; });
+  var pl = function(n, one, many){ return n + ' ' + (n === 1 ? one : many); }, parts = [];
+  if (cnt.needs) parts.push(pl(cnt.needs, 'decision', 'decisions'));
+  if (cnt.stopped) parts.push(pl(cnt.stopped, 'stopped task', 'stopped tasks'));
+  if (cnt.done) parts.push(pl(cnt.done, 'result', 'results'));
+  var sum = parts.length ? (parts.length > 1 ? parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1] : parts[0]) + (need.length === 1 ? ' waits' : ' wait') + ' on you.' : 'Nothing waits on you.';
   if (r || q) sum += ' ' + (r ? r + ' running' : '') + (r && q ? ', ' : '') + (q ? q + ' in line' : '') + '.';
   var h = '<div class="hsum" data-pin="Q1">' + esc(sum) + '</div>';
   var head = function(t, right){ return '<button class="hrt" data-act="open-task" data-id="' + t.id + '">' + stIcon(stateKey(t)) + '<b class="trunc">' + esc(t.title) + '</b><span class="hm">' + E(D.channels[t.ch].emoji) + right + '</span></button>'; };
-  h += '<div class="hsec"><div class="hsec-h">Needs you' + (need.length ? ' <span class="n">' + need.length + '</span>' : '') + '</div>';
+  h += '<div class="hsec"><div class="hsec-h">Your turn' + (need.length ? ' <span class="n">' + need.length + '</span>' : '') + '</div>';
   if (!need.length) h += '<div class="hnone">' + E('🎉') + ' Nothing waits on you.</div>';
   else h += '<div class="hcards">' + need.map(function(t){
     var c = '<div class="hcard' + (t.state === 'needs' ? ' ask' : '') + '">' + head(t, ' ' + rel(waitAt(t)));
