@@ -1551,7 +1551,16 @@ fn a_new_turns_plan_keeps_the_old_one() {
     let t = h.store.ws.task(&id).unwrap();
     assert_eq!(
         (t.steps.clone(), t.past_plans.clone()),
-        (first.clone(), vec![first, second])
+        (first.clone(), vec![first.clone(), second.clone()])
+    );
+    // Starting over keeps the old session's plan in the history and starts an empty list.
+    h.client(ClientMessage::Restart {
+        task_id: id.clone(),
+    });
+    let t = h.store.ws.task(&id).unwrap();
+    assert_eq!(
+        (t.steps.clone(), t.past_plans.clone()),
+        (vec![], vec![first.clone(), second, first])
     );
 }
 

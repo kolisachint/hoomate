@@ -1137,7 +1137,12 @@ impl Host {
         t.failure = None;
         t.closed = false;
         t.summary = STARTING.into();
-        t.steps.clear();
+        // The old session's plan stays in the history; the new session starts its own list.
+        if !t.steps.is_empty() {
+            t.past_plans.push(std::mem::take(&mut t.steps));
+            trim_plans(&mut t);
+        }
+        self.plan_turns.remove(task_id);
         t.ask = None;
         self.settle_task_item(&t, "Started over.");
         self.activity(task_id, "You started this task over in a new session.");
