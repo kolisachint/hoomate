@@ -481,18 +481,14 @@ struct AgentBubble: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
-                if message.short.isEmpty {
-                    Text(message.text)
-                } else {
-                    ForEach(Array(message.short.enumerated()), id: \.offset) { _, line in
-                        if line.bullet {
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                Text("•")
-                                Text(line.text)
-                            }
-                        } else {
+                ForEach(Array(message.short.enumerated()), id: \.offset) { _, line in
+                    if line.bullet {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("•")
                             Text(line.text)
                         }
+                    } else {
+                        Text(line.text)
                     }
                 }
                 if message.more {

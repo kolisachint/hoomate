@@ -48,14 +48,16 @@ pub struct ShortReply {
 
 /// The first [`MAX_LINES`] lines of `text` in plain words. Headings lose their `#`, list items
 /// become bullets, bold, italic and code marks go, and code blocks, tables and blank lines are
-/// left out.
+/// left out. A reply that is only those shows one line saying what it is, never an empty bubble.
 pub fn short_reply(text: &str) -> ShortReply {
     let mut out = ShortReply::default();
     let mut in_code = false;
+    let (mut code, mut table) = (false, false);
     for raw in text.lines() {
         let line = raw.trim();
         if line.starts_with("```") || line.starts_with("~~~") {
             in_code = !in_code;
+            code = true;
             out.more = true;
             continue;
         }
@@ -63,6 +65,7 @@ pub fn short_reply(text: &str) -> ShortReply {
             continue;
         }
         if line.starts_with('|') || line.chars().all(|c| "-=*_ ".contains(c)) {
+            table |= line.starts_with('|');
             out.more |= !line.is_empty();
             continue;
         }
@@ -86,6 +89,20 @@ pub fn short_reply(text: &str) -> ShortReply {
             plain
         };
         out.lines.push(ReplyLine { bullet, text });
+    }
+    if out.lines.is_empty() && !text.trim().is_empty() {
+        let words = if code {
+            "A code block"
+        } else if table {
+            "A table"
+        } else {
+            "See the full reply"
+        };
+        out.lines.push(ReplyLine {
+            bullet: false,
+            text: words.into(),
+        });
+        out.more = true;
     }
     out
 }
@@ -205,6 +222,27 @@ mod tests {
         assert_eq!(r.lines.len(), MAX_LINES);
         assert_eq!(r.lines[4].text, "item 5");
         assert!(r.more);
+    }
+
+    #[test]
+    fn a_reply_of_only_code_or_a_table_says_what_it_is() {
+        let r = short_reply("```rust\nfn main() {}\n```");
+        assert_eq!(lines(&r), vec!["A code block"]);
+        assert!(r.more);
+        let r = short_reply("| a | b |\n|---|---|\n| 1 | 2 |");
+        assert_eq!(lines(&r), vec!["A table"]);
+        assert!(r.more);
+    }
+
+    #[test]
+    fn a_reply_with_no_words_still_shows_a_line() {
+        for text in ["---", "> ", "**", "  \n# \n"] {
+            let r = short_reply(text);
+            assert_eq!(lines(&r), vec!["See the full reply"], "{text:?}");
+            assert!(r.more);
+        }
+        assert_eq!(short_reply("").lines, vec![]);
+        assert_eq!(short_reply("   \n\n").lines, vec![]);
     }
 
     #[test]
