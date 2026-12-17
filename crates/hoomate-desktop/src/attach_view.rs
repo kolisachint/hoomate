@@ -160,7 +160,12 @@ impl Hoomate {
         el.drag_over::<gpui::ExternalPaths>(move |s, _, _, _| s.border_color(accent).border_2())
             .on_drop(
                 cx.listener(move |this, paths: &gpui::ExternalPaths, _, cx| {
-                    this.picked.add(c, paths.paths().to_vec());
+                    let (files, folders): (Vec<PathBuf>, Vec<PathBuf>) =
+                        paths.paths().iter().cloned().partition(|p| p.is_file());
+                    this.picked.add(c, files);
+                    if !folders.is_empty() {
+                        this.picked.notice = Some((c, "Folders can't be attached.".into()));
+                    }
                     cx.notify();
                 }),
             )

@@ -898,7 +898,9 @@ struct Composer<Leading: View>: View {
                 var why: String?
                 if let url {
                     let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-                    if let reason = checkFiles(sizes: [UInt64(max(size, 0))]) {
+                    if url.hasDirectoryPath {
+                        why = "Folders can't be attached."
+                    } else if let reason = checkFiles(sizes: [UInt64(max(size, 0))]) {
                         why = reason
                     } else if let data = try? Data(contentsOf: url) {
                         file = droppedFile(
