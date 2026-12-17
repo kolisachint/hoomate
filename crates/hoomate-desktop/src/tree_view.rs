@@ -2,7 +2,8 @@
 //! channels one step in, open tasks one more step in) with thin guide lines, and a footer with
 //! ⚙️ Settings and the connection dot. Its rows come from `hoomate_core::sidebar`.
 
-use gpui::{ClickEvent, Context, FontWeight, Hsla, IntoElement, div, prelude::*, px, svg};
+use crate::device::zpx;
+use gpui::{ClickEvent, Context, FontWeight, Hsla, IntoElement, div, prelude::*, svg};
 use hoomate_client::Status;
 use hoomate_core::reorganise::Node;
 use hoomate_core::sidebar::{self, Badge, NodeId, Row, RowKind};
@@ -19,7 +20,7 @@ const INDENT: f32 = 16.;
 
 /// A task's state as a dot, for when Settings › Appearance › Use emoji for states is off.
 fn state_dot(t: Theme, s: TaskState) -> gpui::Div {
-    let d = div().size(px(8.)).rounded_full().flex_none();
+    let d = div().size(zpx(8.)).rounded_full().flex_none();
     match s {
         TaskState::Working => d.bg(t.accent),
         TaskState::NeedsYou => d.bg(t.amber),
@@ -30,7 +31,7 @@ fn state_dot(t: Theme, s: TaskState) -> gpui::Div {
 
 fn count(t: Theme, n: usize, amber: bool) -> gpui::Div {
     let d = div()
-        .px(px(6.))
+        .px(zpx(6.))
         .rounded_full()
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
@@ -44,7 +45,7 @@ fn count(t: Theme, n: usize, amber: bool) -> gpui::Div {
 }
 
 fn dot(color: Hsla) -> gpui::Div {
-    div().size(px(8.)).rounded_full().flex_none().bg(color)
+    div().size(zpx(8.)).rounded_full().flex_none().bg(color)
 }
 
 impl Hoomate {
@@ -82,8 +83,8 @@ impl Hoomate {
         if self.ws.workstation.is_some() && self.ws.channels.len() <= 1 {
             list.push(
                 div()
-                    .px(px(8.))
-                    .pt(px(12.))
+                    .px(zpx(8.))
+                    .pt(zpx(12.))
                     .text_xs()
                     .text_color(t.muted)
                     .child("Add a channel with ＋ below.")
@@ -105,12 +106,12 @@ impl Hoomate {
                 .track_scroll(&self.tree_scroll)
                 .flex()
                 .flex_col()
-                .px(px(8.))
-                .pb(px(12.)),
+                .px(zpx(8.))
+                .pb(zpx(12.)),
             cx,
         );
         div()
-            .w(px(self.sidebar_w))
+            .w(zpx(self.sidebar_w))
             .flex_none()
             .h_full()
             .flex()
@@ -122,7 +123,7 @@ impl Hoomate {
             .child(
                 div()
                     .id("sidebar-band")
-                    .h(px(BAND))
+                    .h(zpx(BAND))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -136,14 +137,14 @@ impl Hoomate {
             .child(
                 div()
                     .id("workstation")
-                    .mx(px(8.))
-                    .px(px(8.))
-                    .h(px(42.))
+                    .mx(zpx(8.))
+                    .px(zpx(8.))
+                    .h(zpx(42.))
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(8.))
-                    .rounded(px(6.))
+                    .gap(zpx(8.))
+                    .rounded(zpx(6.))
                     .cursor_pointer()
                     .hover(|s| s.bg(t.hover))
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
@@ -173,7 +174,7 @@ impl Hoomate {
                     .child(
                         svg()
                             .path("chevron-down.svg")
-                            .size(px(14.))
+                            .size(zpx(14.))
                             .flex_none()
                             .text_color(t.muted),
                     ),
@@ -181,15 +182,15 @@ impl Hoomate {
             .child(
                 div()
                     .id("search")
-                    .mx(px(8.))
-                    .mb(px(8.))
-                    .px(px(8.))
-                    .h(px(30.))
+                    .mx(zpx(8.))
+                    .mb(zpx(8.))
+                    .px(zpx(8.))
+                    .h(zpx(30.))
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(8.))
-                    .rounded(px(6.))
+                    .gap(zpx(8.))
+                    .rounded(zpx(6.))
                     .border_1()
                     .border_color(t.border)
                     .bg(t.bg)
@@ -200,15 +201,15 @@ impl Hoomate {
                     .child(
                         svg()
                             .path("search.svg")
-                            .size(px(14.))
+                            .size(zpx(14.))
                             .flex_none()
                             .text_color(t.muted),
                     )
                     .child(div().flex_1().child("Search"))
                     .child(
                         div()
-                            .px(px(5.))
-                            .rounded(px(4.))
+                            .px(zpx(5.))
+                            .rounded(zpx(4.))
                             .border_1()
                             .border_color(t.border)
                             .text_xs()
@@ -234,12 +235,12 @@ impl Hoomate {
             // The footer: Settings, ＋ for a new channel or group, and how the connection stands.
             .child(
                 div()
-                    .px(px(16.))
-                    .h(px(40.))
+                    .px(zpx(16.))
+                    .h(zpx(40.))
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .border_t_1()
                     .border_color(t.border)
                     .child(
@@ -247,7 +248,7 @@ impl Hoomate {
                             .id("settings")
                             .flex_1()
                             .flex()
-                            .gap(px(8.))
+                            .gap(zpx(8.))
                             .text_sm()
                             .text_color(t.muted)
                             .cursor_pointer()
@@ -277,6 +278,7 @@ impl Hoomate {
         let open = match &row.id {
             NodeId::Home => self.view == View::Home && self.task.is_none(),
             NodeId::NeedsYou => self.view == View::NeedsYou && self.task.is_none(),
+            NodeId::Files => self.view == View::Files && self.task.is_none(),
             NodeId::Channel(c) => self.view == View::Channel(c.clone()) && self.task.is_none(),
             NodeId::Task(id) => self.task.as_ref() == Some(id),
             _ => false,
@@ -284,7 +286,7 @@ impl Hoomate {
         let fold_id = row.id.clone();
         let caret = div()
             .id(("fold", i))
-            .w(px(12.))
+            .w(zpx(12.))
             .flex_none()
             .flex()
             .items_center()
@@ -296,7 +298,7 @@ impl Hoomate {
                         } else {
                             "chevron-down.svg"
                         })
-                        .size(px(11.))
+                        .size(zpx(11.))
                         .text_color(t.muted),
                 )
             })
@@ -311,7 +313,7 @@ impl Hoomate {
                     }))
             });
         let (color, weight) = match row.kind {
-            RowKind::Home | RowKind::NeedsYou => (t.text, FontWeight::MEDIUM),
+            RowKind::Home | RowKind::NeedsYou | RowKind::Files => (t.text, FontWeight::MEDIUM),
             RowKind::Group => (t.muted, FontWeight::SEMIBOLD),
             RowKind::Channel => (t.text, FontWeight::NORMAL),
             RowKind::Task { closed: true, .. } | RowKind::Closed { .. } => {
@@ -326,8 +328,8 @@ impl Hoomate {
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .left(px(8. + 6. + INDENT * level as f32))
-                .w(px(1.))
+                .left(zpx(8. + 6. + INDENT * level as f32))
+                .w(zpx(1.))
                 .bg(t.border)
         });
         let device = cx.global::<DeviceSettings>();
@@ -348,12 +350,12 @@ impl Hoomate {
             .relative()
             .h(row_height)
             .flex_none()
-            .pl(px(4. + INDENT * row.depth as f32))
-            .pr(px(8.))
+            .pl(zpx(4. + INDENT * row.depth as f32))
+            .pr(zpx(8.))
             .flex()
             .items_center()
-            .gap(px(6.))
-            .rounded(px(6.))
+            .gap(zpx(6.))
+            .rounded(zpx(6.))
             .cursor_pointer()
             .when(open, |d| d.bg(t.selection))
             .when(!open && row.selected, |d| d.bg(t.hover))

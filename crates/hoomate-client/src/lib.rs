@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hoomate_core::Workspace;
+use hoomate_core::{Workspace, words::VERSION_WORDS};
 use hoomate_protocol::{ClientMessage, HostMessage, PROTOCOL_VERSION, frame};
 
 pub use pair::{PairError, Pairing};
@@ -25,6 +25,11 @@ pub use pair::{PairError, Pairing};
 const SILENCE: Duration = Duration::from_secs(45);
 const PING_EVERY: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// What the apps say when the host cannot be reached, whatever the network error was: one plain
+/// sentence the person can act on. The system's own words ("os error 61") stay out of it.
+const CANT_REACH: &str =
+    "Can't reach your laptop. Check that hoomate is running and you're on the same network.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
@@ -101,8 +106,8 @@ pub enum SendError {
 impl std::fmt::Display for SendError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SendError::Offline => f.write_str("not connected to the host"),
-            SendError::Io(e) => write!(f, "could not send: {e}"),
+            SendError::Offline => f.write_str(CANT_REACH),
+            SendError::Io(e) => f.write_str(&plain_error(e)),
         }
     }
 }
@@ -141,9 +146,9 @@ impl Client {
         let spawned = thread::Builder::new()
             .name("hoomate-client".into())
             .spawn(move || run(s));
-        if let Err(e) = spawned {
+        if spawned.is_err() {
             *lock(&shared.status) = Status::Offline {
-                reason: format!("could not start the connection thread: {e}"),
+                reason: "hoomate could not start its connection on this device".into(),
             };
         }
         Client { shared }
@@ -282,12 +287,12 @@ enum Ended {
     Refused(String),
 }
 
+/// A connection error in plain words. Every network failure reads the same (refused, timed out,
+/// no route, a name that does not resolve): the person can do the same thing about each.
 fn plain_error(e: &io::Error) -> String {
     match e.kind() {
-        io::ErrorKind::ConnectionRefused => "the host is not running".into(),
-        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => "the host does not answer".into(),
-        io::ErrorKind::InvalidData => format!("the host sent something unreadable: {e}"),
-        _ => e.to_string(),
+        io::ErrorKind::InvalidData => "the host sent something hoomate can't read".into(),
+        _ => CANT_REACH.into(),
     }
 }
 
@@ -355,9 +360,7 @@ fn session(s: &Shared) -> io::Result<Ended> {
                 snapshot,
             } => {
                 if protocol != PROTOCOL_VERSION {
-                    return Ok(Ended::Refused(format!(
-                        "the host speaks protocol {protocol}, this app speaks {PROTOCOL_VERSION}: update the older one"
-                    )));
+                    return Ok(Ended::Refused(VERSION_WORDS.into()));
                 }
                 *lock(&s.workspace) = Workspace::from_snapshot(rev, snapshot);
                 *lock(&s.writer) = Some(writer.try_clone()?);
@@ -412,5 +415,156 @@ fn session(s: &Shared) -> io::Result<Ended> {
             }),
             HostMessage::Pong => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    /// The error kinds a dead or unreachable laptop produces, with the system's own words.
+    fn network_error(kind: io::ErrorKind) -> io::Error {
+        io::Error::new(kind, "Connection refused (os error 61)")
+    }
+
+    #[test]
+    fn every_network_failure_reads_as_the_same_plain_sentence() {
+        use io::ErrorKind::*;
+        for kind in [
+            ConnectionRefused,
+            TimedOut,
+            WouldBlock,
+            NotFound,
+            HostUnreachable,
+            NetworkUnreachable,
+            ConnectionReset,
+            BrokenPipe,
+            Other,
+        ] {
+            let words = plain_error(&network_error(kind));
+            assert_eq!(words, CANT_REACH, "{kind:?}");
+            assert!(!words.contains("os error"), "{kind:?}: {words}");
+        }
+        assert!(CANT_REACH.starts_with("Can't reach your laptop."));
+    }
+
+    #[test]
+    fn unreadable_data_says_so_without_the_parser_detail() {
+        let e = io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected value at line 1 column 3",
+        );
+        assert_eq!(
+            plain_error(&e),
+            "the host sent something hoomate can't read"
+        );
+    }
+
+    #[test]
+    fn send_errors_read_in_plain_words() {
+        assert_eq!(SendError::Offline.to_string(), CANT_REACH);
+        let wrapped = SendError::Io(network_error(io::ErrorKind::BrokenPipe));
+        assert_eq!(wrapped.to_string(), CANT_REACH);
+    }
+
+    #[test]
+    fn offline_line_carries_the_sentence() {
+        let status = Status::Offline {
+            reason: plain_error(&network_error(io::ErrorKind::ConnectionRefused)),
+        };
+        assert_eq!(status.line(), format!("Offline: {CANT_REACH}"));
+    }
+
+    /// Waits for the client to settle on a status that is not Connecting.
+    fn settled(rx: &mpsc::Receiver<Status>) -> Status {
+        loop {
+            match rx.recv_timeout(Duration::from_secs(10)).expect("a status") {
+                Status::Connecting => continue,
+                other => return other,
+            }
+        }
+    }
+
+    fn start(addr: String) -> (Client, mpsc::Receiver<Status>) {
+        let (tx, rx) = mpsc::channel();
+        let listener: Listener = Box::new(move |e| {
+            if let Event::Status(s) = e {
+                let _ = tx.send(s);
+            }
+        });
+        let pairing = Pairing {
+            addr,
+            token: "test".into(),
+        };
+        (Client::start(pairing, "test", listener), rx)
+    }
+
+    #[test]
+    fn a_host_that_is_not_running_reads_offline_in_plain_words() {
+        // A port nothing listens on: bind, note it, drop the listener.
+        let addr = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let (client, rx) = start(addr.to_string());
+        let status = settled(&rx);
+        client.stop();
+        assert_eq!(
+            status,
+            Status::Offline {
+                reason: CANT_REACH.into()
+            }
+        );
+    }
+
+    /// A fake host on loopback: reads the client's hello, then answers with `reply`.
+    fn fake_host(reply: HostMessage) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = frame::Reader::new(stream.try_clone().unwrap());
+            let _hello: Option<ClientMessage> = reader.read().unwrap();
+            frame::write(&mut stream, &reply).unwrap();
+        });
+        addr
+    }
+
+    #[test]
+    fn a_wrong_token_stops_the_client_with_the_hosts_words() {
+        let reason = "the pairing code is wrong; pair this device again";
+        let addr = fake_host(HostMessage::Refused {
+            reason: reason.into(),
+        });
+        let (client, rx) = start(addr);
+        let status = settled(&rx);
+        client.stop();
+        assert_eq!(
+            status,
+            Status::Refused {
+                reason: reason.into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_different_protocol_version_stops_the_client_in_plain_words() {
+        let addr = fake_host(HostMessage::Welcome {
+            protocol: PROTOCOL_VERSION + 1,
+            host: "mac".into(),
+            rev: 0,
+            snapshot: Default::default(),
+        });
+        let (client, rx) = start(addr);
+        let status = settled(&rx);
+        client.stop();
+        assert_eq!(
+            status,
+            Status::Refused {
+                reason: VERSION_WORDS.into()
+            }
+        );
     }
 }

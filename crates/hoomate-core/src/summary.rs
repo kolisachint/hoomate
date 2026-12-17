@@ -3,7 +3,7 @@
 
 use hoomate_protocol::{TaskState, Workstation};
 
-use crate::Workspace;
+use crate::{Workspace, files};
 
 /// The line under the workstation's name: "host 0.2.4 · hoocode 1.0.14", either part left out
 /// when the host has not said it, and "This laptop" when it said neither.
@@ -83,6 +83,15 @@ pub fn channel_line(ws: &Workspace, channel_id: &str, emoji: bool) -> String {
     }
 }
 
+/// The 📎 Files row's line: "4 files · what you sent and what the agents made".
+pub fn files_line(ws: &Workspace) -> String {
+    let count = files::count(ws);
+    format!(
+        "{count} {} · what you sent and what the agents made",
+        if count == 1 { "file" } else { "files" }
+    )
+}
+
 /// Home's line, for every channel: "1 need you, 2 working, 0 stopped, 1 ready to review."
 pub fn home_line(ws: &Workspace) -> String {
     let c = counts(ws, None);
@@ -145,6 +154,42 @@ mod tests {
         c.description = "Bills and forms".into();
         ws.apply_unchecked(Change::Channel { channel: c });
         assert_eq!(channel_line(&ws, "paperwork", true), "Bills and forms");
+    }
+
+    #[test]
+    fn the_files_line_counts_the_files() {
+        let mut ws = sample();
+        assert_eq!(
+            files_line(&ws),
+            "0 files · what you sent and what the agents made"
+        );
+        let c = ws.channels.iter().find(|c| !c.archived).unwrap().id.clone();
+        let mut sent = hoomate_protocol::Message {
+            id: "m1".into(),
+            author: hoomate_protocol::Author::You,
+            text: "here".into(),
+            at: 10,
+            task_id: None,
+            item: None,
+            attachments: vec!["photo.jpg".into()],
+            step: false,
+            documents: Vec::new(),
+        };
+        ws.apply_unchecked(Change::Message {
+            place: hoomate_protocol::Place::Channel(c.clone()),
+            message: sent.clone(),
+        });
+        assert_eq!(
+            files_line(&ws),
+            "1 file · what you sent and what the agents made"
+        );
+        sent.id = "m2".into();
+        sent.attachments = vec!["notes.md".into()];
+        ws.apply_unchecked(Change::Message {
+            place: hoomate_protocol::Place::Channel(c),
+            message: sent,
+        });
+        assert!(files_line(&ws).starts_with("2 files · "));
     }
 
     #[test]

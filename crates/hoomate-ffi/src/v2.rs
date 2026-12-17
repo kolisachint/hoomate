@@ -383,6 +383,7 @@ mod tests {
             title: id.into(),
             state,
             named_by_you: false,
+            past_plans: Vec::new(),
             summary: String::new(),
             ask: ask.map(|a| Ask {
                 id: a.into(),
@@ -432,6 +433,7 @@ mod tests {
             }),
             attachments: vec![],
             step: false,
+            documents: Vec::new(),
         }
     }
 
@@ -600,6 +602,9 @@ mod tests {
                 card: false,
                 item: None,
                 attachments: vec![],
+                documents: vec![],
+                short: vec![],
+                more: false,
             },
         };
         let blocks = fold_feed(

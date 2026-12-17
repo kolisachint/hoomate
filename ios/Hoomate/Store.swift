@@ -187,6 +187,25 @@ final class Store {
         channels.first { $0.home }
     }
 
+    /// The "📎 Files" row, as the sidebar rows of the shared core give it.
+    var filesRow: SidebarRow? {
+        _ = revision
+        return client?.sidebarRows(folded: [], showClosed: [], hideTasks: true)
+            .first { $0.rowType == .files }
+    }
+
+    /// Every file sent and made, newest first (the Files screen).
+    var files: [FileInfo] {
+        _ = revision
+        return client?.files() ?? []
+    }
+
+    /// The 📎 Files row's count line: "4 files · what you sent and what the agents made".
+    var filesLine: String {
+        _ = revision
+        return client?.filesLine() ?? ""
+    }
+
     /// Every ask that waits on the person, from every channel, oldest first.
     var needsYouFeed: [FeedEntry] {
         _ = revision
@@ -396,6 +415,24 @@ final class Store {
     @discardableResult
     func setEmoji(row key: String, to emoji: String) -> Bool {
         run { try $0.setRowEmoji(rowKey: key, emoji: emoji) }
+    }
+
+    /// Whether a row can be picked up in Edit mode (the shared reorganise rules decide).
+    func canDrag(_ key: String) -> Bool {
+        _ = revision
+        return client?.canDrag(rowKey: key) ?? false
+    }
+
+    /// Whether `dragged` would land on `onto` if dropped there.
+    func canDrop(_ dragged: String, onto: String) -> Bool {
+        _ = revision
+        return client?.canDrop(dragged: dragged, onto: onto) ?? false
+    }
+
+    /// Drops a row on another: the laptop reorders its tree. Keys are "group:<id>" and "channel:<id>".
+    @discardableResult
+    func drop(_ dragged: String, onto: String) -> Bool {
+        run { try $0.dropRow(dragged: dragged, onto: onto) }
     }
 
     /// Asks the host for the channel's AGENTS.md; it lands in `instructions`.

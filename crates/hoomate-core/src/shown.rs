@@ -258,6 +258,7 @@ mod tests {
             item: None,
             attachments: Vec::new(),
             step: false,
+            documents: Vec::new(),
         }
     }
 

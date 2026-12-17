@@ -85,6 +85,20 @@ pub fn empty_feed(needs_you: bool) -> &'static str {
     }
 }
 
+/// The empty Files list's title, and the line under it.
+pub const EMPTY_FILES_TITLE: &str = "No files yet";
+pub const EMPTY_FILES_DETAIL: &str = "Files you send and files the agents make show here.";
+
+/// What the empty Files list says.
+pub fn empty_files() -> &'static str {
+    "No files yet. Files you send and files the agents make show here."
+}
+
+/// What the apps and the host say when they speak different protocol versions: no numbers, only
+/// the advice to update the older one.
+pub const VERSION_WORDS: &str =
+    "This app and the host are different versions: update the older one.";
+
 /// What a channel's message field says: "Message Garden plan…", or the reply hint once ↩ Reply
 /// picked a task.
 pub fn composer_hint(channel_name: &str, replying: bool) -> String {
@@ -341,5 +355,67 @@ mod tests {
         assert_eq!(group_label("", "Home"), "🗂️ Home");
         assert_eq!(channel_label("", "garden"), "📁 garden");
         assert_eq!(channel_label("🌱", "garden"), "🌱 garden");
+    }
+}
+
+/// "Earlier plans · 2": the folded line over a task's earlier to-do lists, or None without any.
+/// It starts folded, and folds again once the current list is done.
+pub fn earlier_plans(t: &hoomate_protocol::Task) -> Option<String> {
+    match t.past_plans.len() {
+        0 => None,
+        1 => Some("Earlier plan · 1".into()),
+        n => Some(format!("Earlier plans · {n}")),
+    }
+}
+
+/// "3 of 4 done": a finished or earlier list in a few words.
+pub fn plan_done(steps: &[hoomate_protocol::Step]) -> String {
+    let done = steps.iter().filter(|s| s.done).count();
+    format!("{done} of {} done", steps.len())
+}
+
+#[cfg(test)]
+mod plan_words {
+    use super::*;
+    use hoomate_protocol::Step;
+
+    #[test]
+    fn earlier_plans_count() {
+        let mut t =
+            crate::workspace::tests::task("t", "c", hoomate_protocol::TaskState::Working, 0);
+        assert_eq!(earlier_plans(&t), None);
+        let s = |done| Step {
+            text: "a".into(),
+            done,
+        };
+        t.past_plans = vec![vec![s(true), s(false)]];
+        assert_eq!(earlier_plans(&t).as_deref(), Some("Earlier plan · 1"));
+        t.past_plans.push(vec![s(true)]);
+        assert_eq!(earlier_plans(&t).as_deref(), Some("Earlier plans · 2"));
+        assert_eq!(plan_done(&t.past_plans[0]), "1 of 2 done");
+    }
+}
+
+#[cfg(test)]
+mod version_words {
+    use super::*;
+
+    #[test]
+    fn version_words_carry_no_numbers() {
+        assert!(!VERSION_WORDS.chars().any(|c| c.is_ascii_digit()));
+        assert!(VERSION_WORDS.ends_with("update the older one."));
+    }
+}
+
+#[cfg(test)]
+mod empty_files_words {
+    use super::*;
+
+    #[test]
+    fn the_title_and_the_line_make_the_empty_files_words() {
+        assert_eq!(
+            empty_files(),
+            format!("{EMPTY_FILES_TITLE}. {EMPTY_FILES_DETAIL}")
+        );
     }
 }

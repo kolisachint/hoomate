@@ -16,6 +16,9 @@ struct ChannelScreen: View {
     @State private var focusAsk = 0
     /// Activity blocks the person unfolded.
     @State private var unfolded: Set<String> = []
+    /// The composer's ＋ and the tray chips grow with the text size, as the rest of the screen.
+    @ScaledMetric(relativeTo: .callout) private var control: CGFloat = 32
+    @ScaledMetric(relativeTo: .footnote) private var chipHeight: CGFloat = 30
 
     var body: some View {
         let channel = store.channel(channelId)
@@ -30,17 +33,22 @@ struct ChannelScreen: View {
             openDocument: { path.append(.document(channel: $0, path: $1.path)) })
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
+                LazyVStack(alignment: .leading, spacing: 12) {
                     if let morning {
+                        // The morning line is the agent's first words of the day: a grey bubble.
                         Text(morning)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.primary)
+                            .bubble(mine: false)
+                            .messageColumn(mine: false)
                             .accessibilityIdentifier("home.morning")
                     }
                     if blocks.isEmpty {
                         Text(emptyFeed(needsYou: false))
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 24)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 4)
+                            .padding(.top, 16)
                     }
                     ForEach(blocks, id: \.id) { block in
                         if block.activity {
@@ -56,7 +64,9 @@ struct ChannelScreen: View {
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
-                .padding(16)
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+                .padding(.bottom, 12)
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
@@ -108,41 +118,53 @@ struct ChannelScreen: View {
     @ViewBuilder private func bottom(_ channel: ChannelInfo?) -> some View {
         let active = store.active(channelId)
         let target = replyTo.flatMap { store.task($0) }
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             if !active.isEmpty {
+                // The Active tray, as the prototype's: a faint label and round chips on the panel grey.
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        Text("Active").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        Text("Active").font(.caption2).foregroundStyle(Palette.faint)
                         ForEach(active, id: \.id) { task in
                             Button { path.append(.task(task.id)) } label: {
-                                Text("\(task.stateEmoji) \(task.title)")
-                                    .font(.footnote)
-                                    .lineLimit(1)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(Capsule().strokeBorder(Color(.separator)))
+                                HStack(spacing: 4) {
+                                    Text(task.stateEmoji)
+                                    Text(task.title).lineLimit(1)
+                                }
+                                .font(.footnote)
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 10)
+                                .frame(maxWidth: 220, minHeight: chipHeight)
+                                .background(Capsule().fill(Palette.panel))
+                                .overlay(Capsule().strokeBorder(Palette.border))
+                                .contentShape(Capsule())
                             }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("tray.\(task.id)")
                         }
                     }
+                    .padding(.horizontal, 2)
                 }
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("channel.tray")
             }
             if let target {
                 HStack(spacing: 6) {
-                    Text("↩ Replying to \(target.stateEmoji)")
-                    Text(target.title).bold().lineLimit(1)
+                    Text("↩ Replying to \(target.stateEmoji)").foregroundStyle(.secondary)
+                    Text(target.title).fontWeight(.semibold).lineLimit(1)
                     Spacer()
-                    Button { replyTo = nil } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("Cancel reply")
+                    Button { replyTo = nil } label: {
+                        Image(systemName: "xmark").foregroundStyle(.secondary)
+                    }
+                    .accessibilityLabel("Cancel reply")
                 }
                 .font(.footnote)
+                .padding(.horizontal, 6)
                 .accessibilityIdentifier("composer.replyto")
             } else if mode != .auto {
                 Text(mode.label)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Palette.accent)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
                     .accessibilityIdentifier("composer.mode")
             }
             Composer(
@@ -170,18 +192,22 @@ struct ChannelScreen: View {
                         }
                     }
                 } label: {
-                    Image(systemName: "plus.circle")
-                        .font(.system(size: 26))
-                        .frame(minWidth: 44, minHeight: 44)
+                    Image(systemName: "plus")
+                        .font(.system(size: control * 0.56, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: control, height: control)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .disabled(target != nil)
                 .accessibilityLabel("More")
                 .accessibilityIdentifier("composer.plus")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.bar)
+        .padding(.horizontal, 10)
+        .padding(.top, 6)
+        .padding(.bottom, 6)
+        .background(Palette.bg)
     }
 }
 

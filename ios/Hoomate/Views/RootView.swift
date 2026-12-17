@@ -13,6 +13,8 @@ enum Route: Hashable {
     case instructions(String)
     /// A result file: its channel, and its path in the channel's folder.
     case document(channel: String, path: String)
+    /// Every file sent and made.
+    case files
 }
 
 struct RootView: View {
@@ -38,6 +40,7 @@ struct RootView: View {
                             case .instructions(let id): InstructionsScreen(channelId: id)
                             case .document(let channel, let file):
                                 DocumentScreen(channelId: channel, path: file)
+                            case .files: FilesScreen(path: $path)
                             }
                         }
                 }

@@ -191,6 +191,11 @@ impl Workspace {
             .filter(move |t| t.channel_id == channel_id)
     }
 
+    /// Every channel feed and task thread the client holds, in no set order.
+    pub fn all_messages(&self) -> impl Iterator<Item = (&Place, &[Message])> {
+        self.messages.iter().map(|(p, m)| (p, m.as_slice()))
+    }
+
     pub fn messages(&self, place: &Place) -> &[Message] {
         self.messages.get(place).map(Vec::as_slice).unwrap_or(&[])
     }
@@ -318,6 +323,7 @@ pub(crate) mod tests {
             queued: false,
             failure: None,
             named_by_you: false,
+            past_plans: Vec::new(),
             started_by: None,
             folder: String::new(),
         }
@@ -432,6 +438,7 @@ pub(crate) mod tests {
             item: None,
             attachments: Vec::new(),
             step: false,
+            documents: Vec::new(),
         };
         ws.apply_unchecked(Change::Message {
             place: place.clone(),
@@ -483,6 +490,7 @@ pub(crate) mod tests {
             }),
             attachments: Vec::new(),
             step: false,
+            documents: Vec::new(),
         };
         let mut ws = sample();
         ws.messages.insert(

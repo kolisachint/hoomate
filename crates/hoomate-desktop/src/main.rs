@@ -64,8 +64,17 @@ fn main() {
             keys.extend(settings::bindings());
             keys.extend(document::bindings());
             cx.bind_keys(keys);
-            cx.set_global(device::DeviceSettings::load());
+            let settings = device::DeviceSettings::load();
+            device::follow_zoom(&settings);
+            cx.set_global(settings);
             cx.on_action(|_: &app::Quit, cx| cx.quit());
+            cx.on_action(|_: &app::TextBigger, cx| app::zoom_text(cx, hoomate_core::zoom::bigger));
+            cx.on_action(|_: &app::TextSmaller, cx| {
+                app::zoom_text(cx, hoomate_core::zoom::smaller)
+            });
+            cx.on_action(|_: &app::TextNormal, cx| {
+                app::zoom_text(cx, |_| hoomate_core::zoom::NORMAL)
+            });
             cx.on_action(|_: &settings::OpenSettings, cx| settings::open(cx));
             cx.set_menus([gpui::Menu::new("hoomate").items([
                 gpui::MenuItem::action("Settings…", settings::OpenSettings),

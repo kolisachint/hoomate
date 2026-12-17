@@ -42,6 +42,9 @@ use crate::alert::Alerts;
 pub const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 use crate::store::Store;
 
+/// The line a close leaves on the task's item in its channel's feed.
+const CLOSED: &str = "Closed.";
+
 /// Work for the engine thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineCmd {
@@ -129,6 +132,8 @@ pub struct Host {
     /// task id -> files it made since its last result: the ones hoocode named as results, else
     /// the ones it wrote.
     written: HashMap<String, Made>,
+    /// The turn each task's last plan came from, so a plan from a new turn keeps the old one.
+    plan_turns: HashMap<String, String>,
     /// Where Settings are kept (`settings.json`), and the old `ntfy` from config.json to copy
     /// into them once.
     pub(crate) settings_file: Option<PathBuf>,
@@ -154,6 +159,7 @@ impl Host {
             cards: HashMap::new(),
             restarting: Default::default(),
             written: HashMap::new(),
+            plan_turns: HashMap::new(),
             settings_file: None,
             legacy_ntfy: None,
         }
@@ -319,6 +325,7 @@ impl Host {
             item: None,
             attachments: files.to_vec(),
             step: false,
+            documents: Vec::new(),
         };
         self.store.commit(Change::Message { place, message });
         id
@@ -381,6 +388,7 @@ impl Host {
             item,
             attachments: Vec::new(),
             step,
+            documents: Vec::new(),
         };
         self.store.commit(Change::Message { place, message });
         id
@@ -423,8 +431,61 @@ impl Host {
         );
     }
 
+    /// Puts the files a task made on its worker's last words in the task's thread, so they show
+    /// as attachments where the agent said it made them. Only words of this turn: when the
+    /// worker said nothing since the person or the coordinator last spoke, the result card alone
+    /// shows the files.
+    fn attach_to_last_word(&mut self, task_id: &str, docs: &[Document]) {
+        if docs.is_empty() {
+            return;
+        }
+        let place = Place::Task(task_id.into());
+        let last = self
+            .store
+            .ws
+            .messages(&place)
+            .iter()
+            .rev()
+            .find(|m| matches!(m.author, Author::Worker | Author::You | Author::Coordinator))
+            .filter(|m| m.author == Author::Worker)
+            .cloned();
+        if let Some(mut m) = last {
+            for d in docs {
+                m.documents.retain(|o| o.path != d.path);
+                m.documents.push(d.clone());
+            }
+            self.store.commit(Change::Message { place, message: m });
+        }
+    }
+
     fn settle_task_item(&mut self, t: &Task, how: &str) {
         self.settle(&Place::Channel(t.channel_id.clone()), Some(&t.id), how);
+    }
+
+    /// Clears the line that `settle_task_item` left on the task's newest result, so a reopened
+    /// task's result is live again: its Close button comes back and the feed stops saying Closed.
+    /// Only a result is un-settled: an ask or a stop that a close settled stays as it is.
+    fn unsettle_task_item(&mut self, t: &Task, how: &str) {
+        let place = Place::Channel(t.channel_id.clone());
+        let closed = self
+            .store
+            .ws
+            .messages(&place)
+            .iter()
+            .rev()
+            .find(|m| {
+                m.task_id.as_deref() == Some(t.id.as_str())
+                    && m.item.as_ref().is_some_and(|i| {
+                        i.kind == ItemKind::Result && i.settled.as_deref() == Some(how)
+                    })
+            })
+            .cloned();
+        if let Some(mut m) = closed {
+            if let Some(i) = m.item.as_mut() {
+                i.settled = None;
+            }
+            self.store.commit(Change::Message { place, message: m });
+        }
     }
 
     /// Settles the newest open item in `place` that belongs to `task_id` (or to no task: the
@@ -667,6 +728,7 @@ impl Host {
                     && t.closed
                 {
                     t.closed = false;
+                    self.unsettle_task_item(&t, CLOSED);
                     self.activity(&task_id, "You reopened this task.");
                     self.put(t);
                 }
@@ -866,6 +928,7 @@ impl Host {
             queued: false,
             failure: None,
             named_by_you: false,
+            past_plans: Vec::new(),
             started_by: Some(if author == Author::You {
                 StartedBy::You
             } else {
@@ -1073,7 +1136,7 @@ impl Host {
             t.ask = None;
         }
         t.closed = true;
-        self.settle_task_item(&t, "Closed.");
+        self.settle_task_item(&t, CLOSED);
         self.activity(task_id, "You closed this task.");
         self.put(t);
         self.pump();
@@ -1104,7 +1167,12 @@ impl Host {
         t.failure = None;
         t.closed = false;
         t.summary = STARTING.into();
-        t.steps.clear();
+        // The old session's plan stays in the history; the new session starts its own list.
+        if !t.steps.is_empty() {
+            t.past_plans.push(std::mem::take(&mut t.steps));
+            trim_plans(&mut t);
+        }
+        self.plan_turns.remove(task_id);
         t.ask = None;
         self.settle_task_item(&t, "Started over.");
         self.activity(task_id, "You started this task over in a new session.");
@@ -1171,7 +1239,12 @@ impl Host {
                     self.activity(&task_id, &text);
                 }
             }
-            EngineEvent::Plan { task_id, steps } => {
+            EngineEvent::Plan {
+                task_id,
+                steps,
+                turn,
+                replay,
+            } => {
                 // A plan matters while the task runs; a late one must not change a finished task.
                 if let Some(mut t) = self.task(&task_id).filter(|t| {
                     !t.closed && matches!(t.state, TaskState::Working | TaskState::NeedsYou)
@@ -1193,8 +1266,18 @@ impl Host {
                             );
                         }
                     }
-                    t.steps = steps;
-                    self.put(t);
+                    let last = if replay {
+                        self.plan_turns.get(&task_id).cloned()
+                    } else {
+                        self.plan_turns.insert(task_id.clone(), turn.clone())
+                    };
+                    let before = t.past_plans.len();
+                    if keep_old_plan(&mut t, &steps, last.as_deref(), &turn, replay) {
+                        t.steps = steps;
+                        self.put(t);
+                    } else if t.past_plans.len() != before {
+                        self.put(t);
+                    }
                 }
             }
             EngineEvent::Wrote {
@@ -1284,6 +1367,7 @@ impl Host {
                     &t.title,
                     &format!("Done: {text}"),
                 );
+                self.attach_to_last_word(task_id, &docs);
                 self.item(&t, ItemKind::Result, &text, None, docs);
                 self.put(t);
             }
@@ -1717,3 +1801,58 @@ fn is_old_activity_step(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+/// The most earlier plans a task keeps.
+pub const KEPT_PLANS: usize = 20;
+
+/// Before `t.steps` becomes `new`: keeps the old list in `t.past_plans` when the new one starts
+/// a fresh plan, and returns whether `new` becomes the checklist. A plan from the turn that runs
+/// is fresh when it comes from another turn than the last one; when the last turn is not known
+/// (after a restart), when it shares no step with the old list. The same steps with new ticks are
+/// the same plan. A replayed plan (an earlier turn's, sent again when hoocode resumes) only goes
+/// into the history, once, unless it is the list the task shows.
+fn keep_old_plan(
+    t: &mut Task,
+    new: &[hoomate_protocol::Step],
+    last: Option<&str>,
+    turn: &str,
+    replay: bool,
+) -> bool {
+    let texts = |s: &[hoomate_protocol::Step]| s.iter().map(|x| x.text.clone()).collect::<Vec<_>>();
+    let same_steps = texts(&t.steps) == texts(new);
+    let kept = t.past_plans.iter().any(|p| texts(p) == texts(new));
+    if replay {
+        if same_steps {
+            return true;
+        }
+        if !kept {
+            t.past_plans.push(new.to_vec());
+            trim_plans(t);
+        }
+        return false;
+    }
+    if t.steps.is_empty() || same_steps {
+        return true;
+    }
+    let fresh = match last {
+        Some(last) if !turn.is_empty() && !last.is_empty() => last != turn,
+        _ => {
+            // Not known which turn came last: a list already kept is a replay.
+            if kept {
+                return false;
+            }
+            !new.iter().any(|s| t.steps.iter().any(|o| o.text == s.text))
+        }
+    };
+    if fresh {
+        t.past_plans.push(std::mem::take(&mut t.steps));
+        trim_plans(t);
+    }
+    true
+}
+
+/// Keeps the newest [`KEPT_PLANS`] earlier plans.
+fn trim_plans(t: &mut Task) {
+    let over = t.past_plans.len().saturating_sub(KEPT_PLANS);
+    t.past_plans.drain(..over);
+}

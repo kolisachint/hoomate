@@ -567,6 +567,20 @@ fn scenario(run: &mut Run) {
         r,
         |t| format!("{} ({:?})", t.title, t.started_by),
     ) else {
+        // Show what the channel agent said and did instead, so a failure can be read.
+        run.client.with_workspace(|ws| {
+            println!("--- the channel's messages ---");
+            for e in feed::channel(ws, &ch.id) {
+                let m = e.message;
+                let text: String = m.text.chars().take(400).collect();
+                println!(
+                    "{:?}{}: {}",
+                    m.author,
+                    if m.step { " (step)" } else { "" },
+                    text.replace('\n', " / ")
+                );
+            }
+        });
         return;
     };
     let tid = task.id.clone();

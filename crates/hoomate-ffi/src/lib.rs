@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use hoomate_client::{Client, Event, Pairing, Status};
 use hoomate_core::sidebar::{Badge, NodeId, RowKind, SidebarState};
-use hoomate_core::{Workspace, feed, palette, shown, sidebar, words};
+use hoomate_core::{Workspace, feed, files, palette, shown, sidebar, words};
 use hoomate_protocol::{
     self as model, AskMode, Author, ClientMessage, OptionStyle, Place, TaskState,
 };
@@ -124,6 +124,8 @@ impl From<TaskState> for TaskStatus {
 pub enum RowType {
     Home,
     NeedsYou,
+    /// Every file sent and made: opens the Files list.
+    Files,
     Group,
     Channel,
     Task,
@@ -238,6 +240,18 @@ pub struct TaskInfo {
     pub card: Option<TaskCardInfo>,
     /// Whether "Documents so far" shows the files of its newest result.
     pub documents_so_far: bool,
+    /// "Earlier plans · 2" over the agent's earlier to-do lists, or None without any.
+    pub earlier_plans: Option<String>,
+    /// The agent's earlier to-do lists, newest first (drawn folded under `earlier_plans`).
+    pub past_plans: Vec<PastPlanInfo>,
+}
+
+/// One of a task's earlier to-do lists.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PastPlanInfo {
+    /// "3 of 4 done".
+    pub done: String,
+    pub steps: Vec<StepInfo>,
 }
 
 /// The colour a task's state is drawn in, decided in the shared core.
@@ -307,6 +321,40 @@ pub struct MessageInfo {
     pub item: Option<ItemInfo>,
     /// Files the person sent with these words, as chips that open them.
     pub attachments: Vec<DocumentInfo>,
+    /// Files the agent made, drawn as attachments under its words; a tap opens the viewer.
+    pub documents: Vec<DocumentInfo>,
+    /// An agent's words as its bubble shows them: five lines at most, list items as bullets.
+    /// Empty for the person's words and activity lines (they show `text`).
+    pub short: Vec<ReplyLineInfo>,
+    /// Some of the reply was left out of `short`: "More" opens all of it in the reader.
+    pub more: bool,
+}
+
+/// One line of a short reply.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ReplyLineInfo {
+    pub bullet: bool,
+    pub text: String,
+}
+
+/// One row of the Files list: a file the person sent (input) or an agent made (output).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FileInfo {
+    /// What `open_document` takes, with `channel_id`.
+    pub path: String,
+    pub channel_id: String,
+    pub task_id: Option<String>,
+    pub name: String,
+    /// 🖼️ 📝 🌐 📄
+    pub icon: String,
+    /// "Picture", "Markdown", "HTML", "File".
+    pub kind: String,
+    /// "Input" or "Output".
+    pub way: String,
+    pub input: bool,
+    /// "🌱 Garden plan › Seed kits".
+    pub origin: String,
+    pub at_ms: i64,
 }
 
 /// A file picked to send with a message: the name it had, and its bytes.
@@ -497,6 +545,43 @@ pub fn document_is_markdown(path: String) -> bool {
     hoomate_core::document::is_markdown(&path)
 }
 
+/// True for `.html` and `.htm` (the viewer's "HTML, read as Markdown" line).
+#[uniffi::export]
+pub fn document_is_html(path: String) -> bool {
+    hoomate_core::document::is_html(&path)
+}
+
+/// The viewer's icon for a file, as the Files list has it: 🖼️ picture, 📝 Markdown, 🌐 HTML,
+/// 📄 other.
+#[uniffi::export]
+pub fn document_icon(path: String) -> String {
+    files::Kind::of(&path).icon().to_string()
+}
+
+/// The empty Files list's title, and the line under it.
+#[uniffi::export]
+pub fn empty_files_title() -> String {
+    words::EMPTY_FILES_TITLE.to_string()
+}
+
+#[uniffi::export]
+pub fn empty_files_detail() -> String {
+    words::EMPTY_FILES_DETAIL.to_string()
+}
+
+/// True for a file the reader draws as a page: Markdown, or HTML (shown through
+/// `document_text_to_show`).
+#[uniffi::export]
+pub fn document_reads_as_page(path: String) -> bool {
+    hoomate_core::document::reads_as_page(&path)
+}
+
+/// The text the reader shows for a file: an HTML page as Markdown, any other file as it is.
+#[uniffi::export]
+pub fn document_text_to_show(path: String, text: String) -> String {
+    hoomate_core::document::text_to_show(&path, &text)
+}
+
 #[uniffi::export]
 impl HoomateClient {
     /// Starts connecting in the background. `client_name` is for the host's log.
@@ -615,6 +700,12 @@ impl HoomateClient {
             .with_workspace(|ws| palette_items(ws, &query, &commands))
     }
 
+    /// The 📎 Files row's count line: "4 files · what you sent and what the agents made".
+    pub fn files_line(&self) -> String {
+        self.client
+            .with_workspace(hoomate_core::summary::files_line)
+    }
+
     /// How many tasks wait on the person.
     pub fn needs_you(&self) -> u32 {
         self.client.with_workspace(|ws| count(ws.needs_you()))
@@ -642,6 +733,27 @@ impl HoomateClient {
     pub fn task(&self, task_id: String) -> Option<TaskInfo> {
         self.client
             .with_workspace(|ws| ws.task(&task_id).map(|t| task_info(ws, t)))
+    }
+
+    /// Every file sent and made, newest first (the Files list).
+    pub fn files(&self) -> Vec<FileInfo> {
+        self.client.with_workspace(|ws| {
+            hoomate_core::files::list(ws)
+                .into_iter()
+                .map(|f| FileInfo {
+                    path: f.path,
+                    channel_id: f.channel_id,
+                    task_id: f.task_id,
+                    name: f.name,
+                    icon: f.kind.icon().to_string(),
+                    kind: f.kind.label().to_string(),
+                    way: f.way.label().to_string(),
+                    input: f.way == hoomate_core::files::Way::Input,
+                    origin: f.origin,
+                    at_ms: f.at,
+                })
+                .collect()
+        })
     }
 
     /// The channel's feed, oldest first.
@@ -783,6 +895,7 @@ fn key(id: &NodeId) -> String {
     match id {
         NodeId::Home => "home".to_string(),
         NodeId::NeedsYou => "needs-you".to_string(),
+        NodeId::Files => "files".to_string(),
         NodeId::Group(g) => format!("group:{g}"),
         NodeId::Channel(c) => format!("channel:{c}"),
         NodeId::Task(t) => format!("task:{t}"),
@@ -794,6 +907,7 @@ fn node(key: &str) -> Option<NodeId> {
     match key {
         "home" => return Some(NodeId::Home),
         "needs-you" => return Some(NodeId::NeedsYou),
+        "files" => return Some(NodeId::Files),
         _ => {}
     }
     let (kind, id) = key.split_once(':')?;
@@ -826,6 +940,7 @@ fn sidebar_rows(
             let (row_type, id, state, closed, channel_id) = match (&r.kind, &r.id) {
                 (RowKind::Home, _) => (RowType::Home, String::new(), None, false, home()),
                 (RowKind::NeedsYou, _) => (RowType::NeedsYou, String::new(), None, false, None),
+                (RowKind::Files, _) => (RowType::Files, String::new(), None, false, None),
                 (RowKind::Group, NodeId::Group(g)) => {
                     (RowType::Group, g.clone(), None, false, None)
                 }
@@ -939,6 +1054,29 @@ pub(crate) fn task_info(ws: &Workspace, t: &model::Task) -> TaskInfo {
             reason: c.reason,
         }),
         documents_so_far: words::shows_documents_so_far(t),
+        earlier_plans: words::earlier_plans(t),
+        past_plans: t
+            .past_plans
+            .iter()
+            .rev()
+            .map(|p| PastPlanInfo {
+                done: words::plan_done(p),
+                steps: p
+                    .iter()
+                    .map(|s| StepInfo {
+                        text: s.text.clone(),
+                        done: s.done,
+                        mark: if s.done {
+                            feed::Mark::Done
+                        } else {
+                            feed::Mark::ToDo
+                        }
+                        .glyph()
+                        .to_string(),
+                    })
+                    .collect(),
+            })
+            .collect(),
     }
 }
 
@@ -1004,28 +1142,47 @@ pub(crate) fn infos(
     let mut out: Vec<MessageInfo> = list
         .into_iter()
         .rev()
-        .map(|m| MessageInfo {
-            id: m.id.clone(),
-            writer: match m.author {
-                Author::You => Writer::You,
-                Author::Coordinator => Writer::Coordinator,
-                Author::Worker => Writer::Worker,
-                Author::Activity => Writer::Activity,
-            },
-            who: words::author_name(m.author).to_string(),
-            text: shown::text(ws, m).into_owned(),
-            at_ms: m.at,
-            card: m.task_id.as_ref().is_some_and(|t| seen.insert(t.clone())),
-            task_id: m.task_id.clone(),
-            item: channel_id.and_then(|c| item_info(ws, c, m)),
-            attachments: m
-                .attachments
-                .iter()
-                .map(|p| DocumentInfo {
-                    path: p.clone(),
-                    title: hoomate_core::attach::shown_name(p).to_string(),
-                })
-                .collect(),
+        .map(|m| {
+            let text = shown::text(ws, m).into_owned();
+            let agent = matches!(m.author, Author::Coordinator | Author::Worker);
+            let short = if agent {
+                hoomate_core::bubble::short_reply(&text)
+            } else {
+                Default::default()
+            };
+            MessageInfo {
+                id: m.id.clone(),
+                writer: match m.author {
+                    Author::You => Writer::You,
+                    Author::Coordinator => Writer::Coordinator,
+                    Author::Worker => Writer::Worker,
+                    Author::Activity => Writer::Activity,
+                },
+                who: words::author_name(m.author).to_string(),
+                text,
+                at_ms: m.at,
+                card: m.task_id.as_ref().is_some_and(|t| seen.insert(t.clone())),
+                task_id: m.task_id.clone(),
+                item: channel_id.and_then(|c| item_info(ws, c, m)),
+                attachments: m
+                    .attachments
+                    .iter()
+                    .map(|p| DocumentInfo {
+                        path: p.clone(),
+                        title: hoomate_core::attach::shown_name(p).to_string(),
+                    })
+                    .collect(),
+                documents: m.documents.iter().map(document_info).collect(),
+                short: short
+                    .lines
+                    .into_iter()
+                    .map(|l| ReplyLineInfo {
+                        bullet: l.bullet,
+                        text: l.text,
+                    })
+                    .collect(),
+                more: short.more,
+            }
         })
         .collect();
     out.reverse();
@@ -1063,6 +1220,7 @@ mod tests {
             queued: false,
             failure: None,
             named_by_you: false,
+            past_plans: Vec::new(),
             started_by: None,
             folder: String::new(),
         };
@@ -1166,6 +1324,7 @@ mod tests {
             item: None,
             attachments: vec![],
             step: false,
+            documents: Vec::new(),
         };
         let ws = sample();
         let out = messages(
@@ -1190,6 +1349,7 @@ mod tests {
             item: None,
             attachments: vec!["attachments/plan 2.pdf".into()],
             step: false,
+            documents: Vec::new(),
         };
         let out = messages(&sample(), None, &[m]);
         assert_eq!(
@@ -1230,6 +1390,7 @@ mod tests {
             }),
             attachments: vec![],
             step: false,
+            documents: Vec::new(),
         };
         let item = m.item.unwrap();
         assert_eq!(

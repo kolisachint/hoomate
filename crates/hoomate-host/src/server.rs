@@ -7,6 +7,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
 
+use hoomate_core::words::VERSION_WORDS;
 use hoomate_engine::{Engine, EngineEvent};
 use hoomate_protocol::{ClientMessage, HostMessage, ModelChoice, PROTOCOL_VERSION, frame};
 
@@ -350,9 +351,7 @@ fn serve(stream: TcpStream, token: &str, core: &Sender<Input>) -> io::Result<()>
                 frame::write(
                     &mut writer,
                     &HostMessage::Refused {
-                        reason: format!(
-                            "this app speaks protocol {protocol} and the host speaks {PROTOCOL_VERSION}; update the older one"
-                        ),
+                        reason: VERSION_WORDS.into(),
                     },
                 )?;
                 return Err(io::Error::other(format!("{client}: protocol {protocol}")));

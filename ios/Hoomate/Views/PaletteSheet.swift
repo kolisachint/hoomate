@@ -28,7 +28,7 @@ struct PaletteSheet: View {
             .listStyle(.insetGrouped)
             .searchable(
                 text: $query, placement: .navigationBarDrawer(displayMode: .always),
-                prompt: "Find a channel or task, or type > for commands"
+                prompt: "Search, or > for commands"
             )
             .onSubmit(of: .search) { if let first = items.first { choose(first) } }
             .navigationTitle("Search")
@@ -37,6 +37,7 @@ struct PaletteSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("palette.sheet")
     }
 
@@ -72,6 +73,8 @@ struct PaletteSheet: View {
             }
             .contentShape(Rectangle())
         }
+        // Plain, so the title keeps its primary colour (not the accent a List button takes).
+        .buttonStyle(.plain)
         .accessibilityIdentifier("palette.\(item.id)")
     }
 

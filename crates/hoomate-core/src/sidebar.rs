@@ -25,6 +25,8 @@ use crate::Workspace;
 pub enum NodeId {
     Home,
     NeedsYou,
+    /// Every file sent and made, with where it came from.
+    Files,
     Group(String),
     Channel(String),
     Task(String),
@@ -49,6 +51,7 @@ pub struct SidebarState {
 pub enum RowKind {
     Home,
     NeedsYou,
+    Files,
     Group,
     Channel,
     Task { state: TaskState, closed: bool },
@@ -146,6 +149,16 @@ pub fn rows(ws: &Workspace, st: &SidebarState) -> Vec<Row> {
         } else {
             Badge::None
         },
+    });
+    out.push(Row {
+        selected: sel(&NodeId::Files),
+        id: NodeId::Files,
+        kind: RowKind::Files,
+        emoji: "📎".into(),
+        label: "Files".into(),
+        depth: 0,
+        fold: None,
+        badge: Badge::None,
     });
 
     for g in ws.live_groups() {
@@ -266,6 +279,8 @@ pub enum Open {
     Home,
     /// Every open ask, from all channels.
     NeedsYou,
+    /// Every file sent and made ([`crate::files::list`]).
+    Files,
     Channel(String),
     /// A task in the task view, beside its channel.
     Task {
@@ -336,6 +351,7 @@ pub fn activate(ws: &Workspace, st: &mut SidebarState, row: &Row) -> Open {
     match &row.id {
         NodeId::Home => Open::Home,
         NodeId::NeedsYou => Open::NeedsYou,
+        NodeId::Files => Open::Files,
         NodeId::Group(_) => {
             toggle(&mut st.folded, row.id.clone());
             Open::Nothing
@@ -457,6 +473,7 @@ mod tests {
             [
                 "🏠 Home 3",
                 "🙋 Needs you !2",
+                "📎 Files",
                 "🗂️ Personal",
                 "  📁 garden !1",
                 "    🙋 Task t2",
@@ -497,6 +514,7 @@ mod tests {
             [
                 "🏠 Home 3",
                 "🙋 Needs you !2",
+                "📎 Files",
                 "🗂️ Personal",
                 "  📁 garden !1",
                 "  📁 paperwork",
@@ -569,6 +587,8 @@ mod tests {
         assert_eq!(st.selected, Some(NodeId::Home));
         step(&ws, &mut st, Move::Down);
         assert_eq!(open(&ws, &mut st), Open::NeedsYou);
+        step(&ws, &mut st, Move::Down);
+        assert_eq!(open(&ws, &mut st), Open::Files);
         step(&ws, &mut st, Move::Down);
         step(&ws, &mut st, Move::Down);
         assert_eq!(open(&ws, &mut st), Open::Channel("garden".into()));

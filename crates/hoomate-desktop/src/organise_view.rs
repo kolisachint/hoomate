@@ -6,12 +6,13 @@
 //! The rules and the requests come from `hoomate_core::reorganise`, which the iPhone app uses
 //! too: this file only draws them. What the host refuses shows as a line above the footer.
 
+use crate::device::zpx;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
     ClickEvent, ClipboardItem, Context, Entity, Focusable, FontWeight, IntoElement, MouseButton,
-    MouseDownEvent, Pixels, Point, Render, SharedString, Stateful, Window, div, prelude::*, px,
+    MouseDownEvent, Pixels, Point, Render, SharedString, Stateful, Window, div, prelude::*,
 };
 use hoomate_core::Workspace;
 use hoomate_core::reorganise::{self as rules, Action, MenuItem, Node};
@@ -46,11 +47,11 @@ impl Render for Ghost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         div()
-            .px(px(10.))
-            .h(px(26.))
+            .px(zpx(10.))
+            .h(zpx(26.))
             .flex()
             .items_center()
-            .rounded(px(6.))
+            .rounded(zpx(6.))
             .border_1()
             .border_color(t.accent)
             .bg(t.surface)
@@ -468,8 +469,8 @@ impl Hoomate {
                 div()
                     .id(("row-more", i))
                     .flex_none()
-                    .px(px(4.))
-                    .rounded(px(4.))
+                    .px(zpx(4.))
+                    .rounded(zpx(4.))
                     .text_sm()
                     .text_color(t.muted)
                     .opacity(0.)
@@ -531,11 +532,11 @@ impl Hoomate {
         div()
             .flex_1()
             .min_w_0()
-            .h(px(24.))
-            .px(px(6.))
+            .h(zpx(24.))
+            .px(zpx(6.))
             .flex()
             .items_center()
-            .rounded(px(4.))
+            .rounded(zpx(4.))
             .border_1()
             .border_color(t.accent)
             .bg(t.bg)
@@ -555,8 +556,8 @@ impl Hoomate {
         }
         Some(
             div()
-                .pl(px(28.))
-                .py(px(4.))
+                .pl(zpx(28.))
+                .py(zpx(4.))
                 .text_xs()
                 .text_color(self.theme.muted)
                 .child("No channels. Right-click the group for New channel."),
@@ -569,8 +570,8 @@ impl Hoomate {
         div()
             .id("organise-new")
             .flex_none()
-            .px(px(6.))
-            .rounded(px(4.))
+            .px(zpx(6.))
+            .rounded(zpx(4.))
             .text_color(t.muted)
             .cursor_pointer()
             .hover(|s| s.bg(t.hover).text_color(t.text))
@@ -587,14 +588,14 @@ impl Hoomate {
         let notice = self.org.notice.clone()?;
         Some(
             div()
-                .mx(px(8.))
-                .mb(px(6.))
-                .px(px(8.))
-                .py(px(6.))
+                .mx(zpx(8.))
+                .mb(zpx(6.))
+                .px(zpx(8.))
+                .py(zpx(6.))
                 .flex()
                 .items_start()
-                .gap(px(6.))
-                .rounded(px(6.))
+                .gap(zpx(6.))
+                .rounded(zpx(6.))
                 .border_1()
                 .border_color(t.red.opacity(0.4))
                 .text_xs()
@@ -645,7 +646,7 @@ impl Hoomate {
                 .flex()
                 .justify_center()
                 .items_start()
-                .pt(px(96.))
+                .pt(zpx(96.))
                 .bg(gpui::black().opacity(if t.dark { 0.45 } else { 0.18 }))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -655,13 +656,13 @@ impl Hoomate {
                     div()
                         .id("organise-modal")
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .w(px(380.))
+                        .w(zpx(380.))
                         .max_w(gpui::relative(0.9))
-                        .p(px(16.))
+                        .p(zpx(16.))
                         .flex()
                         .flex_col()
-                        .gap(px(12.))
-                        .rounded(px(12.))
+                        .gap(zpx(12.))
+                        .rounded(zpx(12.))
                         .border_1()
                         .border_color(t.border)
                         .bg(t.surface)
@@ -684,18 +685,22 @@ impl Hoomate {
         let lines = menu.lines.len() as f32;
         let seps = menu.lines.iter().filter(|l| l.line_above).count() as f32;
         let height = LINE * lines + 9. * seps + 40.;
-        let left = menu.at.x.min(view.width - px(MENU_WIDTH + 8.)).max(px(4.));
-        let top = menu.at.y.min(view.height - px(height + 8.)).max(px(4.));
+        let left = menu
+            .at
+            .x
+            .min(view.width - zpx(MENU_WIDTH + 8.))
+            .max(zpx(4.));
+        let top = menu.at.y.min(view.height - zpx(height + 8.)).max(zpx(4.));
         let mut list = div()
             .id("organise-menu")
             .absolute()
             .left(left)
             .top(top)
-            .w(px(MENU_WIDTH))
-            .py(px(4.))
+            .w(zpx(MENU_WIDTH))
+            .py(zpx(4.))
             .flex()
             .flex_col()
-            .rounded(px(8.))
+            .rounded(zpx(8.))
             .border_1()
             .border_color(t.border)
             .bg(t.surface)
@@ -704,9 +709,9 @@ impl Hoomate {
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
-                    .px(px(12.))
-                    .pt(px(4.))
-                    .pb(px(4.))
+                    .px(zpx(12.))
+                    .pt(zpx(4.))
+                    .pb(zpx(4.))
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.muted)
@@ -715,7 +720,7 @@ impl Hoomate {
             );
         for (i, line) in menu.lines.iter().enumerate() {
             if line.line_above {
-                list = list.child(div().my(px(4.)).h(px(1.)).bg(t.border));
+                list = list.child(div().my(zpx(4.)).h(zpx(1.)).bg(t.border));
             }
             let color = if !line.enabled {
                 t.muted.opacity(0.6)
@@ -728,12 +733,12 @@ impl Hoomate {
             list = list.child(
                 div()
                     .id(("organise-line", i))
-                    .mx(px(4.))
-                    .px(px(8.))
-                    .h(px(LINE))
+                    .mx(zpx(4.))
+                    .px(zpx(8.))
+                    .h(zpx(LINE))
                     .flex()
                     .items_center()
-                    .rounded(px(6.))
+                    .rounded(zpx(6.))
                     .text_sm()
                     .text_color(color)
                     .when(line.enabled, |d| {
@@ -772,16 +777,16 @@ impl Hoomate {
 
     fn emoji_grid(&self, current: &str, count: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        div().flex().flex_wrap().gap(px(4.)).children(
+        div().flex().flex_wrap().gap(zpx(4.)).children(
             rules::EMOJI.iter().take(count).enumerate().map(|(i, e)| {
                 let pick = e.to_string();
                 div()
                     .id(("organise-emoji", i))
-                    .size(px(34.))
+                    .size(zpx(34.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(6.))
+                    .rounded(zpx(6.))
                     .text_lg()
                     .cursor_pointer()
                     .hover(|s| s.bg(t.hover))
@@ -799,11 +804,11 @@ impl Hoomate {
     fn field_box(&self, field: &Entity<Field>) -> gpui::Div {
         let t = self.theme;
         div()
-            .h(px(32.))
-            .px(px(8.))
+            .h(zpx(32.))
+            .px(zpx(8.))
             .flex()
             .items_center()
-            .rounded(px(6.))
+            .rounded(zpx(6.))
             .border_1()
             .border_color(t.border)
             .bg(t.bg)
@@ -824,7 +829,7 @@ impl Hoomate {
         div()
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(zpx(12.))
             .child(self.heading("Pick an emoji"))
             .child(self.emoji_grid(current, rules::EMOJI.len(), cx))
             .child(self.field_box(&self.org.emoji))
@@ -851,7 +856,7 @@ impl Hoomate {
         let mut sheet = div()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(zpx(8.))
             .child(self.heading(if channel { "New channel" } else { "New group" }))
             .child(label("Name"))
             .child(self.field_box(&self.org.name));
@@ -872,11 +877,11 @@ impl Hoomate {
             sheet = sheet.child(label("Group")).child(
                 div()
                     .id("organise-group")
-                    .h(px(32.))
-                    .px(px(8.))
+                    .h(zpx(32.))
+                    .px(zpx(8.))
                     .flex()
                     .items_center()
-                    .rounded(px(6.))
+                    .rounded(zpx(6.))
                     .border_1()
                     .border_color(t.border)
                     .bg(t.bg)
@@ -897,11 +902,11 @@ impl Hoomate {
                     let id = g.id.clone();
                     div()
                         .id(("organise-group-row", i))
-                        .h(px(LINE))
-                        .px(px(8.))
+                        .h(zpx(LINE))
+                        .px(zpx(8.))
                         .flex()
                         .items_center()
-                        .rounded(px(6.))
+                        .rounded(zpx(6.))
                         .text_sm()
                         .text_color(t.text)
                         .cursor_pointer()
@@ -921,10 +926,10 @@ impl Hoomate {
                 });
                 sheet = sheet.child(
                     div()
-                        .p(px(4.))
+                        .p(zpx(4.))
                         .flex()
                         .flex_col()
-                        .rounded(px(6.))
+                        .rounded(zpx(6.))
                         .border_1()
                         .border_color(t.border)
                         .children(rows),
@@ -940,10 +945,10 @@ impl Hoomate {
         sheet
             .child(
                 div()
-                    .pt(px(4.))
+                    .pt(zpx(4.))
                     .flex()
                     .justify_end()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .child(self.button(
                         "organise-cancel",
                         "Cancel",

@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed: review fixes for the core, the desktop and the iPhone (2026-12-17)
+- A task's earlier plans are no longer repeated each time its session reopens.
+- Dropping a folder on a composer says "Folders can't be attached." instead of adding it.
+- A reply that is only a code block or a table shows "A code block" or "A table" in its bubble,
+  not an empty bubble or the raw text.
+- The host and the app say "This app and the host are different versions: update the older one."
+  without the version numbers.
+- The iPhone's viewer shows 📝 for a Markdown file, the same icon as its Files row.
+
+### Fixed: a reopened task no longer says Closed in the feed (2026-12-17)
+- Reopening a task clears the "Closed." line on its result in the channel feed, so the result's
+  Close button comes back and the feed shows the task as open again.
+
+### Changed: a laptop that can't be reached says so in plain words (2026-12-17)
+- When the iPhone or the Mac can't reach the laptop, the connection line and a failed send say "Can't reach your laptop. Check that hoomate is running and you're on the same network." instead of the system's error text.
+
+### Added: chat bubbles, short replies, file attachments, a Files list and text size (2026-12-17)
+- A channel and a task read like a chat on both apps: your words on the right, the agent's on the
+  left, with only the time under each. The agent's name no longer shows on its words.
+- An agent's reply shows at most five lines, as bullets where it can; More opens the whole reply
+  in the Inkuno reader. The worker is asked to keep its replies short.
+- A file the agent makes shows as a chip on its words. It opens in the Inkuno reader (pictures,
+  Markdown, and HTML pages read as Markdown), with Full size and Close.
+- A new 📎 Files row lists every file you sent and every file the agents made, with where it came
+  from, whether it went in or came out, and an icon for its kind.
+- A task keeps its earlier plans: when a new turn starts, the old plan folds under "Earlier plans",
+  closed by default (up to 20).
+- Drop files on the composer or a task's reply box to attach them, on the desktop and the iPhone.
+- On the desktop, Cmd + / Cmd − / Cmd 0 (Ctrl on Linux and Windows) zoom the whole window in, out
+  or back to normal: text, buttons, bubbles, icons, rows and gaps together, the reader's text too.
+  With a picture open the same keys still zoom the picture.
+- Prototype v6.2 (docs/design/prototype/hoomate-v6.2.html) shows all of this.
+
 ### Changed: the Mac and the iPhone show the same words (2026-12-16)
 - Both apps now take their words from the shared core: the word on a feed item ("🙋 Needs you",
   "✅ Done", "⏸️ Stopped"), the agent's name and where a line came from, the line under a task

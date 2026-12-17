@@ -76,6 +76,16 @@ final class HoomateWalkTests: XCTestCase {
         app.buttons["Approve"].firstMatch.tap()
         expect(app.buttons["task.close"], "the Done card's Close", timeout: 20)
         shot(app, "04-task-done-light")
+
+        // 04b The file the worker made shows as a chip on its words; it opens in the reader.
+        let fileChip = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'document.chip.'")).firstMatch
+        expect(fileChip, "the made file's chip on the worker's words")
+        fileChip.tap()
+        expect(app.descendants(matching: .any)["document.text"].firstMatch, "the file in the reader")
+        shot(app, "04b-task-file-light")
+        back(app)
+        expect(app.buttons["task.close"], "the Done card's Close")
         app.buttons["task.close"].tap()
         expect(app.buttons["task.reopen"], "the Closed card's Reopen")
 
@@ -102,8 +112,24 @@ final class HoomateWalkTests: XCTestCase {
         expect(chip, "a task in the Active tray", timeout: 20)
         shot(app, "07-tray-light")
 
-        // 08 Back to the workspace, and the search palette.
+        // 08 Back to the workspace, and 📎 Files: every file sent and made, with where it came from.
         back(app)
+        expect(app.buttons["row.home"], "Home row")
+        let filesRow = app.descendants(matching: .any)["row.files"].firstMatch
+        scrollTo(app, filesRow)
+        filesRow.tap()
+        let fileRow = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'files.row.'")).firstMatch
+        expect(fileRow, "a file in Files")
+        shot(app, "07b-files-light")
+        fileRow.tap()
+        expect(app.descendants(matching: .any)["document.text"].firstMatch, "the file in the reader")
+        shot(app, "07c-file-open-light")
+        back(app)
+        back(app)
+        for _ in 0..<3 { app.swipeDown() }
+
+        // The search palette.
         expect(app.buttons["row.home"], "Home row")
         app.buttons["nav.search"].tap()
         expect(app.descendants(matching: .any)["palette.sheet"].firstMatch, "the palette")
@@ -117,10 +143,11 @@ final class HoomateWalkTests: XCTestCase {
         let found = app.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH 'palette.' AND label BEGINSWITH 'Garden plan'")
         ).firstMatch
-        expect(found, "the Garden plan channel in the palette")
+        // A slow simulator can take 30 s to settle after typing or a screen change.
+        expect(found, "the Garden plan channel in the palette", timeout: 30)
         shot(app, "09-palette-found-light")
         found.tap()
-        expect(app.descendants(matching: .any)["composer.field"].firstMatch, "the channel's composer")
+        expect(app.descendants(matching: .any)["composer.field"].firstMatch, "the channel's composer", timeout: 30)
 
         // 10 Settings, from the workspace's ⚙️.
         back(app)

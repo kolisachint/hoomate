@@ -86,6 +86,8 @@ impl ScriptedEngine {
             },
             EngineEvent::Plan {
                 task_id: t.clone(),
+                turn: String::new(),
+                replay: false,
                 steps: vec![
                     Step {
                         text: "Read the channel's notes".into(),
@@ -333,6 +335,8 @@ impl Engine for ScriptedEngine {
                 },
                 EngineEvent::Plan {
                     task_id: t.clone(),
+                    turn: String::new(),
+                    replay: false,
                     steps: vec![
                         Step {
                             text: "Read the channel's notes".into(),

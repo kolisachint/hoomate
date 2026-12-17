@@ -2,9 +2,10 @@
 //! send them with the words. The host saves them in the channel's folder; the limits and the
 //! names are the core's (`hoomate_core::attach`).
 
+use crate::device::zpx;
 use std::path::PathBuf;
 
-use gpui::{ClickEvent, Context, PathPromptOptions, SharedString, div, prelude::*, px};
+use gpui::{ClickEvent, Context, PathPromptOptions, SharedString, div, prelude::*};
 use hoomate_core::attach;
 use hoomate_protocol::{Attachment, Document};
 
@@ -61,6 +62,18 @@ impl Picked {
                 self.notice = None;
             }
             Err(reason) => self.notice = Some((c, reason)),
+        }
+    }
+
+    /// Files dropped on a composer: the files are added as picked; a folder is refused with a
+    /// notice unless `add` already said why (a size refusal stays); anything else is ignored.
+    pub fn drop_paths(&mut self, c: Composer, paths: Vec<PathBuf>) {
+        let (files, rest): (Vec<PathBuf>, Vec<PathBuf>) =
+            paths.into_iter().partition(|p| p.is_file());
+        let folders = rest.iter().any(|p| p.is_dir());
+        self.add(c, files);
+        if folders && self.notice.is_none() {
+            self.notice = Some((c, "Folders can't be attached.".into()));
         }
     }
 
@@ -147,6 +160,24 @@ impl Hoomate {
         .detach();
     }
 
+    /// Files dragged from Finder or the file manager onto a composer: attached as if picked,
+    /// with the composer's border lit while they hover over it.
+    pub(super) fn drop_files(
+        &self,
+        el: gpui::Div,
+        c: Composer,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let accent = self.theme.accent;
+        el.drag_over::<gpui::ExternalPaths>(move |s, _, _, _| s.border_color(accent).border_2())
+            .on_drop(
+                cx.listener(move |this, paths: &gpui::ExternalPaths, _, cx| {
+                    this.picked.drop_paths(c, paths.paths().to_vec());
+                    cx.notify();
+                }),
+            )
+    }
+
     /// The picked files as chips above a composer's field, and why the last pick failed.
     pub(super) fn picked_row(&self, c: Composer, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let t = self.theme;
@@ -160,18 +191,18 @@ impl Hoomate {
         if files.is_empty() && notice.is_none() {
             return None;
         }
-        let mut row = div().flex().flex_wrap().gap(px(6.));
+        let mut row = div().flex().flex_wrap().gap(zpx(6.));
         for (i, p) in files.iter().enumerate() {
             let tip = p.to_string_lossy().into_owned();
             row = row.child(
                 div()
                     .id(SharedString::from(format!("picked-{c:?}-{i}")))
-                    .px(px(8.))
-                    .h(px(24.))
+                    .px(zpx(8.))
+                    .h(zpx(24.))
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .rounded(px(6.))
+                    .gap(zpx(6.))
+                    .rounded(zpx(6.))
                     .border_1()
                     .border_color(t.border)
                     .bg(t.bg)
@@ -205,7 +236,7 @@ impl Hoomate {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(zpx(4.))
                 .when(!files.is_empty(), |d| d.child(row))
                 .when_some(notice, |d, n| {
                     d.child(div().text_xs().text_color(t.red).child(n))
@@ -261,6 +292,37 @@ mod tests {
         assert!(matches!(&p.notice, Some((Composer::Task, n)) if n.contains("gone.txt")));
         p.remove(Composer::Task, 0);
         assert!(p.task.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dropped_folders_say_so_unless_a_file_is_too_big() {
+        let dir = std::env::temp_dir().join(format!("hoomate-drop-{}", std::process::id()));
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let small = dir.join("plan.md");
+        std::fs::write(&small, "# Plan").unwrap();
+        let big = dir.join("big.bin");
+        std::fs::write(&big, vec![0u8; attach::MAX_BYTES + 1]).unwrap();
+        let gone = dir.join("gone");
+
+        let mut p = Picked::default();
+        p.drop_paths(Composer::Channel, vec![sub.clone(), small.clone()]);
+        assert_eq!(p.channel, vec![small.clone()]);
+        assert!(
+            matches!(&p.notice, Some((Composer::Channel, n)) if n == "Folders can't be attached.")
+        );
+
+        // A size refusal from the files is not overwritten by the folder notice.
+        let mut p = Picked::default();
+        p.drop_paths(Composer::Task, vec![sub, big]);
+        assert!(p.task.is_empty());
+        assert!(matches!(&p.notice, Some((Composer::Task, n)) if n.contains("5 MB")));
+
+        // A path that no longer exists is not a folder: ignored without a notice.
+        let mut p = Picked::default();
+        p.drop_paths(Composer::Task, vec![gone]);
+        assert!(p.task.is_empty() && p.notice.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

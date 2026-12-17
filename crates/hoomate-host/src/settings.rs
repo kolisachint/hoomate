@@ -529,6 +529,7 @@ mod tests {
                 channel_id: now.id.clone(),
                 title: "Plant".into(),
                 named_by_you: false,
+                past_plans: Vec::new(),
                 state: TaskState::Working,
                 summary: String::new(),
                 ask: None,

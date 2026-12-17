@@ -5,9 +5,10 @@
 //! The host reads the file (`open_document`); the view shows "Opening…" until the text comes, or
 //! the host's reason when it refuses. A file that is not Markdown shows as Source.
 
+use crate::device::zpx;
 use gpui::{
     ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Window, WindowAppearance,
-    div, prelude::*, px,
+    div, prelude::*,
 };
 use hoomate_core::document::{DocState, OpenDocument};
 use inkuno_markdown::picture::{Picture, PictureSource};
@@ -46,6 +47,7 @@ pub fn bindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("escape", Back, doc),
         KeyBinding::new(w("cmd-=", "ctrl-="), ZoomIn, doc),
         KeyBinding::new(w("cmd-+", "ctrl-+"), ZoomIn, doc),
+        KeyBinding::new(w("cmd-shift-=", "ctrl-shift-="), ZoomIn, doc),
         KeyBinding::new(w("cmd--", "ctrl--"), ZoomOut, doc),
         KeyBinding::new(w("cmd-0", "ctrl-0"), ZoomFit, doc),
         KeyBinding::new(w("cmd-c", "ctrl-c"), editor::Copy, text),
@@ -53,14 +55,22 @@ pub fn bindings() -> Vec<gpui::KeyBinding> {
     ]
 }
 
-/// Inkuno's colours for hoomate's light or dark theme.
-fn inkuno_theme(t: Theme) -> inkuno_ui::theme::Theme {
+/// Inkuno's colours for hoomate's light or dark theme, its text sized by ⌘+ / ⌘− (`zoom`).
+fn inkuno_theme(t: Theme, zoom: f32) -> inkuno_ui::theme::Theme {
     let appearance = if t.dark {
         WindowAppearance::Dark
     } else {
         WindowAppearance::Light
     };
-    inkuno_ui::theme::Theme::of(&inkuno_logic::prefs::Prefs::parse(""), appearance)
+    let mut prefs = inkuno_logic::prefs::Prefs::parse("");
+    prefs.size = (prefs.size * zoom).clamp(11., 32.);
+    inkuno_ui::theme::Theme::of(&prefs, appearance)
+}
+
+/// The text size the keys chose, on this machine.
+fn zoom_of(cx: &gpui::App) -> f32 {
+    cx.try_global::<crate::device::DeviceSettings>()
+        .map_or(1.0, crate::device::DeviceSettings::zoom)
 }
 
 pub enum DocumentEvent {
@@ -80,6 +90,8 @@ pub struct DocumentView {
     /// from its bytes (a picture the person sent, say). None when the bytes are no picture.
     picture: Option<Entity<Picture>>,
     theme: Theme,
+    /// The ⌘+ / ⌘− scale the reader was last drawn at.
+    zoom: f32,
     focus: FocusHandle,
 }
 
@@ -93,7 +105,8 @@ impl Focusable for DocumentView {
 
 impl DocumentView {
     pub fn new(doc: OpenDocument, theme: Theme, cx: &mut Context<Self>) -> Self {
-        let reader = cx.new(|cx| Reader::new(inkuno_theme(theme), cx));
+        let zoom = zoom_of(cx);
+        let reader = cx.new(|cx| Reader::new(inkuno_theme(theme, zoom), cx));
         let mut this = DocumentView {
             doc: OpenDocument::new("", ""),
             reader,
@@ -102,6 +115,7 @@ impl DocumentView {
             forced_source: false,
             picture: None,
             theme,
+            zoom,
             focus: cx.focus_handle(),
         };
         this.open(doc, cx);
@@ -130,15 +144,16 @@ impl DocumentView {
                         picture
                     }
                     None => {
-                        let theme = inkuno_theme(self.theme);
+                        let theme = inkuno_theme(self.theme, self.zoom);
                         cx.new(|cx| Picture::new(source, theme, cx))
                     }
                 }),
             _ => None,
         };
         if let DocState::Ready { text } = &state {
-            let markdown = self.doc.is_markdown();
-            let text = text.clone();
+            // Markdown, or an HTML page turned into Markdown, reads as a page.
+            let markdown = hoomate_core::document::reads_as_page(&self.doc.path);
+            let text = hoomate_core::document::text_to_show(&self.doc.path, text);
             let forced = self.forced_source;
             self.reader.update(cx, |r, cx| {
                 // Local pictures are not sent by the host yet: no folder to look them up in.
@@ -183,11 +198,12 @@ impl DocumentView {
 
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
+        let zoom = self.zoom;
         self.reader
-            .update(cx, |r, cx| r.set_theme(inkuno_theme(theme), cx));
+            .update(cx, |r, cx| r.set_theme(inkuno_theme(theme, zoom), cx));
         if let Some(picture) = &self.picture {
             picture.update(cx, |p, cx| {
-                p.set_theme(inkuno_theme(theme));
+                p.set_theme(inkuno_theme(theme, zoom));
                 cx.notify();
             });
         }
@@ -195,7 +211,12 @@ impl DocumentView {
     }
 
     /// Zooms the open picture (nothing for text: Inkuno's reader has its own size).
+    /// Without a picture the keys go on to the app: they size the text.
     fn zoom(&mut self, step: Zoom, cx: &mut Context<Self>) {
+        if self.picture.is_none() || !matches!(self.doc.state, DocState::Picture { .. }) {
+            cx.propagate();
+            return;
+        }
         if let Some(picture) = &self.picture {
             picture.update(cx, |p, cx| match step {
                 Zoom::In => p.zoom_in(cx),
@@ -222,15 +243,15 @@ impl DocumentView {
         let t = self.theme;
         let mut nav = div()
             .id("document-outline")
-            .w(px(180.))
+            .w(zpx(180.))
             .flex_none()
             .h_full()
             .overflow_y_scroll()
             .border_r_1()
             .border_color(t.border)
-            .px(px(8.))
-            .py(px(12.))
-            .text_size(px(12.))
+            .px(zpx(8.))
+            .py(zpx(12.))
+            .text_size(zpx(12.))
             .flex()
             .flex_col();
         for (i, h) in self.reader.read(cx).outline(cx).into_iter().enumerate() {
@@ -244,10 +265,10 @@ impl DocumentView {
                 div()
                     .id(("outline", i))
                     .w_full()
-                    .pl(px(indent))
-                    .pr(px(6.))
-                    .py(px(3.))
-                    .rounded(px(5.))
+                    .pl(zpx(indent))
+                    .pr(zpx(6.))
+                    .py(zpx(3.))
+                    .rounded(zpx(5.))
                     .text_color(t.muted)
                     .cursor_pointer()
                     .hover(|s| s.bg(t.hover).text_color(t.text))
@@ -275,19 +296,25 @@ enum Zoom {
 
 impl Render for DocumentView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // ⌘+ / ⌘− changed the text size: the reader follows.
+        let zoom = zoom_of(cx);
+        if (zoom - self.zoom).abs() > 0.001 {
+            self.zoom = zoom;
+            self.set_theme(self.theme, cx);
+        }
         let t = self.theme;
         let name = self.doc.name();
         let body = match &self.doc.state {
             DocState::Loading => div()
-                .p(px(24.))
+                .p(zpx(24.))
                 .text_color(t.muted)
                 .child(format!("Opening {name}…"))
                 .into_any_element(),
             DocState::Refused { reason } => div()
-                .p(px(24.))
+                .p(zpx(24.))
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(zpx(4.))
                 .child(
                     div()
                         .text_color(t.red)
@@ -309,7 +336,7 @@ impl Render for DocumentView {
                     .child(picture)
                     .into_any_element(),
                 None => div()
-                    .p(px(24.))
+                    .p(zpx(24.))
                     .text_color(t.red)
                     .child(format!("Could not show {name}: it is no picture"))
                     .into_any_element(),
@@ -332,14 +359,14 @@ impl Render for DocumentView {
 /// Read, Live and Source as one segmented control; the pressed one stands out.
 pub fn modes(view: &Entity<DocumentView>, t: Theme, cx: &gpui::App) -> impl IntoElement {
     let current = view.read(cx).mode(cx);
-    let source_only = !view.read(cx).doc.is_markdown();
+    let source_only = !hoomate_core::document::reads_as_page(&view.read(cx).doc.path);
     let mut seg = div()
         .flex()
         .flex_none()
-        .p(px(2.))
-        .rounded(px(7.))
+        .p(zpx(2.))
+        .rounded(zpx(7.))
         .bg(t.hover)
-        .text_size(px(12.));
+        .text_size(zpx(12.));
     for mode in Mode::ALL {
         let on = mode == current;
         let label = match mode {
@@ -354,9 +381,9 @@ pub fn modes(view: &Entity<DocumentView>, t: Theme, cx: &gpui::App) -> impl Into
             div()
                 .id(label)
                 .debug_selector(move || format!("mode-{label}"))
-                .px(px(9.))
-                .py(px(3.))
-                .rounded(px(5.))
+                .px(zpx(9.))
+                .py(zpx(3.))
+                .rounded(zpx(5.))
                 .when(on, |d| {
                     d.bg(t.bg)
                         .text_color(t.text)
