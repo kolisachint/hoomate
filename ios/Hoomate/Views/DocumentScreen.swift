@@ -24,8 +24,9 @@ struct DocumentScreen: View {
         let doc = store.document.flatMap { $0.channel == channelId && $0.path == path ? $0 : nil }
         // Markdown, or an HTML page that Rust turns into Markdown for the reader.
         let markdown = documentReadsAsPage(path: path)
+        let picture = showsPicture(doc)
         content(doc, markdown: markdown)
-            .navigationTitle("📄 " + documentName(path: path))
+            .navigationTitle(titleEmoji(picture: picture) + " " + documentName(path: path))
             .navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
@@ -36,39 +37,53 @@ struct DocumentScreen: View {
                         }
                         .pickerStyle(.segmented)
                         .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .background(.bar)
+                        .padding(.top, 4)
+                        .padding(.bottom, 8)
+                        .background(Palette.bg)
                         .accessibilityIdentifier("document.mode")
                     }
                 }
             }
             .toolbar {
-                if showsPicture(doc) {
+                // The title, with "HTML, read as Markdown" under a page, as the prototype's.
+                ToolbarItem(placement: .principal) {
+                    VStack(spacing: 0) {
+                        Text(titleEmoji(picture: picture) + " " + documentName(path: path))
+                            .font(.headline)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if isHTML {
+                            Text("HTML, read as Markdown")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                if picture {
+                    // A picture: "Full size" or "Fit" in words, as the prototype's.
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button {
+                        Button(fullSize ? "Fit" : "Full size") {
                             fullSize.toggle()
-                        } label: {
-                            Image(
-                                systemName: fullSize
-                                    ? "arrow.down.right.and.arrow.up.left"
-                                    : "arrow.up.left.and.arrow.down.right")
                         }
                         .accessibilityLabel(fullSize ? "Fit to screen" : "Full size")
                         .accessibilityIdentifier("document.zoom")
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        if let text = doc?.text {
-                            UIPasteboard.general.string = text
-                            copied = true
+                if !picture {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            if let text = doc?.text {
+                                UIPasteboard.general.string = text
+                                copied = true
+                            }
+                        } label: {
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
                         }
-                    } label: {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .disabled(doc?.text == nil)
+                        .accessibilityLabel("Copy Markdown")
+                        .accessibilityIdentifier("document.copy")
                     }
-                    .disabled(doc?.text == nil)
-                    .accessibilityLabel("Copy Markdown")
-                    .accessibilityIdentifier("document.copy")
                 }
             }
             .onAppear {
@@ -77,6 +92,18 @@ struct DocumentScreen: View {
             .onDisappear {
                 if store.document?.path == path { store.closeDocument() }
             }
+    }
+
+    /// An HTML page, which the reader shows as Markdown.
+    private var isHTML: Bool {
+        let lower = path.lowercased()
+        return lower.hasSuffix(".html") || lower.hasSuffix(".htm")
+    }
+
+    /// 🖼️ for a picture, 🌐 for an HTML page, 📄 for the rest, as the prototype's titles.
+    private func titleEmoji(picture: Bool) -> String {
+        if picture { return "🖼️" }
+        return isHTML ? "🌐" : "📄"
     }
 
     private func showsPicture(_ doc: OpenedDocument?) -> Bool {
@@ -91,7 +118,7 @@ struct DocumentScreen: View {
             if markdown {
                 MarkdownReaderView(
                     controller: reader, text: documentTextToShow(path: path, text: text), mode: mode)
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 18)
                     .accessibilityIdentifier("document.text")
             } else {
                 ScrollView {

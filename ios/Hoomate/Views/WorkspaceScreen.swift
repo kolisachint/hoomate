@@ -15,16 +15,37 @@ struct WorkspaceScreen: View {
     @State private var emojiFor: EmojiTarget?
     @State private var adding: NewItem?
     @State private var name = ""
+    @ScaledMetric(relativeTo: .callout) private var searchHeight: CGFloat = 36
+
+    /// "4 files · what you sent and what the agents made", under 📎 Files.
+    private var filesLine: String {
+        let count = store.files.count
+        return "\(count) \(count == 1 ? "file" : "files") · what you sent and what the agents made"
+    }
 
     var body: some View {
         let needs = store.needsYouFeed
         List {
             Section {
+                // The prototype's grey search pill, on the page rather than in a card.
                 Button { store.searching = true } label: {
-                    Label("Search", systemImage: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                        Text("Search")
+                        Spacer(minLength: 0)
+                    }
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: searchHeight)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color(uiColor: .tertiarySystemFill)))
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
                 .accessibilityIdentifier("nav.search")
             } header: {
                 ConnectionLine()
@@ -33,28 +54,32 @@ struct WorkspaceScreen: View {
                 Section {
                     ForEach(needs, id: \.message.id) { entry in
                         NeedsYouRow(entry: entry) { open(entry) }
+                            .listRowBackground(Palette.panel)
                     }
                 } header: {
                     Text("🙋 Needs you · \(needs.count)")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Palette.needsYou)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Palette.amberText)
                         .textCase(nil)
                 }
             }
-            if let home = store.home, !editing {
+            // 📎 Files and 🏠 Home share one card, as on the prototype's phone.
+            if !editing, store.home != nil || store.filesRow != nil {
                 Section {
-                    WorkspaceRow(emoji: "🏠", title: "Home", line: store.homeLine, badge: 0) {
-                        path.append(.channel(home.id))
+                    if let files = store.filesRow {
+                        WorkspaceRow(emoji: files.emoji, title: files.label, line: filesLine, badge: 0) {
+                            path.append(.files)
+                        }
+                        .listRowBackground(Palette.panel)
+                        .accessibilityIdentifier("row.files")
                     }
-                    .accessibilityIdentifier("row.home")
-                }
-            }
-            if let files = store.filesRow, !editing {
-                Section {
-                    WorkspaceRow(emoji: files.emoji, title: files.label, line: "", badge: 0) {
-                        path.append(.files)
+                    if let home = store.home {
+                        WorkspaceRow(emoji: "🏠", title: "Home", line: store.homeLine, badge: 0) {
+                            path.append(.channel(home.id))
+                        }
+                        .listRowBackground(Palette.panel)
+                        .accessibilityIdentifier("row.home")
                     }
-                    .accessibilityIdentifier("row.files")
                 }
             }
             ForEach(store.groups, id: \.id) { group in
@@ -78,6 +103,7 @@ struct WorkspaceScreen: View {
                                     .accessibilityIdentifier("edit.channel:\(channel.id)")
                                 }
                             }
+                            .listRowBackground(Palette.panel)
                             .contextMenu { menu("channel:\(channel.id)", channel.name, channel.emoji) }
                             .swipeActions(edge: .trailing) {
                                 Button("Archive", role: .destructive) { archive(channel.id) }
@@ -86,10 +112,15 @@ struct WorkspaceScreen: View {
                             }
                         }
                         if group.channels.isEmpty {
-                            Text("No channels").foregroundStyle(.secondary)
+                            Text("No channels")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .listRowBackground(Palette.panel)
                         }
                         if editing {
                             Button("＋ New channel") { adding = .channel(groupId: group.id) }
+                                .fontWeight(.semibold)
+                                .listRowBackground(Palette.panel)
                                 .accessibilityIdentifier("edit.newchannel:\(group.id)")
                         }
                     }
@@ -97,11 +128,13 @@ struct WorkspaceScreen: View {
                     HStack {
                         Button { toggle(group.id) } label: {
                             HStack(spacing: 6) {
-                                Image(systemName: "chevron.down")
-                                    .font(.caption.weight(.semibold))
-                                    .rotationEffect(.degrees(shut ? -90 : 0))
+                                if !editing {
+                                    Image(systemName: "chevron.down")
+                                        .font(.caption2.weight(.semibold))
+                                        .rotationEffect(.degrees(shut ? -90 : 0))
+                                }
                                 Text("\(group.emoji) \(group.name)")
-                                    .font(.subheadline.weight(.semibold))
+                                    .font(.footnote.weight(.semibold))
                                     .textCase(nil)
                             }
                             .foregroundStyle(.secondary)
@@ -122,6 +155,8 @@ struct WorkspaceScreen: View {
             if editing {
                 Section {
                     Button("＋ New group") { adding = .group }
+                        .fontWeight(.semibold)
+                        .listRowBackground(Palette.panel)
                         .accessibilityIdentifier("edit.newgroup")
                 } footer: {
                     Text("Archived channels are in Settings › Channels.")
@@ -129,6 +164,12 @@ struct WorkspaceScreen: View {
             }
         }
         .listStyle(.insetGrouped)
+        // The prototype's look: the page white (near black in dark), the cards a shade of grey,
+        // groups 16 pt apart.
+        .scrollContentBackground(.hidden)
+        .background(Palette.bg)
+        .listSectionSpacing(.compact)
+        .environment(\.defaultMinListRowHeight, 48)
         .navigationTitle("hoomate")
         .navigationBarTitleDisplayMode(.large)
         .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -232,13 +273,14 @@ struct WorkspaceRow: View {
     let line: String
     let badge: Int
     let open: () -> Void
+    @ScaledMetric(relativeTo: .title3) private var emojiWidth: CGFloat = 26
 
     var body: some View {
         Button(action: open) {
-            HStack(spacing: 12) {
-                Text(emoji).font(.title3)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).foregroundStyle(.primary).lineLimit(1)
+            HStack(spacing: 11) {
+                Text(emoji).font(.title3).frame(minWidth: emojiWidth)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.callout).foregroundStyle(.primary).lineLimit(1)
                     if !line.isEmpty {
                         Text(line)
                             .font(.footnote)
@@ -246,13 +288,13 @@ struct WorkspaceRow: View {
                             .lineLimit(1)
                     }
                 }
-                Spacer()
+                Spacer(minLength: 4)
                 if badge > 0 { Badge(count: badge) }
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Palette.faint)
             }
-            .frame(minHeight: 44)
+            .frame(minHeight: 48)
             .contentShape(Rectangle())
         }
     }
