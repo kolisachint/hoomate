@@ -8,7 +8,7 @@
 #
 #   mock  hoocode talks to hoocode's mock provider (scripts/eval/mock_provider.py in the hoocode
 #         source), scripted by scripts/e2e/mock_llm.py. Needs python3 and the hoocode source.
-#   live  hoocode talks to OpenCode Go (muse-spark-1.3-contributor). hoocode reads the key from
+#   live  hoocode talks to OpenCode Go (muse-ember-1.1). hoocode reads the key from
 #         OPENCODE_API_KEY; this script only checks that it is set and never prints it.
 #
 # Environment:
@@ -104,7 +104,7 @@ else
   }
 }
 EOF
-    provider=opencode-go model=muse-spark-1.3-contributor
+    provider=opencode-go model=muse-ember-1.1
 fi
 cat >"$HOME/.hoocode/settings.json" <<EOF
 {"defaultProvider": "$provider", "defaultModel": "$model", "autoNameSessions": false}
