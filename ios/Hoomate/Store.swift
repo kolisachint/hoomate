@@ -417,6 +417,24 @@ final class Store {
         run { try $0.setRowEmoji(rowKey: key, emoji: emoji) }
     }
 
+    /// Whether a row can be picked up in Edit mode (the shared reorganise rules decide).
+    func canDrag(_ key: String) -> Bool {
+        _ = revision
+        return client?.canDrag(rowKey: key) ?? false
+    }
+
+    /// Whether `dragged` would land on `onto` if dropped there.
+    func canDrop(_ dragged: String, onto: String) -> Bool {
+        _ = revision
+        return client?.canDrop(dragged: dragged, onto: onto) ?? false
+    }
+
+    /// Drops a row on another: the laptop reorders its tree. Keys are "group:<id>" and "channel:<id>".
+    @discardableResult
+    func drop(_ dragged: String, onto: String) -> Bool {
+        run { try $0.dropRow(dragged: dragged, onto: onto) }
+    }
+
     /// Asks the host for the channel's AGENTS.md; it lands in `instructions`.
     func readInstructions(_ channel: String) {
         _ = run { try $0.readInstructions(channelId: channel) }

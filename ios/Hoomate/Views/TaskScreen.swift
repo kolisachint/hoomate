@@ -43,6 +43,8 @@ struct TaskScreen: View {
                         + Text(head?.rest ?? "")
                         .foregroundColor(.secondary))
                         .font(.footnote)
+                        // Two lines at most, so the time is not cut off; it wraps, never shortens.
+                        .lineLimit(2)
                         .accessibilityIdentifier("task.state")
                     if let back = head?.back {
                         Text(back)

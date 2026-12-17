@@ -20,6 +20,8 @@ struct FilesScreen: View {
                         } label: {
                             FileRow(file: file)
                         }
+                        // Plain, so the title and the line keep their colours (not the list's accent).
+                        .buttonStyle(.plain)
                         .listRowBackground(Palette.panel)
                         .accessibilityIdentifier("files.row.\(file.path)")
                     }
@@ -73,6 +75,9 @@ private struct FileRow: View {
             Text(ago(thenMs: file.atMs, nowMs: Store.nowMs))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Palette.faint)
         }
         .frame(minHeight: 48)
         .contentShape(Rectangle())

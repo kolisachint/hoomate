@@ -9,6 +9,8 @@ enum Palette {
     static let working = Color(red: 0.31, green: 0.27, blue: 0.90)
     static let stopped = Color(red: 0.86, green: 0.15, blue: 0.15)
     static let done = Color(red: 0.09, green: 0.64, blue: 0.29)
+    /// The text and icons on the accent (--on-accent): white in light, the deep navy in dark.
+    static let onAccent = dynamic(light: 0xFFFFFF, dark: 0x0F0F23)
 
     // The prototype's (hoomate v6.2) neutral roles, light and dark, so the phone matches it.
     /// The page: the feed, the task and the composer sit on it.
