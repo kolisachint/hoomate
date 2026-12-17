@@ -579,6 +579,14 @@ fn a_task_waits_is_answered_and_finishes_with_a_result() {
         task_id: id.clone(),
     });
     assert!(!h.store.ws.task(&id).unwrap().closed);
+    // The result is open again: its line no longer says Closed, and its actions are drawn.
+    let reopened = feed(&h, &c)
+        .into_iter()
+        .find(|m| m.id == result.id)
+        .unwrap();
+    let shown = hoomate_core::feed::entry(&h.store.ws, &c, &reopened);
+    let item = shown.item.unwrap();
+    assert_eq!((item.live, item.settled), (true, None));
 
     // A reply to a done task asks for a change: it works again in the same session.
     h.client(ClientMessage::Reply {

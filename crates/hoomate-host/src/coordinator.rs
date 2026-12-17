@@ -42,6 +42,9 @@ use crate::alert::Alerts;
 pub const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 use crate::store::Store;
 
+/// The line a close leaves on the task's item in its channel's feed.
+const CLOSED: &str = "Closed.";
+
 /// Work for the engine thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineCmd {
@@ -459,6 +462,31 @@ impl Host {
         self.settle(&Place::Channel(t.channel_id.clone()), Some(&t.id), how);
     }
 
+    /// Clears the line that `settle_task_item` left on the task's newest item, so a reopened
+    /// task's result is live again: its Close button comes back and the feed stops saying Closed.
+    fn unsettle_task_item(&mut self, t: &Task, how: &str) {
+        let place = Place::Channel(t.channel_id.clone());
+        let closed = self
+            .store
+            .ws
+            .messages(&place)
+            .iter()
+            .rev()
+            .find(|m| {
+                m.task_id.as_deref() == Some(t.id.as_str())
+                    && m.item
+                        .as_ref()
+                        .is_some_and(|i| i.settled.as_deref() == Some(how))
+            })
+            .cloned();
+        if let Some(mut m) = closed {
+            if let Some(i) = m.item.as_mut() {
+                i.settled = None;
+            }
+            self.store.commit(Change::Message { place, message: m });
+        }
+    }
+
     /// Settles the newest open item in `place` that belongs to `task_id` (or to no task: the
     /// channel agent's own question), in place: same message, `settled` set.
     fn settle(&mut self, place: &Place, task_id: Option<&str>, how: &str) {
@@ -699,6 +727,7 @@ impl Host {
                     && t.closed
                 {
                     t.closed = false;
+                    self.unsettle_task_item(&t, CLOSED);
                     self.activity(&task_id, "You reopened this task.");
                     self.put(t);
                 }
@@ -1106,7 +1135,7 @@ impl Host {
             t.ask = None;
         }
         t.closed = true;
-        self.settle_task_item(&t, "Closed.");
+        self.settle_task_item(&t, CLOSED);
         self.activity(task_id, "You closed this task.");
         self.put(t);
         self.pump();

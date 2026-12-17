@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed: a reopened task no longer says Closed in the feed (2026-12-17)
+- Reopening a task clears the "Closed." line on its result in the channel feed, so the result's
+  Close button comes back and the feed shows the task as open again.
+
 ### Added: chat bubbles, short replies, file attachments, a Files list and text size (2026-12-17)
 - A channel and a task read like a chat on both apps: your words on the right, the agent's on the
   left, with only the time under each. The agent's name no longer shows on its words.
