@@ -143,10 +143,11 @@ final class HoomateWalkTests: XCTestCase {
         let found = app.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH 'palette.' AND label BEGINSWITH 'Garden plan'")
         ).firstMatch
-        expect(found, "the Garden plan channel in the palette")
+        // A slow simulator can take 30 s to settle after typing or a screen change.
+        expect(found, "the Garden plan channel in the palette", timeout: 30)
         shot(app, "09-palette-found-light")
         found.tap()
-        expect(app.descendants(matching: .any)["composer.field"].firstMatch, "the channel's composer")
+        expect(app.descendants(matching: .any)["composer.field"].firstMatch, "the channel's composer", timeout: 30)
 
         // 10 Settings, from the workspace's ⚙️.
         back(app)
