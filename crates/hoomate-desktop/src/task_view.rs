@@ -4,7 +4,9 @@
 //! that goes to this task's agent. No commands or session lines here: ⋯ › Copy session line
 //! copies it.
 
-use gpui::{AnyElement, ClickEvent, Context, FontWeight, IntoElement, div, prelude::*, px};
+use gpui::{
+    AnyElement, ClickEvent, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px,
+};
 use std::borrow::Cow;
 
 use hoomate_core::feed::{self, AskOwner, Block};
@@ -137,8 +139,8 @@ impl Hoomate {
     }
 
     /// "Progress · 2 of 5" and the steps with their marks.
-    fn checklist_block(&self, task: &Task) -> Option<AnyElement> {
-        if task.steps.is_empty() {
+    fn checklist_block(&self, task: &Task, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if task.steps.is_empty() && task.past_plans.is_empty() {
             return None;
         }
         let t = self.theme;
@@ -181,8 +183,69 @@ impl Hoomate {
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .child(section_label(feed::progress_label(task).to_uppercase(), t))
-                .child(list)
+                .when(!task.steps.is_empty(), |d| {
+                    d.child(section_label(feed::progress_label(task).to_uppercase(), t))
+                        .child(list)
+                })
+                .children(self.earlier_plans(task, cx))
+                .into_any_element(),
+        )
+    }
+
+    /// "▸ Earlier plans · 2": the agent's earlier to-do lists, kept when a new turn starts a new
+    /// one. Folded until opened, so the current plan stays in front.
+    fn earlier_plans(&self, task: &Task, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let label = words::earlier_plans(task)?;
+        let t = self.theme;
+        let key = format!("plans-{}", task.id);
+        let open = self.unfolded.contains(&key);
+        let plans = task.past_plans.iter().rev().map(|plan| {
+            div()
+                .pl(px(14.))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.muted)
+                        .child(words::plan_done(plan)),
+                )
+                .children(plan.iter().map(|step| {
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .text_xs()
+                        .text_color(t.muted)
+                        .child(div().flex_none().w(px(14.)).child(if step.done {
+                            "✓"
+                        } else {
+                            "○"
+                        }))
+                        .child(div().flex_1().min_w_0().child(step.text.clone()))
+                }))
+        });
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .id(SharedString::from(key.clone()))
+                        .text_xs()
+                        .text_color(t.muted)
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(t.text))
+                        .child(format!("{} {label}", if open { "▾" } else { "▸" }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if !this.unfolded.remove(&key) {
+                                this.unfolded.insert(key.clone());
+                            }
+                            cx.notify();
+                        })),
+                )
+                .when(open, |d| d.children(plans))
                 .into_any_element(),
         )
     }
@@ -205,37 +268,48 @@ impl Hoomate {
                 .into_any_element();
         }
         let files = self.sent_files(i, &task.channel_id, Some(&task.id), &m.attachments, cx);
-        let who = words::author_name(m.author);
+        // Yours on the right, the agent's on the left; no names, only the time.
+        if m.author == Author::You {
+            return div()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(px(3.))
+                .child(
+                    div()
+                        .max_w(gpui::relative(0.85))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .rounded(px(12.))
+                        .bg(t.selection)
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .text_sm()
+                        .text_color(t.text)
+                        .when(!m.text.is_empty(), |d| {
+                            d.child(shown::text(&self.ws, m).into_owned())
+                        })
+                        .children(files),
+                )
+                .child(self.bubble_time(m.at))
+                .into_any_element();
+        }
+        let docs = self.document_chips(i, &task.channel_id, Some(&task.id), &m.documents, cx);
         div()
             .flex()
             .flex_col()
-            .gap(px(2.))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(6.))
-                    .text_xs()
-                    .text_color(t.muted)
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.text)
-                            .child(who),
-                    )
-                    .child(hoomate_core::time::ago(m.at, now_ms())),
-            )
-            .child(
-                div()
-                    .when(m.author == Author::You, |d| {
-                        d.px(px(10.)).py(px(6.)).rounded(px(8.)).bg(t.selection)
-                    })
-                    .text_sm()
-                    .text_color(t.text)
-                    .when(!m.text.is_empty(), |d| {
-                        d.child(shown::text(&self.ws, m).into_owned())
-                    }),
-            )
+            .items_start()
+            .gap(px(4.))
+            .child(self.agent_bubble(
+                ("thread-more", i),
+                &task.channel_id,
+                &shown::text(&self.ws, m),
+                cx,
+            ))
             .children(files)
+            .children(docs)
+            .child(self.bubble_time(m.at))
             .into_any_element()
     }
 
@@ -460,7 +534,7 @@ impl Hoomate {
                                                 )),
                                         )
                                     })
-                                    .children(self.checklist_block(task))
+                                    .children(self.checklist_block(task, cx))
                                     .when(!messages.is_empty(), |d| {
                                         d.child(
                                             div()
@@ -485,7 +559,7 @@ impl Hoomate {
             // The reply goes to this task's agent.
             .child(
                 div().px(px(16.)).pt(px(8.)).pb(px(12.)).child(
-                    div()
+                    self.drop_files(div(), Composer::Task, cx)
                         .flex()
                         .flex_col()
                         .gap(px(6.))

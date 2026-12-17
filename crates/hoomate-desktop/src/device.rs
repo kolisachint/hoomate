@@ -86,6 +86,9 @@ pub struct DeviceSettings {
     pub sidebar_width: Option<u16>,
     /// The task or file pane's width beside the channel; none: the default.
     pub pane_width: Option<u16>,
+    /// ⌘+ / ⌘− / ⌘0 (Ctrl elsewhere): the text size as a percent of the one chosen in
+    /// Appearance, one of `hoomate_core::zoom::STEPS`.
+    pub text_zoom: u16,
 }
 
 impl Default for DeviceSettings {
@@ -101,6 +104,7 @@ impl Default for DeviceSettings {
             last_channel: None,
             sidebar_width: None,
             pane_width: None,
+            text_zoom: 100,
         }
     }
 }
@@ -135,11 +139,22 @@ impl DeviceSettings {
 
     /// The rem size: gpui's text_sm and text_xs scale with it.
     pub fn rem(&self) -> Pixels {
-        match self.text_size {
-            TextSize::Small => px(13.),
-            TextSize::Default => px(14.),
-            TextSize::Large => px(16.),
-        }
+        let base = match self.text_size {
+            TextSize::Small => 13.,
+            TextSize::Default => 14.,
+            TextSize::Large => 16.,
+        };
+        px(base * self.zoom())
+    }
+
+    /// The ⌘+ / ⌘− scale (1.0 is the size chosen in Appearance).
+    pub fn zoom(&self) -> f32 {
+        hoomate_core::zoom::checked(f32::from(self.text_zoom) / 100.)
+    }
+
+    /// Keeps a new scale from `hoomate_core::zoom`.
+    pub fn set_zoom(&mut self, scale: f32) {
+        self.text_zoom = (hoomate_core::zoom::checked(scale) * 100.).round() as u16;
     }
 
     /// The height of a sidebar row.
@@ -186,5 +201,17 @@ mod tests {
         assert_eq!(partial.density, Density::Compact);
         assert!(partial.notify.started && partial.notify.needs_you);
         assert!(partial.emoji_states);
+        assert_eq!(partial.zoom(), 1.0);
+    }
+
+    #[test]
+    fn the_text_zoom_scales_the_rem_and_odd_values_read_as_normal() {
+        let mut d = DeviceSettings::default();
+        assert_eq!(d.rem(), px(14.));
+        d.set_zoom(hoomate_core::zoom::bigger(d.zoom()));
+        assert_eq!(d.text_zoom, 110);
+        assert_eq!(d.rem(), px(14. * 1.1));
+        d.text_zoom = 333;
+        assert_eq!(d.zoom(), 1.0);
     }
 }

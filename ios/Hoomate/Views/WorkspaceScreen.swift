@@ -49,6 +49,14 @@ struct WorkspaceScreen: View {
                     .accessibilityIdentifier("row.home")
                 }
             }
+            if let files = store.filesRow, !editing {
+                Section {
+                    WorkspaceRow(emoji: files.emoji, title: files.label, line: "", badge: 0) {
+                        path.append(.files)
+                    }
+                    .accessibilityIdentifier("row.files")
+                }
+            }
             ForEach(store.groups, id: \.id) { group in
                 let shut = folded.contains(group.id) && !editing
                 Section {

@@ -147,6 +147,24 @@ impl Hoomate {
         .detach();
     }
 
+    /// Files dragged from Finder or the file manager onto a composer: attached as if picked,
+    /// with the composer's border lit while they hover over it.
+    pub(super) fn drop_files(
+        &self,
+        el: gpui::Div,
+        c: Composer,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let accent = self.theme.accent;
+        el.drag_over::<gpui::ExternalPaths>(move |s, _, _, _| s.border_color(accent).border_2())
+            .on_drop(
+                cx.listener(move |this, paths: &gpui::ExternalPaths, _, cx| {
+                    this.picked.add(c, paths.paths().to_vec());
+                    cx.notify();
+                }),
+            )
+    }
+
     /// The picked files as chips above a composer's field, and why the last pick failed.
     pub(super) fn picked_row(&self, c: Composer, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let t = self.theme;

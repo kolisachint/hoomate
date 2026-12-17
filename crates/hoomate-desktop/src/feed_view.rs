@@ -45,6 +45,11 @@ impl Hoomate {
                 "Needs you".into(),
                 "Every open ask, from all channels".into(),
             ),
+            View::Files => (
+                "📎".into(),
+                "Files".into(),
+                "What you sent and what the agents made".into(),
+            ),
             View::Home => (
                 "🏠".into(),
                 "Home".into(),
@@ -86,7 +91,7 @@ impl Hoomate {
         let show_channel = |e: &Entry| match self.view {
             View::NeedsYou => true,
             View::Home => Some(e.channel) != home.as_deref(),
-            View::Channel(_) => false,
+            View::Channel(_) | View::Files => false,
         };
         let open_ask =
             feed::open_ask(&self.ws, self.task.as_deref(), &entries).map(|(_, a)| a.id.clone());
@@ -115,13 +120,20 @@ impl Hoomate {
             }
             i += 1;
         }
+        if self.view == View::Files {
+            list = self.files_list(cx);
+        }
         if list.is_empty() {
             list.push(
                 div()
                     .py(px(24.))
                     .text_sm()
                     .text_color(t.muted)
-                    .child(words::empty_feed(self.view == View::NeedsYou))
+                    .child(if self.view == View::Files {
+                        words::empty_files()
+                    } else {
+                        words::empty_feed(self.view == View::NeedsYou)
+                    })
                     .into_any_element(),
             );
         }
@@ -151,7 +163,7 @@ impl Hoomate {
             self.keyboard_home(feed_box, cx)
         };
         let settings_for = channel.as_ref().map(|c| c.id.clone());
-        let composing = self.view != View::NeedsYou;
+        let composing = !matches!(self.view, View::NeedsYou | View::Files);
         div()
             .flex_1()
             .min_w(px(360.))
@@ -302,7 +314,7 @@ impl Hoomate {
         let key = lines.first().map(|m| m.id.clone()).unwrap_or_default();
         let open = self.unfolded.contains(&key);
         div()
-            .pl(px(38.))
+            .pl(px(12.))
             .flex()
             .flex_col()
             .gap(px(2.))
@@ -337,11 +349,10 @@ impl Hoomate {
             .into_any_element()
     }
 
-    /// The avatar and head of an agent line: "Garden plan agent", "in 🌱 Garden plan" in Home and
-    /// Needs you, then anything else, then how long ago.
+    /// The head of an agent's item: "in 🌱 Garden plan" in Home and Needs you, then anything else,
+    /// then how long ago. No name or avatar: the agent's words sit on the left, yours on the right.
     fn agent_head(&self, e: &Entry, show_channel: bool, extra: Option<AnyElement>) -> gpui::Div {
         let t = self.theme;
-        let name = words::agent_name(&self.ws, e.channel);
         let label = words::place_label(&self.ws, e.channel);
         // One line however narrow the channel: the task's title gives way, the time stays.
         div()
@@ -353,14 +364,6 @@ impl Hoomate {
             .whitespace_nowrap()
             .text_xs()
             .text_color(t.muted)
-            .child(
-                div()
-                    .flex_none()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.text)
-                    .child(name),
-            )
             .when(show_channel, |d| d.child(div().flex_none().child(label)))
             .children(extra)
             .child(
@@ -368,6 +371,133 @@ impl Hoomate {
                     .flex_none()
                     .child(hoomate_core::time::ago(e.message.at, now_ms())),
             )
+    }
+
+    /// An agent's words in a bubble on the left: five lines at most, list items as bullets
+    /// (`hoomate_core::bubble`). "More" opens the whole reply in Inkuno's reader.
+    pub(super) fn agent_bubble(
+        &self,
+        id: (&'static str, usize),
+        channel: &str,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let t = self.theme;
+        let short = hoomate_core::bubble::short_reply(text);
+        let lines = short.lines.into_iter().map(|l| {
+            div()
+                .flex()
+                .gap(px(6.))
+                .when(l.bullet, |d| {
+                    d.child(div().flex_none().text_color(t.muted).child("•"))
+                })
+                .child(div().flex_1().min_w_0().child(l.text))
+        });
+        let (channel, full) = (channel.to_string(), text.to_string());
+        div()
+            .max_w(gpui::relative(0.8))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(12.))
+            .bg(t.panel)
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .text_sm()
+            .text_color(t.text)
+            .children(lines)
+            .when(short.more, |d| {
+                d.child(
+                    div()
+                        .id(id)
+                        .mt(px(2.))
+                        .text_xs()
+                        .text_color(t.accent)
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(t.text))
+                        .child("More ›")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.show_full_reply(channel.clone(), full.clone(), window, cx);
+                        })),
+                )
+            })
+    }
+
+    /// The small time under a bubble: "5m", "Yesterday".
+    pub(super) fn bubble_time(&self, at: i64) -> gpui::Div {
+        div()
+            .px(px(4.))
+            .text_xs()
+            .text_color(self.theme.muted)
+            .child(hoomate_core::time::ago(at, now_ms()))
+    }
+
+    /// The Files list: every file sent (input) and made (output), newest first, each with its
+    /// icon on the left and where it came from. A click opens it in the viewer.
+    fn files_list(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let t = self.theme;
+        let open = self.document.as_ref().map(|v| v.read(cx).doc.clone());
+        hoomate_core::files::list(&self.ws)
+            .into_iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let shown = open.as_ref().is_some_and(|o| o.is(&f.channel_id, &f.path));
+                let (channel, task, path) =
+                    (f.channel_id.clone(), f.task_id.clone(), f.path.clone());
+                div()
+                    .id(("file-row", i))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(if shown { t.accent } else { t.border })
+                    .bg(t.surface)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.hover))
+                    .child(div().flex_none().text_lg().child(f.kind.icon()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.text)
+                                    .child(f.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(t.muted)
+                                    .child(format!(
+                                        "{} · {} · {}",
+                                        f.way.label(),
+                                        f.kind.label(),
+                                        f.origin
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(t.muted)
+                            .child(hoomate_core::time::ago(f.at, now_ms())),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.open_document(channel.clone(), task.clone(), path.clone(), window, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect()
     }
 
     fn avatar(&self, channel: &str) -> gpui::Div {
@@ -404,7 +534,7 @@ impl Hoomate {
             // quiet line, as on the iPhone.
             Author::Activity => Some(
                 div()
-                    .pl(px(44.))
+                    .pl(px(12.))
                     .text_xs()
                     .text_color(t.muted)
                     .child(shown::text(&self.ws, m).into_owned())
@@ -416,7 +546,9 @@ impl Hoomate {
                 Some(
                     div()
                         .flex()
-                        .justify_end()
+                        .flex_col()
+                        .items_end()
+                        .gap(px(3.))
                         .child(
                             div()
                                 .max_w(gpui::relative(0.8))
@@ -444,38 +576,45 @@ impl Hoomate {
                                 })
                                 .children(files),
                         )
+                        .child(self.bubble_time(m.at))
                         .into_any_element(),
                 )
             }
-            Author::Coordinator | Author::Worker => {
-                let body = match &e.item {
-                    Some(_) => self.render_item(i, e, show_channel, keys_for, cx)?,
-                    None => {
-                        let row = e.task.map(|task| self.task_row(i, task, cx));
+            Author::Coordinator | Author::Worker => match &e.item {
+                // An ask, a result or a stop: a card on the left, as wide as it needs.
+                Some(_) => Some(
+                    div()
+                        .max_w(gpui::relative(0.9))
+                        .child(self.render_item(i, e, show_channel, keys_for, cx)?)
+                        .into_any_element(),
+                ),
+                None => {
+                    let row = e.task.map(|task| self.task_row(i, task, cx));
+                    let label = show_channel.then(|| words::place_label(&self.ws, e.channel));
+                    let docs =
+                        self.document_chips(i, e.channel, m.task_id.as_deref(), &m.documents, cx);
+                    Some(
                         div()
                             .flex()
                             .flex_col()
+                            .items_start()
                             .gap(px(4.))
-                            .child(self.agent_head(e, show_channel, None))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(t.text)
-                                    .child(shown::text(&self.ws, m).into_owned()),
-                            )
+                            .when_some(label, |d, l| {
+                                d.child(div().text_xs().text_color(t.muted).child(l))
+                            })
+                            .child(self.agent_bubble(
+                                ("feed-more", i),
+                                e.channel,
+                                &shown::text(&self.ws, m),
+                                cx,
+                            ))
+                            .children(docs)
                             .children(row)
-                            .into_any_element()
-                    }
-                };
-                Some(
-                    div()
-                        .flex()
-                        .gap(px(10.))
-                        .child(self.avatar(e.channel))
-                        .child(div().flex_1().min_w_0().child(body))
-                        .into_any_element(),
-                )
-            }
+                            .child(self.bubble_time(m.at))
+                            .into_any_element(),
+                    )
+                }
+            },
         }
     }
 
@@ -1025,7 +1164,7 @@ impl Hoomate {
         let replying = reply_to.is_some();
         let menu = self.mode_menu && !replying;
         div().px(px(24.)).pb(px(12.)).pt(px(8.)).child(
-            div()
+            self.drop_files(div(), Composer::Channel, cx)
                 .relative()
                 .flex()
                 .flex_col()

@@ -16,6 +16,8 @@ struct TaskScreen: View {
     @State private var newTitle = ""
     /// Goes up when the field takes the cursor, so the thread scrolls to its newest line.
     @State private var typing = 0
+    /// "Earlier plans" unfolded; folded by default.
+    @State private var showsEarlier = false
 
     var body: some View {
         if let task = store.task(taskId) {
@@ -53,6 +55,9 @@ struct TaskScreen: View {
                     stateCard(task)
                     if !task.steps.isEmpty {
                         progress(task)
+                    }
+                    if let earlier = task.earlierPlans, !task.pastPlans.isEmpty {
+                        earlierPlans(earlier, task.pastPlans)
                     }
                     if !blocks.isEmpty {
                         conversation(blocks, of: task)
@@ -167,16 +172,47 @@ struct TaskScreen: View {
                 .textCase(.uppercase)
                 .foregroundStyle(.secondary)
             ForEach(Array(task.steps.enumerated()), id: \.offset) { _, step in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(step.mark)
-                        .font(.body.monospaced())
-                        .foregroundStyle(markColor(step.mark))
-                    Text(step.text)
-                        .foregroundStyle(step.done ? .secondary : .primary)
-                }
+                stepRow(step)
             }
         }
         .accessibilityIdentifier("task.progress")
+    }
+
+    private func stepRow(_ step: StepInfo) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(step.mark)
+                .font(.body.monospaced())
+                .foregroundStyle(markColor(step.mark))
+            Text(step.text)
+                .foregroundStyle(step.done ? .secondary : .primary)
+        }
+    }
+
+    /// The agent's earlier to-do lists under "Earlier plans · 2", folded until tapped.
+    private func earlierPlans(_ title: String, _ plans: [PastPlanInfo]) -> some View {
+        DisclosureGroup(isExpanded: $showsEarlier) {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(Array(plans.enumerated()), id: \.offset) { _, plan in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(plan.done)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        ForEach(Array(plan.steps.enumerated()), id: \.offset) { _, step in
+                            stepRow(step)
+                        }
+                    }
+                }
+            }
+            .padding(.top, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .textCase(.uppercase)
+                .foregroundStyle(.secondary)
+        }
+        .tint(.secondary)
+        .accessibilityIdentifier("task.earlierplans")
     }
 
     private func markColor(_ mark: String) -> Color {

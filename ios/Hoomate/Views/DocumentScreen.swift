@@ -8,7 +8,8 @@ import SwiftUI
 ///
 /// Markdown is drawn by Inkuno's reader and a picture by Inkuno's picture viewer (its Swift package
 /// InkunoMarkdown, from ios/Vendor): the same styling, tables, figures and zoom as Inkuno,
-/// read-only. A file that is not Markdown shows as plain text, with no modes.
+/// read-only. An HTML page reads as Markdown (Rust turns it). Any other file shows as plain text,
+/// with no modes.
 struct DocumentScreen: View {
     @Environment(Store.self) private var store
     let channelId: String
@@ -16,10 +17,13 @@ struct DocumentScreen: View {
     @State private var mode: MarkdownReaderMode = .read
     @State private var reader = MarkdownReaderController()
     @State private var copied = false
+    /// A picture at its own size (scroll to see the rest), instead of fitted to the screen.
+    @State private var fullSize = false
 
     var body: some View {
         let doc = store.document.flatMap { $0.channel == channelId && $0.path == path ? $0 : nil }
-        let markdown = documentIsMarkdown(path: path)
+        // Markdown, or an HTML page that Rust turns into Markdown for the reader.
+        let markdown = documentReadsAsPage(path: path)
         content(doc, markdown: markdown)
             .navigationTitle("📄 " + documentName(path: path))
             .navigationBarTitleDisplayMode(.inline)
@@ -39,6 +43,20 @@ struct DocumentScreen: View {
                 }
             }
             .toolbar {
+                if showsPicture(doc) {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            fullSize.toggle()
+                        } label: {
+                            Image(
+                                systemName: fullSize
+                                    ? "arrow.down.right.and.arrow.up.left"
+                                    : "arrow.up.left.and.arrow.down.right")
+                        }
+                        .accessibilityLabel(fullSize ? "Fit to screen" : "Full size")
+                        .accessibilityIdentifier("document.zoom")
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         if let text = doc?.text {
@@ -61,12 +79,18 @@ struct DocumentScreen: View {
             }
     }
 
+    private func showsPicture(_ doc: OpenedDocument?) -> Bool {
+        if case .picture? = doc?.state { return true }
+        return false
+    }
+
     @ViewBuilder
     private func content(_ doc: OpenedDocument?, markdown: Bool) -> some View {
         switch doc?.state {
         case .ready(let text):
             if markdown {
-                MarkdownReaderView(controller: reader, text: text, mode: mode)
+                MarkdownReaderView(
+                    controller: reader, text: documentTextToShow(path: path, text: text), mode: mode)
                     .padding(.horizontal, 16)
                     .accessibilityIdentifier("document.text")
             } else {
@@ -80,7 +104,15 @@ struct DocumentScreen: View {
                 .accessibilityIdentifier("document.text")
             }
         case .picture(let data):
-            if let image = UIImage(data: data) {
+            if let image = UIImage(data: data), fullSize {
+                // Full size: one image point to one screen point, scrolled both ways.
+                ScrollView([.horizontal, .vertical]) {
+                    Image(uiImage: image)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(documentName(path: path))
+                .accessibilityIdentifier("document.picture")
+            } else if let image = UIImage(data: data) {
                 // Inkuno's picture viewer, the same as Inkuno's own: fitted, never enlarged, with
                 // its name and size; pinch zooms and a double tap toggles.
                 PictureViewer(image: image, name: documentName(path: path))

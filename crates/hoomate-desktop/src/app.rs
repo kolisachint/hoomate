@@ -88,9 +88,23 @@ actions!(
         AnswerFirst,
         AnswerSecond,
         AnswerThird,
+        /// ⌘+ (Ctrl +): all text one step larger, in every window.
+        TextBigger,
+        /// ⌘− (Ctrl −): all text one step smaller.
+        TextSmaller,
+        /// ⌘0 (Ctrl 0): text back to the size chosen in Appearance.
+        TextNormal,
         Quit
     ]
 );
+
+/// ⌘+, ⌘− and ⌘0: the text size of every window, kept on this machine.
+pub fn zoom_text(cx: &mut App, change: fn(f32) -> f32) {
+    DeviceSettings::update(cx, |d| {
+        let next = change(d.zoom());
+        d.set_zoom(next);
+    });
+}
 
 pub fn bindings() -> Vec<KeyBinding> {
     let tree = Some("Tree");
@@ -127,6 +141,13 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(w("cmd-r", "ctrl-r"), FocusReply, app),
         KeyBinding::new(w("cmd-w", "ctrl-w"), CloseTask, app),
         KeyBinding::new(w("cmd-q", "ctrl-q"), Quit, None),
+        // Text size: everywhere, so the Settings window follows too (a picture in the viewer
+        // takes these keys first).
+        KeyBinding::new(w("cmd-=", "ctrl-="), TextBigger, None),
+        KeyBinding::new(w("cmd-+", "ctrl-+"), TextBigger, None),
+        KeyBinding::new(w("cmd-shift-=", "ctrl-shift-="), TextBigger, None),
+        KeyBinding::new(w("cmd--", "ctrl--"), TextSmaller, None),
+        KeyBinding::new(w("cmd-0", "ctrl-0"), TextNormal, None),
     ]
     .into_iter()
     .chain(palette::bindings())
@@ -144,7 +165,7 @@ struct Spot {
 fn spot_is_live(ws: &Workspace, p: &Spot) -> bool {
     let view = match &p.view {
         View::Channel(c) => ws.is_live(c),
-        View::Home | View::NeedsYou => true,
+        View::Home | View::NeedsYou | View::Files => true,
     };
     view && p.task.as_ref().is_none_or(|t| ws.task(t).is_some())
 }
@@ -156,6 +177,8 @@ enum View {
     Home,
     /// Every ask that waits, from every channel.
     NeedsYou,
+    /// Every file sent and made, with where it came from.
+    Files,
     Channel(String),
 }
 
@@ -498,6 +521,7 @@ impl Hoomate {
         match &self.view {
             View::Home => feed::home(ws).len(),
             View::NeedsYou => feed::needs_you(ws).len(),
+            View::Files => 0,
             View::Channel(c) => ws.messages(&Place::Channel(c.clone())).len(),
         }
     }
@@ -512,7 +536,7 @@ impl Hoomate {
     fn composer_channel(&self) -> Option<String> {
         match &self.view {
             View::Home => self.ws.home().map(|c| c.id.clone()),
-            View::NeedsYou => None,
+            View::NeedsYou | View::Files => None,
             View::Channel(c) => Some(c.clone()),
         }
     }
@@ -608,6 +632,7 @@ impl Hoomate {
         match &self.view {
             View::Home => feed::home(&self.ws),
             View::NeedsYou => feed::needs_you(&self.ws),
+            View::Files => Vec::new(),
             View::Channel(c) => feed::channel(&self.ws, c),
         }
     }
@@ -655,6 +680,7 @@ impl Hoomate {
         self.side.selected = Some(match &v {
             View::Home => NodeId::Home,
             View::NeedsYou => NodeId::NeedsYou,
+            View::Files => NodeId::Files,
             View::Channel(c) => NodeId::Channel(c.clone()),
         });
         if v != View::NeedsYou {
@@ -804,6 +830,7 @@ impl Hoomate {
                 let v = self.view_of(&c);
                 self.show_view(v);
             }
+            Open::Files => self.show_view(View::Files),
             Open::Task { task, .. } => self.open_task(task, true),
             Open::Nothing => {}
         }
@@ -855,6 +882,36 @@ impl Hoomate {
         if let Some(view) = &self.document {
             let f = view.read(cx).text_focus(cx);
             window.focus(&f, cx);
+        }
+        cx.notify();
+    }
+
+    /// "More" on a short reply: the whole reply in the viewer, read as Markdown (nothing to ask
+    /// the host for: the words are here).
+    fn show_full_reply(
+        &mut self,
+        channel: String,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut doc = OpenDocument::new(&channel, "Reply.md");
+        doc.state = DocState::Ready { text };
+        match &self.document {
+            Some(view) => view.update(cx, |v, cx| v.open(doc, cx)),
+            None => {
+                let theme = self.theme;
+                let view = cx.new(|cx| DocumentView::new(doc, theme, cx));
+                cx.subscribe_in(
+                    &view,
+                    window,
+                    |this, _, e: &DocumentEvent, window, cx| match e {
+                        DocumentEvent::Close => this.close_document(window, cx),
+                    },
+                )
+                .detach();
+                self.document = Some(view);
+            }
         }
         cx.notify();
     }
@@ -923,6 +980,7 @@ impl Hoomate {
         };
         let wide = !self.show_channel;
         let (outline_view, copy_view, close_view) = (view.clone(), view.clone(), view.clone());
+        let full = !self.show_channel;
         div()
             .when(wide, |d| d.flex_1())
             // The task pane's width: the viewer takes its place.
@@ -986,6 +1044,25 @@ impl Hoomate {
                                 v.copy(cx);
                             });
                         }),
+                    )
+                    .child(
+                        chrome::icon_button(
+                            "doc-full",
+                            if full { "shrink.svg" } else { "expand.svg" },
+                            full,
+                            if full {
+                                "Back to the side"
+                            } else {
+                                "Full size"
+                            },
+                            t,
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                this.show_channel = !this.show_channel;
+                                cx.notify();
+                            },
+                        )),
                     )
                     .child(
                         chrome::icon_button("doc-close", "close.svg", false, "Back (Esc)", t)

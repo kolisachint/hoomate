@@ -277,6 +277,7 @@ impl Hoomate {
         let open = match &row.id {
             NodeId::Home => self.view == View::Home && self.task.is_none(),
             NodeId::NeedsYou => self.view == View::NeedsYou && self.task.is_none(),
+            NodeId::Files => self.view == View::Files && self.task.is_none(),
             NodeId::Channel(c) => self.view == View::Channel(c.clone()) && self.task.is_none(),
             NodeId::Task(id) => self.task.as_ref() == Some(id),
             _ => false,
@@ -311,7 +312,7 @@ impl Hoomate {
                     }))
             });
         let (color, weight) = match row.kind {
-            RowKind::Home | RowKind::NeedsYou => (t.text, FontWeight::MEDIUM),
+            RowKind::Home | RowKind::NeedsYou | RowKind::Files => (t.text, FontWeight::MEDIUM),
             RowKind::Group => (t.muted, FontWeight::SEMIBOLD),
             RowKind::Channel => (t.text, FontWeight::NORMAL),
             RowKind::Task { closed: true, .. } | RowKind::Closed { .. } => {

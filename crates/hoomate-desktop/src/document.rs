@@ -137,8 +137,9 @@ impl DocumentView {
             _ => None,
         };
         if let DocState::Ready { text } = &state {
-            let markdown = self.doc.is_markdown();
-            let text = text.clone();
+            // Markdown, or an HTML page turned into Markdown, reads as a page.
+            let markdown = hoomate_core::document::reads_as_page(&self.doc.path);
+            let text = hoomate_core::document::text_to_show(&self.doc.path, text);
             let forced = self.forced_source;
             self.reader.update(cx, |r, cx| {
                 // Local pictures are not sent by the host yet: no folder to look them up in.
@@ -195,7 +196,12 @@ impl DocumentView {
     }
 
     /// Zooms the open picture (nothing for text: Inkuno's reader has its own size).
+    /// Without a picture the keys go on to the app: they size the text.
     fn zoom(&mut self, step: Zoom, cx: &mut Context<Self>) {
+        if self.picture.is_none() || !matches!(self.doc.state, DocState::Picture { .. }) {
+            cx.propagate();
+            return;
+        }
         if let Some(picture) = &self.picture {
             picture.update(cx, |p, cx| match step {
                 Zoom::In => p.zoom_in(cx),
@@ -332,7 +338,7 @@ impl Render for DocumentView {
 /// Read, Live and Source as one segmented control; the pressed one stands out.
 pub fn modes(view: &Entity<DocumentView>, t: Theme, cx: &gpui::App) -> impl IntoElement {
     let current = view.read(cx).mode(cx);
-    let source_only = !view.read(cx).doc.is_markdown();
+    let source_only = !hoomate_core::document::reads_as_page(&view.read(cx).doc.path);
     let mut seg = div()
         .flex()
         .flex_none()

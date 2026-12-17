@@ -65,8 +65,16 @@ pub const KEYS: [(&str, &str, &str); 16] = [
     ("⌘W", "Ctrl W", "Close the task"),
     ("⌘,", "Ctrl ,", "Settings"),
     ("1 2 3", "1 2 3", "Answer the selected ask"),
-    ("⌘+ ⌘−", "Ctrl + Ctrl −", "Zoom an open picture"),
-    ("⌘0", "Ctrl 0", "Fit an open picture again"),
+    (
+        "⌘+ ⌘−",
+        "Ctrl + Ctrl −",
+        "Text larger or smaller (an open picture: zoom it)",
+    ),
+    (
+        "⌘0",
+        "Ctrl 0",
+        "Text back to normal (an open picture: fit it)",
+    ),
 ];
 
 /// What the Mac app shows when it opens: Settings › General.

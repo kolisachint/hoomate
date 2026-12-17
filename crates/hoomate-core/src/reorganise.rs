@@ -523,7 +523,7 @@ impl Node {
             S::Group(g) => Some(Node::Group(g.clone())),
             S::Channel(c) => Some(Node::Channel(c.clone())),
             S::Task(t) => Some(Node::Task(t.clone())),
-            S::Home | S::NeedsYou | S::Closed(_) => None,
+            S::Home | S::NeedsYou | S::Files | S::Closed(_) => None,
         }
     }
 }

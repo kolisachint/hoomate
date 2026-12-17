@@ -1,4 +1,5 @@
 import HoomateCore
+import InkunoMarkdown
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -51,12 +52,11 @@ struct FeedRow: View {
             case .you:
                 YouBubble(message: message) { actions.openDocument(channelId, $0) }
             case .coordinator, .worker:
-                AgentBlock(
-                    emoji: channelEmoji, name: agentName, at: message.atMs,
-                    place: showChannel ? place : nil, event: nil,
-                    openTask: actions.openTask
-                ) {
-                    Text(message.text).textSelection(.enabled)
+                VStack(alignment: .leading, spacing: 6) {
+                    if showChannel {
+                        Text(place).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    AgentBubble(message: message) { actions.openDocument(channelId, $0) }
                     if let id = message.taskId, let task = store.task(id) {
                         TaskLink(task: task) { actions.openTask(id) }
                     }
@@ -360,6 +360,8 @@ private struct YouBubble: View {
     let message: MessageInfo
     /// Opens a file sent with the message, from the channel's folder.
     let open: (DocumentInfo) -> Void
+    /// "↳ to 🔄 Task" under it; not in the task's own thread.
+    var showsTask = true
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
@@ -380,12 +382,111 @@ private struct YouBubble: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            if let id = message.taskId, let task = store.task(id) {
+            if showsTask, let id = message.taskId, let task = store.task(id) {
                 Text("↳ to \(task.stateEmoji) \(task.title)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
+            BubbleTime(at: message.atMs)
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
+/// An agent's words (the channel agent's or a worker's), on the left in a plain grey bubble with
+/// no name: the short reply as the core cuts it (five lines at most, list items as bullets),
+/// "More" when some was left out, the files it made as chips, then the time.
+struct AgentBubble: View {
+    let message: MessageInfo
+    /// Opens a file the agent made.
+    let open: (DocumentInfo) -> Void
+    @State private var readingAll = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    if message.short.isEmpty {
+                        Text(message.text)
+                    } else {
+                        ForEach(Array(message.short.enumerated()), id: \.offset) { _, line in
+                            if line.bullet {
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    Text("•")
+                                    Text(line.text)
+                                }
+                            } else {
+                                Text(line.text)
+                            }
+                        }
+                    }
+                    if message.more {
+                        Button("More") { readingAll = true }
+                            .font(.subheadline.weight(.medium))
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Palette.accent)
+                            .accessibilityIdentifier("bubble.more")
+                    }
+                }
+                .textSelection(.enabled)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(RoundedRectangle(cornerRadius: 18).fill(Color(.secondarySystemBackground)))
+                Spacer(minLength: 48)
+            }
+            if !message.documents.isEmpty {
+                DocumentChips(documents: message.documents, open: open)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            BubbleTime(at: message.atMs)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier("bubble.\(message.id)")
+        .sheet(isPresented: $readingAll) {
+            FullTextSheet(text: message.text)
+        }
+    }
+}
+
+/// How long ago, small, under a bubble.
+private struct BubbleTime: View {
+    let at: Int64
+
+    var body: some View {
+        Text(ago(thenMs: at, nowMs: Store.nowMs))
+            .font(.caption2)
+            .foregroundStyle(.tertiary)
+            .padding(.horizontal, 6)
+    }
+}
+
+/// An agent's whole reply, behind "More": drawn by Inkuno's Markdown reader, with Close.
+private struct FullTextSheet: View {
+    let text: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var reader = MarkdownReaderController()
+
+    var body: some View {
+        NavigationStack {
+            MarkdownReaderView(controller: reader, text: text, mode: .read)
+                .padding(.horizontal, 16)
+                .accessibilityIdentifier("bubble.fulltext")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Close") { dismiss() }
+                            .accessibilityIdentifier("bubble.close")
+                    }
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            UIPasteboard.general.string = text
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                        }
+                        .accessibilityLabel("Copy")
+                    }
+                }
         }
     }
 }
@@ -399,25 +500,23 @@ struct ThreadLine: View {
     var inFold = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if message.writer != .activity {
-                // The writer's name from the shared words, and how long ago, as on the Mac.
-                HStack(spacing: 6) {
-                    Text(message.who).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    Text(ago(thenMs: message.atMs, nowMs: Store.nowMs))
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
+        switch message.writer {
+        case .you:
+            YouBubble(message: message, open: open, showsTask: false)
+        case .coordinator, .worker:
+            AgentBubble(message: message, open: open)
+        case .activity:
+            VStack(alignment: .leading, spacing: 2) {
+                if !message.text.isEmpty {
+                    Text(inFold ? activityLine(text: message.text) : message.text)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
                 }
+                DocumentChips(documents: message.attachments, open: open)
             }
-            if !message.text.isEmpty {
-                Text(inFold ? activityLine(text: message.text) : message.text)
-                    .font(message.writer == .activity ? .footnote : .body)
-                    .foregroundStyle(message.writer == .activity ? .secondary : .primary)
-                    .textSelection(.enabled)
-            }
-            DocumentChips(documents: message.attachments, open: open)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -454,6 +553,8 @@ struct Composer<Leading: View>: View {
     @State private var photos: [PhotosPickerItem] = []
     @State private var choosingPhotos = false
     @State private var choosingFiles = false
+    /// Files are being dragged over the composer.
+    @State private var dropping = false
     @FocusState private var focused: Bool
 
     private var canSend: Bool {
@@ -466,6 +567,19 @@ struct Composer<Leading: View>: View {
                 pickedRow
             }
             bar
+        }
+        // Files dragged in from another app (Files, Photos, a split-screen app) join the
+        // picked files, the same as the 📎 menu's.
+        .onDrop(of: [.item], isTargeted: $dropping) { providers in
+            dropped(providers)
+            return !providers.isEmpty
+        }
+        .overlay {
+            if dropping {
+                RoundedRectangle(cornerRadius: 20)
+                    .strokeBorder(Palette.accent, style: StrokeStyle(lineWidth: 2, dash: [6]))
+                    .allowsHitTesting(false)
+            }
         }
         .photosPicker(
             isPresented: $choosingPhotos, selection: $photos, maxSelectionCount: 10, matching: .images
@@ -619,6 +733,63 @@ struct Composer<Leading: View>: View {
         }
         add(picked)
     }
+
+    /// Reads dropped files: each one's bytes in its own best type, checking the size first.
+    /// The copy the system hands over is gone once its callback returns, so it is read there.
+    private func dropped(_ providers: [NSItemProvider]) {
+        for provider in providers {
+            let types = provider.registeredTypeIdentifiers
+            guard
+                let type = types.first(where: { UTType($0)?.conforms(to: .data) == true })
+                    ?? types.first
+            else { continue }
+            let suggested = provider.suggestedName
+            provider.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
+                var file: PickedFile?
+                var why: String?
+                if let url {
+                    let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+                    if let reason = checkFiles(sizes: [UInt64(max(size, 0))]) {
+                        why = reason
+                    } else if let data = try? Data(contentsOf: url) {
+                        file = droppedFile(
+                            name: droppedName(suggested, url: url, type: type), data: data,
+                            type: type)
+                    }
+                }
+                let picked = file
+                let reason = why
+                Task { @MainActor in
+                    if let picked {
+                        add([picked])
+                    } else {
+                        notice = reason ?? "Could not read a dropped file."
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A dropped file's name: the one the other app suggests, with an extension for its type.
+private func droppedName(_ suggested: String?, url: URL, type: String) -> String {
+    guard let suggested, !suggested.isEmpty else { return url.lastPathComponent }
+    if !(suggested as NSString).pathExtension.isEmpty { return suggested }
+    if let ext = UTType(type)?.preferredFilenameExtension ?? (url.pathExtension.isEmpty ? nil : url.pathExtension) {
+        return "\(suggested).\(ext)"
+    }
+    return suggested
+}
+
+/// A dropped picture the host would not send as a picture (HEIC, say) becomes JPEG, as photos
+/// picked with 📎 do; anything else goes as it is.
+private func droppedFile(name: String, data: Data, type: String) -> PickedFile {
+    if UTType(type)?.conforms(to: .image) == true, !HoomateCore.isPicture(name: name),
+       let jpeg = UIImage(data: data)?.jpegData(compressionQuality: 0.8) {
+        let base = (name as NSString).deletingPathExtension
+        return PickedFile(name: "\(base).jpg", data: jpeg)
+    }
+    return PickedFile(name: name, data: data)
 }
 
 extension Composer where Leading == EmptyView {

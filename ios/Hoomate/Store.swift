@@ -187,6 +187,19 @@ final class Store {
         channels.first { $0.home }
     }
 
+    /// The "📎 Files" row, as the sidebar rows of the shared core give it.
+    var filesRow: SidebarRow? {
+        _ = revision
+        return client?.sidebarRows(folded: [], showClosed: [], hideTasks: true)
+            .first { $0.rowType == .files }
+    }
+
+    /// Every file sent and made, newest first (the Files screen).
+    var files: [FileInfo] {
+        _ = revision
+        return client?.files() ?? []
+    }
+
     /// Every ask that waits on the person, from every channel, oldest first.
     var needsYouFeed: [FeedEntry] {
         _ = revision

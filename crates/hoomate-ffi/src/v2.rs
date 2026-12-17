@@ -602,6 +602,9 @@ mod tests {
                 card: false,
                 item: None,
                 attachments: vec![],
+                documents: vec![],
+                short: vec![],
+                more: false,
             },
         };
         let blocks = fold_feed(

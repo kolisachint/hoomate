@@ -67,6 +67,11 @@ impl AssetSource for Assets {
             }
             // Back and Forward through the places seen.
             "back.svg" => r#"<path d="M10 3.5L5.5 8L10 12.5"/>"#,
+            // Full size and back: arrows out to the corners, and in from them.
+            "expand.svg" => {
+                r#"<path d="M9.5 2.5H13.5V6.5M13.5 2.5L9 7M6.5 13.5H2.5V9.5M2.5 13.5L7 9"/>"#
+            }
+            "shrink.svg" => r#"<path d="M13 7H9V3M9 7L13.5 2.5M3 9H7V13M7 9L2.5 13.5"/>"#,
             "forward.svg" => r#"<path d="M6 3.5L10.5 8L6 12.5"/>"#,
             "sidebar-left.svg" => {
                 r#"<rect x="2.5" y="3.5" width="11" height="9" rx="2"/><path d="M6 3.5V12.5"/>"#
