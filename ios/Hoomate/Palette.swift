@@ -25,6 +25,8 @@ enum Palette {
     static let border = dynamic(light: 0xE4E4E9, dark: 0x2F2F35)
     /// The faint grey of times and counts (--faint).
     static let faint = dynamic(light: 0xA0A0AA, dark: 0x66666F)
+    /// The muted grey of group headers (--muted).
+    static let muted = dynamic(light: 0x6B6B76, dark: 0x9C9CA7)
     /// An ask's soft amber box (--amber-soft) and its text colour (--amber).
     static let amberSoft = dynamic(light: 0xFEF6E0, dark: 0x2E2310)
     static let amberText = dynamic(light: 0xB45309, dark: 0xFBBF24)

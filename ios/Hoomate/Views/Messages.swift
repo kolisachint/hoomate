@@ -419,7 +419,7 @@ struct TaskLink: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(task.title).fontWeight(.semibold).lineLimit(1)
                     if !task.line.isEmpty {
-                        Text("· \(task.line)")
+                        Text(task.line)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .lineLimit(2)

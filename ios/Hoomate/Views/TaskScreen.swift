@@ -29,6 +29,12 @@ struct TaskScreen: View {
         }
     }
 
+    /// The header's last " · " (before the time) is non-breaking, so "agent · 2m" wraps as one piece.
+    private static func keepingTimeTogether(_ rest: String) -> String {
+        guard let separator = rest.range(of: " · ", options: .backwards) else { return rest }
+        return rest.replacingCharacters(in: separator, with: "\u{00A0}·\u{00A0}")
+    }
+
     private func content(_ task: TaskInfo) -> some View {
         let channel = store.channel(task.channelId)
         let place = "\(channel?.emoji ?? "") \(task.channelName)"
@@ -40,7 +46,7 @@ struct TaskScreen: View {
                     (Text("\(task.stateEmoji) \(head?.state ?? task.stateLabel)")
                         .foregroundColor(Palette.color(task.tone))
                         .fontWeight(.semibold)
-                        + Text(head?.rest ?? "")
+                        + Text(Self.keepingTimeTogether(head?.rest ?? ""))
                         .foregroundColor(.secondary))
                         .font(.footnote)
                         // Two lines at most, so the time is not cut off; it wraps, never shortens.

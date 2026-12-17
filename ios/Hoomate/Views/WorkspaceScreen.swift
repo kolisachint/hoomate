@@ -127,6 +127,12 @@ struct WorkspaceScreen: View {
                     }
                 } header: {
                     HStack {
+                        // Edit mode: the grip leads the header, the ⋯ menu sits on the right.
+                        if editing {
+                            Image(systemName: "line.3.horizontal")
+                                .font(.body)
+                                .foregroundStyle(Palette.faint)
+                        }
                         Button { toggle(group.id) } label: {
                             HStack(spacing: 6) {
                                 if !editing {
@@ -138,7 +144,7 @@ struct WorkspaceScreen: View {
                                     .font(.footnote.weight(.semibold))
                                     .textCase(nil)
                             }
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Palette.muted)
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("group.\(group.id)")
@@ -150,11 +156,6 @@ struct WorkspaceScreen: View {
                             }
                             .accessibilityLabel("Group actions")
                             .accessibilityIdentifier("edit.group:\(group.id)")
-                        }
-                        if editing {
-                            Image(systemName: "line.3.horizontal")
-                                .font(.body)
-                                .foregroundStyle(Palette.faint)
                         }
                     }
                     .rowDrag("group:\(group.id)", on: editing && store.canDrag("group:\(group.id)"))
@@ -312,10 +313,16 @@ struct WorkspaceRow: View {
     var body: some View {
         Button(action: open) {
             HStack(spacing: 11) {
+                // Edit mode: the grip leads, then the name alone; the ⋯ menu sits on the right.
+                if editing {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.body)
+                        .foregroundStyle(Palette.faint)
+                }
                 Text(emoji).font(.title3).frame(minWidth: emojiWidth)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).font(.callout).foregroundStyle(.primary).lineLimit(1)
-                    if !line.isEmpty {
+                    if !line.isEmpty && !editing {
                         Text(line)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
@@ -323,12 +330,8 @@ struct WorkspaceRow: View {
                     }
                 }
                 Spacer(minLength: 4)
-                if badge > 0 { Badge(count: badge) }
-                if editing {
-                    Image(systemName: "line.3.horizontal")
-                        .font(.body)
-                        .foregroundStyle(Palette.faint)
-                } else {
+                if badge > 0 && !editing { Badge(count: badge) }
+                if !editing {
                     Image(systemName: "chevron.right")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(Palette.faint)
