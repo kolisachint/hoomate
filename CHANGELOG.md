@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reopening a task clears the "Closed." line on its result in the channel feed, so the result's
   Close button comes back and the feed shows the task as open again.
 
+### Changed: a laptop that can't be reached says so in plain words (2026-12-17)
+- When the iPhone or the Mac can't reach the laptop, the connection line and a failed send say "Can't reach your laptop. Check that hoomate is running and you're on the same network." instead of the system's error text.
+
 ### Added: chat bubbles, short replies, file attachments, a Files list and text size (2026-12-17)
 - A channel and a task read like a chat on both apps: your words on the right, the agent's on the
   left, with only the time under each. The agent's name no longer shows on its words.
