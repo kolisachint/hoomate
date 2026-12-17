@@ -3,6 +3,7 @@
 //! Notifications and Appearance belong to this machine ([`DeviceSettings`]), apart from the
 //! iPhone alerts, which the host sends.
 
+use crate::device::zpx;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -525,7 +526,7 @@ impl SettingsView {
         self.send(ClientMessage::ReadInstructions {
             channel_id: c.id.clone(),
         });
-        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        self.scroll.set_offset(gpui::point(zpx(0.), zpx(0.)));
         cx.notify();
     }
 
@@ -655,8 +656,8 @@ impl SettingsView {
 impl SettingsView {
     fn heading(&self, text: &str) -> gpui::Div {
         div()
-            .pt(px(14.))
-            .pb(px(6.))
+            .pt(zpx(14.))
+            .pb(zpx(6.))
             .text_xs()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(self.theme.muted)
@@ -667,10 +668,10 @@ impl SettingsView {
         div()
             .flex()
             .flex_col()
-            .rounded(px(8.))
+            .rounded(zpx(8.))
             .border_1()
             .border_color(self.theme.border)
-            .mb(px(10.))
+            .mb(zpx(10.))
     }
 
     /// A row: the label (and a small help line) on the left, the control on the right.
@@ -682,11 +683,11 @@ impl SettingsView {
     ) -> gpui::Div {
         let t = self.theme;
         div()
-            .px(px(12.))
-            .py(px(9.))
+            .px(zpx(12.))
+            .py(zpx(9.))
             .flex()
             .items_center()
-            .gap(px(12.))
+            .gap(zpx(12.))
             .border_b_1()
             .border_color(t.border)
             .child(
@@ -695,7 +696,7 @@ impl SettingsView {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(zpx(2.))
                     .child(div().text_sm().text_color(t.text).child(label.into()))
                     .children(
                         help.map(|h| div().text_xs().text_color(t.muted).child(h.to_string())),
@@ -714,11 +715,11 @@ impl SettingsView {
         let t = self.theme;
         div()
             .id(gpui::ElementId::Name(id.into()))
-            .w(px(36.))
-            .h(px(20.))
+            .w(zpx(36.))
+            .h(zpx(20.))
             .flex_none()
             .rounded_full()
-            .p(px(2.))
+            .p(zpx(2.))
             .flex()
             .when(on, |d| d.justify_end())
             .bg(if on { t.accent } else { t.hover })
@@ -727,7 +728,7 @@ impl SettingsView {
             .cursor_pointer()
             .child(
                 div()
-                    .size(px(14.))
+                    .size(zpx(14.))
                     .rounded_full()
                     .bg(if on { t.on_accent } else { t.muted }),
             )
@@ -751,17 +752,17 @@ impl SettingsView {
         div()
             .flex()
             .flex_none()
-            .p(px(2.))
-            .rounded(px(7.))
+            .p(zpx(2.))
+            .rounded(zpx(7.))
             .bg(t.hover)
             .children(labels.into_iter().enumerate().map(|(i, l)| {
                 let on = chosen == Some(i);
                 let pick = pick.clone();
                 div()
                     .id((id, i))
-                    .px(px(9.))
-                    .py(px(3.))
-                    .rounded(px(5.))
+                    .px(zpx(9.))
+                    .py(zpx(3.))
+                    .rounded(zpx(5.))
                     .text_xs()
                     .cursor_pointer()
                     .when(on, |d| {
@@ -801,10 +802,10 @@ impl SettingsView {
             .child(
                 div()
                     .id(name)
-                    .min_w(px(160.))
-                    .px(px(10.))
-                    .py(px(4.))
-                    .rounded(px(6.))
+                    .min_w(zpx(160.))
+                    .px(zpx(10.))
+                    .py(zpx(4.))
+                    .rounded(zpx(6.))
                     .border_1()
                     .border_color(t.border)
                     .bg(t.bg)
@@ -813,7 +814,7 @@ impl SettingsView {
                     .cursor_pointer()
                     .flex()
                     .justify_between()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .child(current)
                     .child(
                         div()
@@ -832,22 +833,22 @@ impl SettingsView {
             .when(open, |d| {
                 d.child(
                     div()
-                        .mt(px(4.))
-                        .min_w(px(220.))
+                        .mt(zpx(4.))
+                        .min_w(zpx(220.))
                         .flex()
                         .flex_col()
-                        .rounded(px(6.))
+                        .rounded(zpx(6.))
                         .border_1()
                         .border_color(t.border)
                         .bg(t.surface)
-                        .p(px(4.))
+                        .p(zpx(4.))
                         .children(labels.into_iter().enumerate().map(|(i, l)| {
                             let pick = pick.clone();
                             div()
                                 .id((name, i))
-                                .px(px(8.))
-                                .py(px(4.))
-                                .rounded(px(4.))
+                                .px(zpx(8.))
+                                .py(zpx(4.))
+                                .rounded(zpx(4.))
                                 .text_sm()
                                 .cursor_pointer()
                                 .text_color(t.text)
@@ -877,9 +878,9 @@ impl SettingsView {
         div()
             .id(gpui::ElementId::Name(id.into()))
             .flex_none()
-            .px(px(10.))
-            .py(px(4.))
-            .rounded(px(6.))
+            .px(zpx(10.))
+            .py(zpx(4.))
+            .rounded(zpx(6.))
             .border_1()
             .border_color(t.border)
             .bg(t.bg)
@@ -900,11 +901,11 @@ impl SettingsView {
     fn input(&self, field: &Entity<Field>, width: f32) -> impl IntoElement {
         let t = self.theme;
         div()
-            .w(px(width))
+            .w(zpx(width))
             .flex_none()
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(px(6.))
+            .px(zpx(8.))
+            .py(zpx(4.))
+            .rounded(zpx(6.))
             .border_1()
             .border_color(t.border)
             .bg(t.bg)
@@ -915,28 +916,28 @@ impl SettingsView {
     fn note(&self, text: &str) -> gpui::Div {
         let t = self.theme;
         div()
-            .px(px(12.))
-            .py(px(8.))
+            .px(zpx(12.))
+            .py(zpx(8.))
             .text_xs()
             .text_color(t.amber)
             .bg(t.amber_soft)
-            .rounded(px(6.))
-            .mb(px(10.))
+            .rounded(zpx(6.))
+            .mb(zpx(10.))
             .child(text.to_string())
     }
 
     fn emoji_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         div()
-            .p(px(8.))
-            .m(px(8.))
-            .rounded(px(8.))
+            .p(zpx(8.))
+            .m(zpx(8.))
+            .rounded(zpx(8.))
             .border_1()
             .border_color(t.border)
             .bg(t.surface)
             .flex()
             .flex_wrap()
-            .gap(px(4.))
+            .gap(zpx(4.))
             .children(
                 EMOJI
                     .iter()
@@ -946,14 +947,16 @@ impl SettingsView {
                     .map(|(i, e)| {
                         div()
                             .id(("emoji", i))
-                            .size(px(30.))
+                            .size(zpx(30.))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(6.))
+                            .rounded(zpx(6.))
                             .cursor_pointer()
                             .hover(|s| s.bg(t.hover))
-                            .when(e.is_empty(), |d| d.w(px(52.)).text_xs().text_color(t.muted))
+                            .when(e.is_empty(), |d| {
+                                d.w(zpx(52.)).text_xs().text_color(t.muted)
+                            })
                             .child(if e.is_empty() { "None" } else { e })
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 let emoji = e.to_string();
@@ -981,12 +984,12 @@ impl SettingsView {
         let t = self.theme;
         div()
             .id(gpui::ElementId::Name(id.into()))
-            .size(px(28.))
+            .size(zpx(28.))
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(6.))
+            .rounded(zpx(6.))
             .border_1()
             .border_color(t.border)
             .cursor_pointer()
@@ -1160,13 +1163,13 @@ impl SettingsView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(zpx(6.))
                     .child(self.button("run-less", "−", false, running > 1, cx, move |this, cx| {
                         this.set_settings(cx, |s| s.agents.max_running = running - 1)
                     }))
                     .child(
                         div()
-                            .w(px(28.))
+                            .w(zpx(28.))
                             .text_center()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -1199,8 +1202,8 @@ impl SettingsView {
             .flex()
             .flex_wrap()
             .justify_end()
-            .gap(px(6.))
-            .max_w(px(380.))
+            .gap(zpx(6.))
+            .max_w(zpx(380.))
             .children(
                 ap.always_ask
                     .items()
@@ -1209,9 +1212,9 @@ impl SettingsView {
                     .map(|(i, (label, on))| {
                         div()
                             .id(("always", i))
-                            .px(px(8.))
-                            .py(px(3.))
-                            .rounded(px(6.))
+                            .px(zpx(8.))
+                            .py(zpx(3.))
+                            .rounded(zpx(6.))
                             .border_1()
                             .border_color(if on { t.accent } else { t.border })
                             .bg(if on { t.selection } else { t.bg })
@@ -1474,19 +1477,19 @@ impl SettingsView {
             self.group_box()
                 .children(KEYS.iter().map(|(on_mac, other, words)| {
                     div()
-                        .px(px(14.))
-                        .py(px(8.))
+                        .px(zpx(14.))
+                        .py(zpx(8.))
                         .flex()
                         .items_center()
-                        .gap(px(12.))
+                        .gap(zpx(12.))
                         .border_b_1()
                         .border_color(t.border)
                         .child(div().flex_1().text_sm().child(*words))
                         .child(
                             div()
-                                .px(px(6.))
-                                .py(px(1.))
-                                .rounded(px(4.))
+                                .px(zpx(6.))
+                                .py(zpx(1.))
+                                .rounded(zpx(4.))
                                 .border_1()
                                 .border_color(t.border)
                                 .bg(t.surface)
@@ -1545,8 +1548,8 @@ impl SettingsView {
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.))
-                .mb(px(12.))
+                .gap(zpx(8.))
+                .mb(zpx(12.))
                 .child(self.input(&self.new_group, 220.))
                 .child(
                     self.button("add-group", "＋ New group", false, true, cx, |this, cx| {
@@ -1562,13 +1565,13 @@ impl SettingsView {
             let live: Vec<Channel> = self.ws.channels_in(&g.id).cloned().collect();
             let renaming = self.renaming.as_deref() == Some(g.id.as_str());
             let head = div()
-                .px(px(12.))
-                .py(px(7.))
+                .px(zpx(12.))
+                .py(zpx(7.))
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(zpx(8.))
                 .bg(t.panel)
-                .rounded_t(px(8.))
+                .rounded_t(zpx(8.))
                 .border_b_1()
                 .border_color(t.border)
                 .child(self.emoji_button(
@@ -1643,8 +1646,8 @@ impl SettingsView {
             if live.is_empty() {
                 gbox = gbox.child(
                     div()
-                        .px(px(12.))
-                        .py(px(9.))
+                        .px(zpx(12.))
+                        .py(zpx(9.))
                         .text_sm()
                         .text_color(t.muted)
                         .child("No channels. A group with none can be archived."),
@@ -1719,11 +1722,11 @@ impl SettingsView {
             .flex_col()
             .child(
                 div()
-                    .px(px(12.))
-                    .py(px(7.))
+                    .px(zpx(12.))
+                    .py(zpx(7.))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .border_b_1()
                     .border_color(t.border)
                     .child(self.emoji_button(
@@ -1793,7 +1796,7 @@ impl SettingsView {
             Some(e) => efforts.iter().position(|x| x == e).map(|i| i + 1),
         };
         let approvals = c.approvals.clone();
-        let mut page = div().child(div().mb(px(12.)).child(self.button(
+        let mut page = div().child(div().mb(zpx(12.)).child(self.button(
             "back",
             "‹ All channels",
             false,
@@ -1811,7 +1814,7 @@ impl SettingsView {
                 Some("Press Enter to save."),
                 div()
                     .flex()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .child(self.emoji_button(
                         "page-emoji",
                         &c.emoji,
@@ -1860,11 +1863,11 @@ impl SettingsView {
             self.input(&self.folder, 320.),
         ));
         let instructions = div()
-            .px(px(12.))
-            .py(px(9.))
+            .px(zpx(12.))
+            .py(zpx(9.))
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap(zpx(6.))
             .border_b_1()
             .border_color(t.border)
             .child(
@@ -1894,10 +1897,10 @@ impl SettingsView {
             )
             .child(
                 div()
-                    .min_h(px(120.))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .rounded(px(6.))
+                    .min_h(zpx(120.))
+                    .px(zpx(8.))
+                    .py(zpx(6.))
+                    .rounded(zpx(6.))
                     .border_1()
                     .border_color(t.border)
                     .bg(t.bg)
@@ -2004,10 +2007,10 @@ impl SettingsView {
                     Some(cmd) => div()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .child(
                             div()
-                                .max_w(px(260.))
+                                .max_w(zpx(260.))
                                 .truncate()
                                 .text_xs()
                                 .font_family(crate::app::mono())
@@ -2026,7 +2029,7 @@ impl SettingsView {
                             },
                         )),
                     None => div()
-                        .max_w(px(320.))
+                        .max_w(zpx(320.))
                         .text_xs()
                         .text_color(t.muted)
                         .child("Not started yet. It starts with the first ask in the channel."),
@@ -2062,28 +2065,28 @@ impl Render for SettingsView {
         let t = self.theme;
         window.set_rem_size(cx.global::<DeviceSettings>().rem());
         let nav = div()
-            .w(px(200.))
+            .w(zpx(200.))
             .flex_none()
             .h_full()
             .bg(t.panel)
             .border_r_1()
             .border_color(t.border)
-            .pt(px(if cfg!(target_os = "macos") { 12. } else { 8. }))
-            .px(px(8.))
+            .pt(zpx(if cfg!(target_os = "macos") { 12. } else { 8. }))
+            .px(zpx(8.))
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap(zpx(2.))
             .children(Section::ALL.into_iter().map(|s| {
                 let (emoji, name) = s.title();
                 let on = s == self.section;
                 div()
                     .id(name)
-                    .h(px(30.))
-                    .px(px(8.))
+                    .h(zpx(30.))
+                    .px(zpx(8.))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .rounded(px(6.))
+                    .gap(zpx(8.))
+                    .rounded(zpx(6.))
                     .cursor_pointer()
                     .text_sm()
                     .text_color(t.text)
@@ -2100,7 +2103,7 @@ impl Render for SettingsView {
                         if s == Section::Notifications {
                             this.fill_alerts(cx);
                         }
-                        this.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                        this.scroll.set_offset(gpui::point(zpx(0.), zpx(0.)));
                         cx.notify();
                     }))
             }));
@@ -2128,10 +2131,10 @@ impl Render for SettingsView {
         };
         let notice = self.notice.clone().map(|(ok, text)| {
             div()
-                .mb(px(10.))
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(6.))
+                .mb(zpx(10.))
+                .px(zpx(12.))
+                .py(zpx(8.))
+                .rounded(zpx(6.))
                 .text_sm()
                 .bg(if ok { t.surface } else { t.amber_soft })
                 .text_color(if ok { t.green } else { t.red })
@@ -2163,21 +2166,21 @@ impl Render for SettingsView {
                     .h_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .px(px(26.))
-                    .pt(px(18.))
-                    .pb(px(30.))
+                    .px(zpx(26.))
+                    .pt(zpx(18.))
+                    .pb(zpx(30.))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.))
-                            .mb(px(4.))
+                            .gap(zpx(8.))
+                            .mb(zpx(4.))
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(emoji)
                             .child(name),
                     )
-                    .child(div().mb(px(14.)).text_xs().text_color(scope).child(if host_owned {
+                    .child(div().mb(zpx(14.)).text_xs().text_color(scope).child(if host_owned {
                         "Saved on the host: every device you pair sees the same."
                     } else if self.section == Section::Notifications {
                         "Notifications are kept on this machine; iPhone alerts are sent by the host."

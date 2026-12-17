@@ -4,8 +4,9 @@
 //! that goes to this task's agent. No commands or session lines here: ⋯ › Copy session line
 //! copies it.
 
+use crate::device::zpx;
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, FontWeight, IntoElement, SharedString, div, prelude::*,
 };
 use std::borrow::Cow;
 
@@ -52,13 +53,13 @@ impl Hoomate {
         let t = self.theme;
         let card = |bg| {
             div()
-                .px(px(12.))
-                .py(px(10.))
-                .rounded(px(9.))
+                .px(zpx(12.))
+                .py(zpx(10.))
+                .rounded(zpx(9.))
                 .bg(bg)
                 .flex()
                 .flex_col()
-                .gap(px(8.))
+                .gap(zpx(8.))
                 .text_sm()
                 .text_color(t.text)
         };
@@ -107,7 +108,7 @@ impl Hoomate {
                             &docs,
                             cx,
                         ))
-                        .child(div().flex().gap(px(8.)).child(if closed {
+                        .child(div().flex().gap(zpx(8.)).child(if closed {
                             self.button(
                                 "task-reopen",
                                 "Reopen",
@@ -145,7 +146,7 @@ impl Hoomate {
         }
         let t = self.theme;
         let steps = feed::checklist(task);
-        let mut list = div().flex().flex_col().gap(px(4.));
+        let mut list = div().flex().flex_col().gap(zpx(4.));
         for (mark, text) in steps {
             let color = match mark {
                 feed::Mark::Done => t.green,
@@ -156,12 +157,12 @@ impl Hoomate {
             list = list.child(
                 div()
                     .flex()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .text_sm()
                     .child(
                         div()
                             .flex_none()
-                            .w(px(14.))
+                            .w(zpx(14.))
                             .text_color(color)
                             .child(mark.glyph()),
                     )
@@ -182,7 +183,7 @@ impl Hoomate {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(8.))
+                .gap(zpx(8.))
                 .when(!task.steps.is_empty(), |d| {
                     d.child(section_label(feed::progress_label(task).to_uppercase(), t))
                         .child(list)
@@ -201,10 +202,10 @@ impl Hoomate {
         let open = self.unfolded.contains(&key);
         let plans = task.past_plans.iter().rev().map(|plan| {
             div()
-                .pl(px(14.))
+                .pl(zpx(14.))
                 .flex()
                 .flex_col()
-                .gap(px(2.))
+                .gap(zpx(2.))
                 .child(
                     div()
                         .text_xs()
@@ -214,10 +215,10 @@ impl Hoomate {
                 .children(plan.iter().map(|step| {
                     div()
                         .flex()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .text_xs()
                         .text_color(t.muted)
-                        .child(div().flex_none().w(px(14.)).child(if step.done {
+                        .child(div().flex_none().w(zpx(14.)).child(if step.done {
                             "✓"
                         } else {
                             "○"
@@ -229,7 +230,7 @@ impl Hoomate {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.))
+                .gap(zpx(6.))
                 .child(
                     div()
                         .id(SharedString::from(key.clone()))
@@ -274,17 +275,17 @@ impl Hoomate {
                 .flex()
                 .flex_col()
                 .items_end()
-                .gap(px(3.))
+                .gap(zpx(3.))
                 .child(
                     div()
                         .max_w(gpui::relative(0.85))
-                        .px(px(12.))
-                        .py(px(8.))
-                        .rounded(px(12.))
+                        .px(zpx(12.))
+                        .py(zpx(8.))
+                        .rounded(zpx(12.))
                         .bg(t.selection)
                         .flex()
                         .flex_col()
-                        .gap(px(4.))
+                        .gap(zpx(4.))
                         .text_sm()
                         .text_color(t.text)
                         .when(!m.text.is_empty(), |d| {
@@ -300,7 +301,7 @@ impl Hoomate {
             .flex()
             .flex_col()
             .items_start()
-            .gap(px(4.))
+            .gap(zpx(4.))
             .child(self.agent_bubble(
                 ("thread-more", i),
                 &task.channel_id,
@@ -327,7 +328,7 @@ impl Hoomate {
         div()
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap(zpx(2.))
             .child(
                 div()
                     .id(("activity", i))
@@ -350,7 +351,7 @@ impl Hoomate {
             .when(open, |d| {
                 d.children(lines.iter().map(|m| {
                     div()
-                        .pl(px(14.))
+                        .pl(zpx(14.))
                         .text_xs()
                         .text_color(t.muted)
                         .child(words::activity_line(&shown::text(&self.ws, m)))
@@ -362,7 +363,7 @@ impl Hoomate {
     pub(super) fn render_task(&self, task: &Task, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let messages: Vec<Message> = self.ws.messages(&Place::Task(task.id.clone())).to_vec();
-        let mut convo = div().flex().flex_col().gap(px(12.));
+        let mut convo = div().flex().flex_col().gap(zpx(12.));
         for (i, b) in feed::thread(
             &messages,
             shown::every_step(&self.ws),
@@ -391,7 +392,7 @@ impl Hoomate {
         let wide = !self.show_channel;
         div()
             .when(wide, |d| d.flex_1())
-            .when(!wide, |d| d.w(px(self.pane_w)).flex_none())
+            .when(!wide, |d| d.w(zpx(self.pane_w)).flex_none())
             .h_full()
             .flex()
             .flex_col()
@@ -402,11 +403,11 @@ impl Hoomate {
             .child(
                 div()
                     .id("task-band")
-                    .h(px(BAND + 8.))
+                    .h(zpx(BAND + 8.))
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .pl(self.band_left(Pane::Task, 16.))
                     .pr(self.band_right(Pane::Task, 12.))
                     .border_b_1()
@@ -484,11 +485,11 @@ impl Hoomate {
                             .track_scroll(&self.thread_scroll)
                             .child(
                                 div()
-                                    .px(px(20.))
-                                    .py(px(14.))
+                                    .px(zpx(20.))
+                                    .py(zpx(14.))
                                     .flex()
                                     .flex_col()
-                                    .gap(px(16.))
+                                    .gap(zpx(16.))
                                     .child(
                                         div()
                                             .flex()
@@ -509,9 +510,9 @@ impl Hoomate {
                                     )
                                     .child(
                                         div()
-                                            .px(px(10.))
-                                            .py(px(6.))
-                                            .rounded(px(6.))
+                                            .px(zpx(10.))
+                                            .py(zpx(6.))
+                                            .rounded(zpx(6.))
                                             .bg(t.panel)
                                             .text_xs()
                                             .text_color(t.muted)
@@ -523,7 +524,7 @@ impl Hoomate {
                                             div()
                                                 .flex()
                                                 .flex_col()
-                                                .gap(px(8.))
+                                                .gap(zpx(8.))
                                                 .child(section_label("DOCUMENTS SO FAR", t))
                                                 .children(self.document_chips(
                                                     9_100,
@@ -540,7 +541,7 @@ impl Hoomate {
                                             div()
                                                 .flex()
                                                 .flex_col()
-                                                .gap(px(10.))
+                                                .gap(zpx(10.))
                                                 .child(section_label(
                                                     "CONVERSATION WITH THE WORKER",
                                                     t,
@@ -558,14 +559,14 @@ impl Hoomate {
             )
             // The reply goes to this task's agent.
             .child(
-                div().px(px(16.)).pt(px(8.)).pb(px(12.)).child(
+                div().px(zpx(16.)).pt(zpx(8.)).pb(zpx(12.)).child(
                     self.drop_files(div(), Composer::Task, cx)
                         .flex()
                         .flex_col()
-                        .gap(px(6.))
-                        .px(px(12.))
-                        .py(px(8.))
-                        .rounded(px(10.))
+                        .gap(zpx(6.))
+                        .px(zpx(12.))
+                        .py(zpx(8.))
+                        .rounded(zpx(10.))
                         .border_1()
                         .border_color(t.border)
                         .bg(t.surface)
@@ -577,7 +578,7 @@ impl Hoomate {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.))
+                                .gap(zpx(8.))
                                 .child(self.attach_button(Composer::Task, cx))
                                 .child(
                                     div()

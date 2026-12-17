@@ -64,7 +64,9 @@ fn main() {
             keys.extend(settings::bindings());
             keys.extend(document::bindings());
             cx.bind_keys(keys);
-            cx.set_global(device::DeviceSettings::load());
+            let settings = device::DeviceSettings::load();
+            device::follow_zoom(&settings);
+            cx.set_global(settings);
             cx.on_action(|_: &app::Quit, cx| cx.quit());
             cx.on_action(|_: &app::TextBigger, cx| app::zoom_text(cx, hoomate_core::zoom::bigger));
             cx.on_action(|_: &app::TextSmaller, cx| {

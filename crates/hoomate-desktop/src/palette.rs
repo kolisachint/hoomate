@@ -5,9 +5,10 @@
 //! Shaped after Inkuno's palette (`crates/inkuno/src/views/palette.rs`; MIT, same author): a
 //! search line on top, rows under section headings, the selected row filled.
 
+use crate::device::zpx;
 use gpui::{
     Action, ClickEvent, Context, Focusable, FontWeight, IntoElement, ScrollHandle, Window, div,
-    prelude::*, px,
+    prelude::*,
 };
 use hoomate_core::palette::{self, Command, Item, Pick};
 use hoomate_core::sidebar::{NodeId, Open};
@@ -225,8 +226,8 @@ impl Hoomate {
             .id("palette-list")
             .flex()
             .flex_col()
-            .py(px(4.))
-            .max_h(px(ROW * SHOWN + 40.))
+            .py(zpx(4.))
+            .max_h(zpx(ROW * SHOWN + 40.))
             .overflow_y_scroll()
             .track_scroll(&self.palette.scroll);
         let mut section = "";
@@ -235,9 +236,9 @@ impl Hoomate {
                 section = item.section;
                 list = list.child(
                     div()
-                        .px(px(14.))
-                        .pt(px(if i == 0 { 4. } else { 10. }))
-                        .pb(px(4.))
+                        .px(zpx(14.))
+                        .pt(zpx(if i == 0 { 4. } else { 10. }))
+                        .pb(zpx(4.))
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.muted)
@@ -248,18 +249,18 @@ impl Hoomate {
             list = list.child(
                 div()
                     .id(("palette-row", i))
-                    .mx(px(6.))
-                    .px(px(8.))
-                    .h(px(ROW))
+                    .mx(zpx(6.))
+                    .px(zpx(8.))
+                    .h(zpx(ROW))
                     .flex()
                     .items_center()
-                    .gap(px(10.))
-                    .rounded(px(8.))
+                    .gap(zpx(10.))
+                    .rounded(zpx(8.))
                     .cursor_pointer()
                     .when(on, |d| d.bg(t.selection))
                     .hover(|s| s.bg(t.hover))
                     .when(!item.emoji.is_empty(), |d| {
-                        d.child(div().flex_none().w(px(18.)).child(item.emoji.clone()))
+                        d.child(div().flex_none().w(zpx(18.)).child(item.emoji.clone()))
                     })
                     .child(
                         div()
@@ -288,8 +289,8 @@ impl Hoomate {
         if items.is_empty() {
             list = list.child(
                 div()
-                    .px(px(14.))
-                    .py(px(12.))
+                    .px(zpx(14.))
+                    .py(zpx(12.))
                     .text_sm()
                     .text_color(t.muted)
                     .child("Nothing matches. Type > for commands."),
@@ -304,7 +305,7 @@ impl Hoomate {
             .flex()
             .justify_center()
             .items_start()
-            .pt(px(72.))
+            .pt(zpx(72.))
             .bg(gpui::black().opacity(if t.dark { 0.45 } else { 0.18 }))
             .on_mouse_down(
                 gpui::MouseButton::Left,
@@ -322,12 +323,12 @@ impl Hoomate {
                     )
                     // A click inside the box stays inside.
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .w(px(560.))
+                    .w(zpx(560.))
                     .max_w(gpui::relative(0.9))
                     .h_auto()
                     .flex()
                     .flex_col()
-                    .rounded(px(12.))
+                    .rounded(zpx(12.))
                     .border_1()
                     .border_color(t.border)
                     .bg(t.surface)
@@ -337,8 +338,8 @@ impl Hoomate {
                         div()
                             .flex()
                             .items_center()
-                            .h(px(48.))
-                            .px(px(14.))
+                            .h(zpx(48.))
+                            .px(zpx(14.))
                             .border_b_1()
                             .border_color(t.border)
                             .text_color(t.text)

@@ -5,9 +5,10 @@
 //! The host reads the file (`open_document`); the view shows "Opening…" until the text comes, or
 //! the host's reason when it refuses. A file that is not Markdown shows as Source.
 
+use crate::device::zpx;
 use gpui::{
     ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Window, WindowAppearance,
-    div, prelude::*, px,
+    div, prelude::*,
 };
 use hoomate_core::document::{DocState, OpenDocument};
 use inkuno_markdown::picture::{Picture, PictureSource};
@@ -242,15 +243,15 @@ impl DocumentView {
         let t = self.theme;
         let mut nav = div()
             .id("document-outline")
-            .w(px(180.))
+            .w(zpx(180.))
             .flex_none()
             .h_full()
             .overflow_y_scroll()
             .border_r_1()
             .border_color(t.border)
-            .px(px(8.))
-            .py(px(12.))
-            .text_size(px(12.))
+            .px(zpx(8.))
+            .py(zpx(12.))
+            .text_size(zpx(12.))
             .flex()
             .flex_col();
         for (i, h) in self.reader.read(cx).outline(cx).into_iter().enumerate() {
@@ -264,10 +265,10 @@ impl DocumentView {
                 div()
                     .id(("outline", i))
                     .w_full()
-                    .pl(px(indent))
-                    .pr(px(6.))
-                    .py(px(3.))
-                    .rounded(px(5.))
+                    .pl(zpx(indent))
+                    .pr(zpx(6.))
+                    .py(zpx(3.))
+                    .rounded(zpx(5.))
                     .text_color(t.muted)
                     .cursor_pointer()
                     .hover(|s| s.bg(t.hover).text_color(t.text))
@@ -305,15 +306,15 @@ impl Render for DocumentView {
         let name = self.doc.name();
         let body = match &self.doc.state {
             DocState::Loading => div()
-                .p(px(24.))
+                .p(zpx(24.))
                 .text_color(t.muted)
                 .child(format!("Opening {name}…"))
                 .into_any_element(),
             DocState::Refused { reason } => div()
-                .p(px(24.))
+                .p(zpx(24.))
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(zpx(4.))
                 .child(
                     div()
                         .text_color(t.red)
@@ -335,7 +336,7 @@ impl Render for DocumentView {
                     .child(picture)
                     .into_any_element(),
                 None => div()
-                    .p(px(24.))
+                    .p(zpx(24.))
                     .text_color(t.red)
                     .child(format!("Could not show {name}: it is no picture"))
                     .into_any_element(),
@@ -362,10 +363,10 @@ pub fn modes(view: &Entity<DocumentView>, t: Theme, cx: &gpui::App) -> impl Into
     let mut seg = div()
         .flex()
         .flex_none()
-        .p(px(2.))
-        .rounded(px(7.))
+        .p(zpx(2.))
+        .rounded(zpx(7.))
         .bg(t.hover)
-        .text_size(px(12.));
+        .text_size(zpx(12.));
     for mode in Mode::ALL {
         let on = mode == current;
         let label = match mode {
@@ -380,9 +381,9 @@ pub fn modes(view: &Entity<DocumentView>, t: Theme, cx: &gpui::App) -> impl Into
             div()
                 .id(label)
                 .debug_selector(move || format!("mode-{label}"))
-                .px(px(9.))
-                .py(px(3.))
-                .rounded(px(5.))
+                .px(zpx(9.))
+                .py(zpx(3.))
+                .rounded(zpx(5.))
                 .when(on, |d| {
                     d.bg(t.bg)
                         .text_color(t.text)

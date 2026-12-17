@@ -19,8 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A task keeps its earlier plans: when a new turn starts, the old plan folds under "Earlier plans",
   closed by default (up to 20).
 - Drop files on the composer or a task's reply box to attach them, on the desktop and the iPhone.
-- On the desktop, Cmd + / Cmd − / Cmd 0 (Ctrl on Linux and Windows) make all text larger, smaller
-  or normal, the reader too; with a picture open the same keys still zoom the picture.
+- On the desktop, Cmd + / Cmd − / Cmd 0 (Ctrl on Linux and Windows) zoom the whole window in, out
+  or back to normal: text, buttons, bubbles, icons, rows and gaps together, the reader's text too.
+  With a picture open the same keys still zoom the picture.
 - Prototype v6.2 (docs/design/prototype/hoomate-v6.2.html) shows all of this.
 
 ### Changed: the Mac and the iPhone show the same words (2026-12-16)

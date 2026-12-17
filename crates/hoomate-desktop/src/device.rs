@@ -111,6 +111,24 @@ impl Default for DeviceSettings {
 
 impl Global for DeviceSettings {}
 
+/// The ⌘+ / ⌘− scale of the whole window, as f32 bits: every size drawn with [`zpx`] follows it.
+static UI_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+
+/// The scale ⌘+ / ⌘− chose for the whole window (1.0 is normal).
+pub fn ui_scale() -> f32 {
+    f32::from_bits(UI_SCALE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// A size that grows and shrinks with ⌘+ / ⌘−, like the text: buttons, bubbles, icons, gaps.
+pub fn zpx(v: f32) -> Pixels {
+    px(v * ui_scale())
+}
+
+/// Makes `s`'s zoom the window's scale; called whenever the settings change.
+pub fn follow_zoom(s: &DeviceSettings) {
+    UI_SCALE.store(s.zoom().to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
 impl DeviceSettings {
     /// `device.json` beside the pairing line.
     pub fn file() -> Option<PathBuf> {
@@ -160,8 +178,8 @@ impl DeviceSettings {
     /// The height of a sidebar row.
     pub fn row_height(&self) -> Pixels {
         match self.density {
-            Density::Comfortable => px(28.),
-            Density::Compact => px(24.),
+            Density::Comfortable => px(28. * self.zoom()),
+            Density::Compact => px(24. * self.zoom()),
         }
     }
 
@@ -172,6 +190,7 @@ impl DeviceSettings {
         if let Err(e) = s.save() {
             eprintln!("hoomate-desktop: could not save the device settings: {e}");
         }
+        follow_zoom(&s);
         cx.set_global(s);
         cx.refresh_windows();
     }

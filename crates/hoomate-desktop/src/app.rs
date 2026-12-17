@@ -27,6 +27,7 @@
 //! `task_view.rs` (the task). What they show is worked out in `hoomate_core::sidebar` and
 //! `hoomate_core::feed`, which the iPhone app can use too.
 
+use crate::device::zpx;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -998,11 +999,11 @@ impl Hoomate {
             .child(
                 div()
                     .id("document-band")
-                    .h(px(BAND))
+                    .h(zpx(BAND))
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(zpx(6.))
                     .pl(self.band_left(Pane::Task, 14.))
                     .pr(self.band_right(Pane::Task, 10.))
                     .border_b_1()
@@ -1133,7 +1134,7 @@ impl Hoomate {
         if cfg!(target_os = "macos") && self.left_pane == pane {
             px(LIGHTS_ROOM)
         } else {
-            px(normal)
+            zpx(normal)
         }
     }
 
@@ -1141,9 +1142,9 @@ impl Hoomate {
     /// it is the top-right pane.
     fn band_right(&self, pane: Pane, normal: f32) -> gpui::Pixels {
         if self.own_buttons && self.right_pane == pane {
-            px(PILL_ROOM)
+            zpx(PILL_ROOM)
         } else {
-            px(normal)
+            zpx(normal)
         }
     }
 
@@ -1212,13 +1213,13 @@ impl Hoomate {
         };
         div()
             .id(id.into())
-            .h(px(30.))
-            .px(px(12.))
+            .h(zpx(30.))
+            .px(zpx(12.))
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.))
-            .rounded(px(6.))
+            .gap(zpx(6.))
+            .rounded(zpx(6.))
             .border_1()
             .border_color(border)
             .bg(bg)
@@ -1282,10 +1283,10 @@ impl Hoomate {
             .bg(t.bg)
             .child(
                 div()
-                    .w(px(460.))
+                    .w(zpx(460.))
                     .flex()
                     .flex_col()
-                    .gap(px(12.))
+                    .gap(zpx(12.))
                     .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(t.text).child("Pair with your laptop"))
                     .child(
                         div()
@@ -1297,9 +1298,9 @@ impl Hoomate {
                         div()
                             .flex()
                             .items_center()
-                            .px(px(12.))
-                            .h(px(44.))
-                            .rounded(px(10.))
+                            .px(zpx(12.))
+                            .h(zpx(44.))
+                            .rounded(zpx(10.))
                             .border_1()
                             .border_color(t.border)
                             .bg(t.surface)
@@ -1504,7 +1505,7 @@ impl Render for Hoomate {
                         .top_0()
                         .left_0()
                         .right_0()
-                        .h(px(BAND))
+                        .h(zpx(BAND))
                         .map(chrome::drag_window),
                 )
                 .when(own_buttons, |d| d.child(chrome::window_controls(window, t)));
@@ -1633,16 +1634,16 @@ impl Hoomate {
                 PaneEdge::SidePane => "pane-resize",
             })
             .absolute()
-            .top(px(BAND))
+            .top(zpx(BAND))
             .bottom_0()
             // Mostly beside the scroll bar that sits just left of the edge.
             .left(px(x - 1.))
-            .w(px(6.))
+            .w(zpx(6.))
             .occlude()
             .cursor_col_resize()
             .child(
                 div()
-                    .w(px(2.))
+                    .w(zpx(2.))
                     .h_full()
                     .when(active, |d| d.bg(t.accent))
                     .hover(|s| s.bg(t.border)),

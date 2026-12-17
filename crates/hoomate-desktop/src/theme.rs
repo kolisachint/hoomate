@@ -1,7 +1,7 @@
 //! Colours and sizes. One accent (indigo) for selection and the main action, one warning colour
 //! (amber) for what waits on you, red only for what stops or declines. Spacing on a 4 px grid.
 
-use gpui::{App, Hsla, Pixels, Window, WindowAppearance, px, rgb};
+use gpui::{App, Hsla, Pixels, Window, WindowAppearance, rgb};
 
 use crate::device::{DeviceSettings, ThemeChoice};
 
@@ -87,9 +87,9 @@ impl Theme {
         }
     }
 
-    /// Sizes go through here so they can scale later.
+    /// Sizes go through here so they scale with ⌘+ / ⌘−.
     pub fn px(&self, v: f32) -> Pixels {
-        px(v)
+        crate::device::zpx(v)
     }
 }
 

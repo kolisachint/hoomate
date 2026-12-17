@@ -12,6 +12,7 @@
 //!
 //! Adapted from Inkuno (`inkuno-ui` widgets, icon buttons and scroll areas, `inkuno` shell render).
 
+use crate::device::zpx;
 use std::borrow::Cow;
 
 use gpui::{
@@ -139,12 +140,12 @@ fn styled_button(
     div()
         .id(id)
         .debug_selector(move || id.to_string())
-        .size(px(28.))
+        .size(zpx(28.))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(6.))
+        .rounded(zpx(6.))
         .cursor_pointer()
         .when(on, |d| d.bg(t.hover))
         .hover(move |s| s.bg(hover))
@@ -154,7 +155,7 @@ fn styled_button(
         .child(
             svg()
                 .path(icon)
-                .size(px(16.))
+                .size(zpx(16.))
                 .flex_none()
                 .text_color(if on { t.text } else { t.muted }),
         )
@@ -170,11 +171,11 @@ pub fn window_controls(window: &Window, t: Theme) -> Div {
         .absolute()
         .top_0()
         .right_0()
-        .h(px(BAND))
-        .px(px(8.))
+        .h(zpx(BAND))
+        .px(zpx(8.))
         .flex()
         .items_center()
-        .gap(px(4.))
+        .gap(zpx(4.))
         .occlude()
         .debug_selector(|| "window-controls".into())
         .map(drag_window)
@@ -283,24 +284,27 @@ pub fn scroll_thumb(key: &'static str, handle: ScrollHandle, t: Theme) -> impl I
         move |_, drag: Entity<Drag>, window, cx| {
             let view = handle.bounds();
             let overflow = handle.max_offset().y;
-            if overflow <= px(0.) || view.size.height <= px(0.) {
+            if overflow <= zpx(0.) || view.size.height <= zpx(0.) {
                 drag.update(cx, |d, _| d.grab = None);
                 return;
             }
             let track = view.size.height;
             let content = track + overflow;
-            let len = (track * (track / content)).max(px(THUMB_MIN)).min(track);
+            let len = (track * (track / content)).max(zpx(THUMB_MIN)).min(track);
             let along = (-handle.offset().y / overflow).clamp(0., 1.);
             let top = view.top() + (track - len) * along;
             let bar = Bounds::new(
-                point(view.right() - px(THUMB_W + THUMB_INSET), top),
-                size(px(THUMB_W), len),
+                point(view.right() - zpx(THUMB_W + THUMB_INSET), top),
+                size(zpx(THUMB_W), len),
             );
             let lane = Bounds::new(
-                point(view.right() - px(LANE_W), view.top()),
-                size(px(LANE_W), track),
+                point(view.right() - zpx(LANE_W), view.top()),
+                size(zpx(LANE_W), track),
             );
-            let grip = Bounds::new(point(view.right() - px(LANE_W), top), size(px(LANE_W), len));
+            let grip = Bounds::new(
+                point(view.right() - zpx(LANE_W), top),
+                size(zpx(LANE_W), len),
+            );
             let grab = drag.read(cx).grab;
             let alpha = if grab.is_some() {
                 0.6
@@ -309,7 +313,7 @@ pub fn scroll_thumb(key: &'static str, handle: ScrollHandle, t: Theme) -> impl I
             } else {
                 0.25
             };
-            window.paint_quad(fill(bar, t.muted.opacity(alpha)).corner_radii(px(THUMB_W / 2.)));
+            window.paint_quad(fill(bar, t.muted.opacity(alpha)).corner_radii(zpx(THUMB_W / 2.)));
 
             let (press_handle, press_drag) = (handle.clone(), drag.clone());
             window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
@@ -385,9 +389,9 @@ pub struct Tip(pub String);
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         div()
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(px(4.))
+            .px(zpx(8.))
+            .py(zpx(4.))
+            .rounded(zpx(4.))
             .bg(gpui::black().opacity(0.85))
             .text_color(gpui::white())
             .text_xs()
@@ -455,20 +459,20 @@ mod tests {
 
     #[test]
     fn edges_and_corners_resize() {
-        let s = size(px(800.), px(600.));
+        let s = size(zpx(800.), zpx(600.));
         assert_eq!(
-            resize_edge(point(px(2.), px(2.)), s),
+            resize_edge(point(zpx(2.), zpx(2.)), s),
             Some(ResizeEdge::TopLeft)
         );
         assert_eq!(
-            resize_edge(point(px(400.), px(598.)), s),
+            resize_edge(point(zpx(400.), zpx(598.)), s),
             Some(ResizeEdge::Bottom)
         );
         assert_eq!(
-            resize_edge(point(px(799.), px(300.)), s),
+            resize_edge(point(zpx(799.), zpx(300.)), s),
             Some(ResizeEdge::Right)
         );
-        assert_eq!(resize_edge(point(px(400.), px(300.)), s), None);
+        assert_eq!(resize_edge(point(zpx(400.), zpx(300.)), s), None);
     }
 
     #[test]

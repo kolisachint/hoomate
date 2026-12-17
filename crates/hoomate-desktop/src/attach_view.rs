@@ -2,9 +2,10 @@
 //! send them with the words. The host saves them in the channel's folder; the limits and the
 //! names are the core's (`hoomate_core::attach`).
 
+use crate::device::zpx;
 use std::path::PathBuf;
 
-use gpui::{ClickEvent, Context, PathPromptOptions, SharedString, div, prelude::*, px};
+use gpui::{ClickEvent, Context, PathPromptOptions, SharedString, div, prelude::*};
 use hoomate_core::attach;
 use hoomate_protocol::{Attachment, Document};
 
@@ -178,18 +179,18 @@ impl Hoomate {
         if files.is_empty() && notice.is_none() {
             return None;
         }
-        let mut row = div().flex().flex_wrap().gap(px(6.));
+        let mut row = div().flex().flex_wrap().gap(zpx(6.));
         for (i, p) in files.iter().enumerate() {
             let tip = p.to_string_lossy().into_owned();
             row = row.child(
                 div()
                     .id(SharedString::from(format!("picked-{c:?}-{i}")))
-                    .px(px(8.))
-                    .h(px(24.))
+                    .px(zpx(8.))
+                    .h(zpx(24.))
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .rounded(px(6.))
+                    .gap(zpx(6.))
+                    .rounded(zpx(6.))
                     .border_1()
                     .border_color(t.border)
                     .bg(t.bg)
@@ -223,7 +224,7 @@ impl Hoomate {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(zpx(4.))
                 .when(!files.is_empty(), |d| d.child(row))
                 .when_some(notice, |d, n| {
                     d.child(div().text_xs().text_color(t.red).child(n))

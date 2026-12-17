@@ -484,7 +484,7 @@ The apps do all of this in v0.1.18. The prototype shows it.
 - **📎 Files.** A new sidebar row right under 🙋 Needs you, in the Mac sidebar and the iPhone workspace list. It opens a list of every file, newest first. Each row has an icon on the left (🖼️ picture, 📝 Markdown, 🌐 HTML, 📄 other), the name, a second line "Input or Output · Kind · 🌱 Channel › Task title", and the time on the right. Inputs are files you sent. Outputs are files the agents made. A click opens the viewer. With no files, the list says "No files yet. Files you send and files the agents make show here."
 - **Earlier plans.** When a new turn starts a new plan, the task's checklist keeps the agent's earlier to-do lists. "▸ Earlier plans · 2" sits folded under the current Progress list. Unfold it to see each past plan with "3 of 4 done" and its steps (✓ and ○). hoomate keeps up to 20 plans, because hoocode replays each turn's plan on resume.
 - **Drop files on a message box.** Drop files from Finder, the file manager or the Files app on a message box (the channel composer or a task reply) to attach them. The border of the box lights while you drag.
-- **Text size on the desktop.** ⌘+, ⌘− and ⌘0 (Ctrl on Linux and Windows) make all text larger, smaller or normal, in every window, the reader too. This machine keeps the size. With a picture open in the viewer, the same keys zoom the picture instead.
+- **Zoom on the desktop.** ⌘+, ⌘− and ⌘0 (Ctrl on Linux and Windows) zoom the whole window in, out or back to normal: text, buttons, bubbles, icons, rows and gaps together, in every window, the reader's text too. This machine keeps the size. With a picture open in the viewer, the same keys zoom the picture instead.
 - **Archive is the delete (decision).** Groups, channels and tasks keep Archive. There is no hard delete. In hoomate (protocol v3) archive is the delete, and you can restore an archived item. See section 7.
 
 ## What changed in v6.1
@@ -633,7 +633,7 @@ Rules:
 - **Task view (override):** opens on the right. The channel can hide (⌥⌘\) so the task fills the window.
 - **Document viewer:** Read, Live and Source modes, outline, copy, Full size (⤢) and Back (Esc). The Inkuno renderer in the app. HTML pages are turned into Markdown and read the same way. Pictures open in Inkuno's picture viewer.
 - **📎 Files:** every input and output, newest first: icon, name, "Input or Output · Kind · Channel › Task", time. A click opens the viewer.
-- **Text size:** ⌘+, ⌘− and ⌘0 change the size of all text in every window. This machine keeps it.
+- **Zoom:** ⌘+, ⌘− and ⌘0 zoom the whole window, text and controls together, in every window. This machine keeps it.
 - **Settings window:** ⌘, opens it. Sections on the left, settings on the right.
 - **Command palette:** ⌘K for channels, tasks and commands.
 
@@ -650,8 +650,8 @@ Rules:
 | ⌘W | Close the task view |
 | ⌘, | Settings |
 | 1 2 3 | Answer the open ask |
-| ⌘+ ⌘− | Text larger or smaller (an open picture: zoom it) |
-| ⌘0 | Text back to normal (an open picture: fit it) |
+| ⌘+ ⌘− | Zoom in or out (an open picture: zoom it) |
+| ⌘0 | Zoom back to normal (an open picture: fit it) |
 | ↑ ↓ | Next or previous task |
 | Esc | Close the viewer, palette or menu |
 
@@ -2155,7 +2155,7 @@ var SETTINGS = [
   { id:'about', emoji:'ℹ️', name:'About', items:[
     { label:'hoomate', type:'info', v:'0.1.18' }, { label:'hoocode', type:'info', v:'1.0.14' } ] }
 ];
-var KEYS = [['⌘K','Search and commands'],['⌘J','Needs you, and back'],['⌘\\','Hide or show the sidebar'],['⌘[','Back to the place before'],['⌘]','Forward again'],['⌥⌘\\','Hide or show the channel'],['⌘N','Focus the composer'],['⌘⇧N','New channel'],['⌘R','Reply to the open task'],['⌘W','Close the task view'],['⌘,','Settings'],['1 2 3','Answer the open ask'],['⌘+ ⌘−','Text larger or smaller (an open picture: zoom it)'],['⌘0','Text back to normal (an open picture: fit it)'],['↑ ↓','Next or previous task'],['Esc','Close viewer, palette or menu']];
+var KEYS = [['⌘K','Search and commands'],['⌘J','Needs you, and back'],['⌘\\','Hide or show the sidebar'],['⌘[','Back to the place before'],['⌘]','Forward again'],['⌥⌘\\','Hide or show the channel'],['⌘N','Focus the composer'],['⌘⇧N','New channel'],['⌘R','Reply to the open task'],['⌘W','Close the task view'],['⌘,','Settings'],['1 2 3','Answer the open ask'],['⌘+ ⌘−','Zoom in or out (an open picture: zoom it)'],['⌘0','Zoom back to normal (an open picture: fit it)'],['↑ ↓','Next or previous task'],['Esc','Close viewer, palette or menu']];
 function secById(id){ return SETTINGS.filter(function(s){ return s.id === id; })[0]; }
 function settingDef(k){ var it = null; SETTINGS.forEach(function(s){ (s.items || []).forEach(function(x){ if (x.id === k) it = x; }); }); return it; }
 function applySettings(){

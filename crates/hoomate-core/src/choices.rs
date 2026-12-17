@@ -68,12 +68,12 @@ pub const KEYS: [(&str, &str, &str); 16] = [
     (
         "⌘+ ⌘−",
         "Ctrl + Ctrl −",
-        "Text larger or smaller (an open picture: zoom it)",
+        "Zoom in or out (an open picture: zoom it)",
     ),
     (
         "⌘0",
         "Ctrl 0",
-        "Text back to normal (an open picture: fit it)",
+        "Zoom back to normal (an open picture: fit it)",
     ),
 ];
 

@@ -7,9 +7,10 @@
 //! Home and Needs you show the very same item messages as their channels (`hoomate_core::feed`),
 //! so an item settles everywhere at once.
 
+use crate::device::zpx;
 use gpui::{
     AnyElement, ClickEvent, Context, Focusable, FontWeight, IntoElement, SharedString, div,
-    prelude::*, px,
+    prelude::*,
 };
 use hoomate_core::feed::{self, AskOwner, Entry};
 use hoomate_core::sidebar::{state_emoji, state_label};
@@ -126,7 +127,7 @@ impl Hoomate {
         if list.is_empty() {
             list.push(
                 div()
-                    .py(px(24.))
+                    .py(zpx(24.))
                     .text_sm()
                     .text_color(t.muted)
                     .child(if self.view == View::Files {
@@ -151,9 +152,9 @@ impl Hoomate {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(14.))
-                    .px(px(24.))
-                    .py(px(16.))
+                    .gap(zpx(14.))
+                    .px(zpx(24.))
+                    .py(zpx(16.))
                     .children(list),
             );
         // With the sidebar hidden, the feed is where the keys go.
@@ -166,7 +167,7 @@ impl Hoomate {
         let composing = !matches!(self.view, View::NeedsYou | View::Files);
         div()
             .flex_1()
-            .min_w(px(360.))
+            .min_w(zpx(360.))
             .h_full()
             .flex()
             .flex_col()
@@ -175,11 +176,11 @@ impl Hoomate {
             .child(
                 div()
                     .id("channel-band")
-                    .h(px(BAND + 8.))
+                    .h(zpx(BAND + 8.))
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .pl(self.band_left(Pane::Channel, 16.))
                     .pr(self.band_right(Pane::Channel, 12.))
                     .border_b_1()
@@ -229,8 +230,8 @@ impl Hoomate {
                 |d| {
                     d.child(
                         div()
-                            .px(px(24.))
-                            .py(px(6.))
+                            .px(zpx(24.))
+                            .py(zpx(6.))
                             .bg(t.panel)
                             .text_xs()
                             .text_color(t.muted)
@@ -272,7 +273,7 @@ impl Hoomate {
         Some(
             div()
                 .flex()
-                .gap(px(10.))
+                .gap(zpx(10.))
                 .child(self.avatar(home.unwrap_or_default()))
                 .child(
                     div()
@@ -280,12 +281,12 @@ impl Hoomate {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap(px(4.))
+                        .gap(zpx(4.))
                         .child(
                             div()
                                 .flex()
                                 .items_baseline()
-                                .gap(px(6.))
+                                .gap(zpx(6.))
                                 .text_xs()
                                 .text_color(t.muted)
                                 .child(
@@ -314,10 +315,10 @@ impl Hoomate {
         let key = lines.first().map(|m| m.id.clone()).unwrap_or_default();
         let open = self.unfolded.contains(&key);
         div()
-            .pl(px(12.))
+            .pl(zpx(12.))
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap(zpx(2.))
             .child(
                 div()
                     .id(("feed-activity", i))
@@ -340,7 +341,7 @@ impl Hoomate {
             .when(open, |d| {
                 d.children(lines.iter().map(|m| {
                     div()
-                        .pl(px(14.))
+                        .pl(zpx(14.))
                         .text_xs()
                         .text_color(t.muted)
                         .child(words::activity_line(&shown::text(&self.ws, m)))
@@ -358,7 +359,7 @@ impl Hoomate {
         div()
             .flex()
             .items_baseline()
-            .gap(px(6.))
+            .gap(zpx(6.))
             .min_w_0()
             .overflow_hidden()
             .whitespace_nowrap()
@@ -387,7 +388,7 @@ impl Hoomate {
         let lines = short.lines.into_iter().map(|l| {
             div()
                 .flex()
-                .gap(px(6.))
+                .gap(zpx(6.))
                 .when(l.bullet, |d| {
                     d.child(div().flex_none().text_color(t.muted).child("•"))
                 })
@@ -396,13 +397,13 @@ impl Hoomate {
         let (channel, full) = (channel.to_string(), text.to_string());
         div()
             .max_w(gpui::relative(0.8))
-            .px(px(12.))
-            .py(px(8.))
-            .rounded(px(12.))
+            .px(zpx(12.))
+            .py(zpx(8.))
+            .rounded(zpx(12.))
             .bg(t.panel)
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap(zpx(2.))
             .text_sm()
             .text_color(t.text)
             .children(lines)
@@ -410,7 +411,7 @@ impl Hoomate {
                 d.child(
                     div()
                         .id(id)
-                        .mt(px(2.))
+                        .mt(zpx(2.))
                         .text_xs()
                         .text_color(t.accent)
                         .cursor_pointer()
@@ -426,7 +427,7 @@ impl Hoomate {
     /// The small time under a bubble: "5m", "Yesterday".
     pub(super) fn bubble_time(&self, at: i64) -> gpui::Div {
         div()
-            .px(px(4.))
+            .px(zpx(4.))
             .text_xs()
             .text_color(self.theme.muted)
             .child(hoomate_core::time::ago(at, now_ms()))
@@ -446,12 +447,12 @@ impl Hoomate {
                     (f.channel_id.clone(), f.task_id.clone(), f.path.clone());
                 div()
                     .id(("file-row", i))
-                    .px(px(10.))
-                    .py(px(8.))
+                    .px(zpx(10.))
+                    .py(zpx(8.))
                     .flex()
                     .items_center()
-                    .gap(px(10.))
-                    .rounded(px(8.))
+                    .gap(zpx(10.))
+                    .rounded(zpx(8.))
                     .border_1()
                     .border_color(if shown { t.accent } else { t.border })
                     .bg(t.surface)
@@ -508,12 +509,12 @@ impl Hoomate {
             .map(|c| Workspace::channel_emoji(c).to_string())
             .unwrap_or_else(|| "🤖".into());
         div()
-            .size(px(28.))
+            .size(zpx(28.))
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(8.))
+            .rounded(zpx(8.))
             .bg(t.panel)
             .text_sm()
             .child(emoji)
@@ -534,7 +535,7 @@ impl Hoomate {
             // quiet line, as on the iPhone.
             Author::Activity => Some(
                 div()
-                    .pl(px(12.))
+                    .pl(zpx(12.))
                     .text_xs()
                     .text_color(t.muted)
                     .child(shown::text(&self.ws, m).into_owned())
@@ -548,17 +549,17 @@ impl Hoomate {
                         .flex()
                         .flex_col()
                         .items_end()
-                        .gap(px(3.))
+                        .gap(zpx(3.))
                         .child(
                             div()
                                 .max_w(gpui::relative(0.8))
-                                .px(px(12.))
-                                .py(px(8.))
-                                .rounded(px(12.))
+                                .px(zpx(12.))
+                                .py(zpx(8.))
+                                .rounded(zpx(12.))
                                 .bg(t.selection)
                                 .flex()
                                 .flex_col()
-                                .gap(px(2.))
+                                .gap(zpx(2.))
                                 .when_some(to, |d, to| {
                                     d.child(div().text_xs().text_color(t.muted).child(format!(
                                         "↳ to {} {}",
@@ -598,7 +599,7 @@ impl Hoomate {
                             .flex()
                             .flex_col()
                             .items_start()
-                            .gap(px(4.))
+                            .gap(zpx(4.))
                             .when_some(label, |d, l| {
                                 d.child(div().text_xs().text_color(t.muted).child(l))
                             })
@@ -626,13 +627,13 @@ impl Hoomate {
         let open = self.task.as_ref() == Some(&task.id);
         div()
             .id(("task-row", i))
-            .mt(px(4.))
-            .px(px(10.))
-            .h(px(34.))
+            .mt(zpx(4.))
+            .px(zpx(10.))
+            .h(zpx(34.))
             .flex()
             .items_center()
-            .gap(px(8.))
-            .rounded(px(8.))
+            .gap(zpx(8.))
+            .rounded(zpx(8.))
             .border_1()
             .border_color(if open { t.accent } else { t.border })
             .bg(t.surface)
@@ -648,7 +649,7 @@ impl Hoomate {
                 div().flex_1().min_w_0().truncate().text_sm().child(
                     div()
                         .flex()
-                        .gap(px(4.))
+                        .gap(zpx(4.))
                         .child(
                             div()
                                 .flex_none()
@@ -702,7 +703,7 @@ impl Hoomate {
         let title = e.task.map(|t| t.title.clone());
         let head_extra = div()
             .flex()
-            .gap(px(6.))
+            .gap(zpx(6.))
             .min_w_0()
             .overflow_hidden()
             // The dot parts it from "in 🌱 Garden plan"; with no place before it, none.
@@ -727,13 +728,13 @@ impl Hoomate {
             })
             .into_any_element();
         let mut boxed = div()
-            .mt(px(6.))
-            .px(px(12.))
-            .py(px(10.))
-            .rounded(px(9.))
+            .mt(zpx(6.))
+            .px(zpx(12.))
+            .py(zpx(10.))
+            .rounded(zpx(9.))
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(zpx(8.))
             .text_sm()
             .text_color(t.text);
         match item.kind {
@@ -770,7 +771,7 @@ impl Hoomate {
                     && let Some(task) = e.task
                 {
                     let id = task.id.clone();
-                    boxed = boxed.child(div().flex().gap(px(8.)).child(self.button(
+                    boxed = boxed.child(div().flex().gap(zpx(8.)).child(self.button(
                         SharedString::from(format!("close-{i}")),
                         "✅ Close task",
                         OptionStyle::Default,
@@ -808,13 +809,13 @@ impl Hoomate {
                 .child(self.agent_head(e, show_channel, Some(head_extra)))
                 .when(!folded, |d| d.child(boxed))
                 .when_some(settled, |d, s| {
-                    d.child(div().mt(px(4.)).text_xs().text_color(t.muted).child(s))
+                    d.child(div().mt(zpx(4.)).text_xs().text_color(t.muted).child(s))
                 })
                 .child(
                     div()
-                        .mt(px(6.))
+                        .mt(zpx(6.))
                         .flex()
-                        .gap(px(14.))
+                        .gap(zpx(14.))
                         .when_some(reply_id.filter(|_| !folded), |d, id| {
                             d.child(self.link(
                                 SharedString::from(format!("reply-{i}")),
@@ -859,7 +860,7 @@ impl Hoomate {
             .channel(channel)
             .map(|c| c.folder.clone())
             .unwrap_or_default();
-        let mut chips = div().flex().flex_wrap().gap(px(6.));
+        let mut chips = div().flex().flex_wrap().gap(zpx(6.));
         let open = self.document.as_ref().map(|v| v.read(cx).doc.clone());
         for (j, doc) in documents.iter().enumerate() {
             let shown = open.as_ref().is_some_and(|o| o.is(channel, &doc.path));
@@ -880,12 +881,12 @@ impl Hoomate {
             chips = chips.child(
                 div()
                     .id(SharedString::from(format!("doc-{i}-{j}")))
-                    .px(px(8.))
-                    .h(px(24.))
+                    .px(zpx(8.))
+                    .h(zpx(24.))
                     .flex()
                     .items_center()
-                    .gap(px(4.))
-                    .rounded(px(6.))
+                    .gap(zpx(4.))
+                    .rounded(zpx(6.))
                     .border_1()
                     .border_color(if shown { t.accent } else { t.border })
                     .bg(t.bg)
@@ -924,10 +925,10 @@ impl Hoomate {
         } else {
             "❓"
         };
-        let mut d = div().flex().flex_col().gap(px(8.)).child(
+        let mut d = div().flex().flex_col().gap(zpx(8.)).child(
             div()
                 .flex()
-                .gap(px(6.))
+                .gap(zpx(6.))
                 .child(div().flex_none().child(icon))
                 .child(
                     div()
@@ -958,8 +959,8 @@ impl Hoomate {
             if open {
                 d = d.child(
                     div()
-                        .p(px(8.))
-                        .rounded(px(6.))
+                        .p(zpx(8.))
+                        .rounded(zpx(6.))
                         .border_1()
                         .border_color(t.border)
                         .bg(t.bg)
@@ -971,7 +972,7 @@ impl Hoomate {
             }
         }
         if ask.kind == AskKind::Approval {
-            let mut row = div().flex().flex_wrap().gap(px(8.));
+            let mut row = div().flex().flex_wrap().gap(zpx(8.));
             for (n, o) in ask.options.iter().enumerate() {
                 let (owner, aid, oid) = (owner.clone(), ask.id.clone(), o.id.clone());
                 let label = if keys && n < 3 {
@@ -989,19 +990,19 @@ impl Hoomate {
             }
             d = d.child(row);
         } else {
-            let mut rows = div().flex().flex_col().gap(px(6.));
+            let mut rows = div().flex().flex_col().gap(zpx(6.));
             for (n, o) in ask.options.iter().enumerate() {
                 let (owner, aid, oid) = (owner.clone(), ask.id.clone(), o.id.clone());
                 let suggested = o.style == OptionStyle::Primary;
                 rows = rows.child(
                     div()
                         .id(SharedString::from(format!("opt-{i}-{}", o.id)))
-                        .px(px(10.))
-                        .py(px(7.))
+                        .px(zpx(10.))
+                        .py(zpx(7.))
                         .flex()
                         .items_center()
-                        .gap(px(8.))
-                        .rounded(px(8.))
+                        .gap(zpx(8.))
+                        .rounded(zpx(8.))
                         .border_1()
                         .border_color(if suggested { t.accent } else { t.border })
                         .bg(t.bg)
@@ -1011,12 +1012,12 @@ impl Hoomate {
                             d.child(
                                 div()
                                     .flex_none()
-                                    .w(px(18.))
-                                    .h(px(18.))
+                                    .w(zpx(18.))
+                                    .h(zpx(18.))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded(px(4.))
+                                    .rounded(zpx(4.))
                                     .border_1()
                                     .border_color(t.border)
                                     .text_xs()
@@ -1041,7 +1042,7 @@ impl Hoomate {
                             d.child(
                                 div()
                                     .flex_none()
-                                    .px(px(6.))
+                                    .px(zpx(6.))
                                     .rounded_full()
                                     .bg(t.accent.opacity(0.15))
                                     .text_xs()
@@ -1071,7 +1072,7 @@ impl Hoomate {
         let (a, b) = (task.id.clone(), task.id.clone());
         div()
             .flex()
-            .gap(px(8.))
+            .gap(zpx(8.))
             .child(self.button(
                 SharedString::from(format!("resume-{key}")),
                 "Resume",
@@ -1098,11 +1099,11 @@ impl Hoomate {
         }
         let mut row = div()
             .id("tray")
-            .px(px(24.))
-            .pt(px(8.))
+            .px(zpx(24.))
+            .pt(zpx(8.))
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(zpx(6.))
             .overflow_x_scroll()
             .child(
                 div()
@@ -1119,12 +1120,12 @@ impl Hoomate {
                 div()
                     .id(("tray-chip", i))
                     .flex_none()
-                    .max_w(px(220.))
-                    .h(px(26.))
-                    .px(px(8.))
+                    .max_w(zpx(220.))
+                    .h(zpx(26.))
+                    .px(zpx(8.))
                     .flex()
                     .items_center()
-                    .gap(px(5.))
+                    .gap(zpx(5.))
                     .rounded_full()
                     .border_1()
                     .border_color(if self.task.as_ref() == Some(&task.id) {
@@ -1164,15 +1165,15 @@ impl Hoomate {
             .cloned();
         let replying = reply_to.is_some();
         let menu = self.mode_menu && !replying;
-        div().px(px(24.)).pb(px(12.)).pt(px(8.)).child(
+        div().px(zpx(24.)).pb(zpx(12.)).pt(zpx(8.)).child(
             self.drop_files(div(), Composer::Channel, cx)
                 .relative()
                 .flex()
                 .flex_col()
-                .gap(px(6.))
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(10.))
+                .gap(zpx(6.))
+                .px(zpx(12.))
+                .py(zpx(8.))
+                .rounded(zpx(10.))
                 .border_1()
                 .border_color(t.border)
                 .bg(t.surface)
@@ -1183,7 +1184,7 @@ impl Hoomate {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(zpx(6.))
                             .text_xs()
                             .text_color(t.muted)
                             .child("↩ Replying to")
@@ -1199,7 +1200,7 @@ impl Hoomate {
                             .child(
                                 div()
                                     .id("reply-clear")
-                                    .px(px(4.))
+                                    .px(zpx(4.))
                                     .cursor_pointer()
                                     .hover(|s| s.text_color(t.text))
                                     .child("✕")
@@ -1216,18 +1217,18 @@ impl Hoomate {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .child(self.attach_button(Composer::Channel, cx))
                         .when(!replying, |d| {
                             d.child(
                                 div()
                                     .id("mode")
-                                    .h(px(26.))
-                                    .px(px(8.))
+                                    .h(zpx(26.))
+                                    .px(zpx(8.))
                                     .flex()
                                     .items_center()
-                                    .gap(px(4.))
-                                    .rounded(px(6.))
+                                    .gap(zpx(4.))
+                                    .rounded(zpx(6.))
                                     .text_xs()
                                     .text_color(if self.mode == AskMode::Auto {
                                         t.muted
@@ -1263,13 +1264,13 @@ impl Hoomate {
         let t = self.theme;
         let mut menu = div()
             .absolute()
-            .bottom(px(44.))
-            .left(px(8.))
-            .w(px(220.))
-            .py(px(4.))
+            .bottom(zpx(44.))
+            .left(zpx(8.))
+            .w(zpx(220.))
+            .py(zpx(4.))
             .flex()
             .flex_col()
-            .rounded(px(8.))
+            .rounded(zpx(8.))
             .border_1()
             .border_color(t.border)
             .bg(t.surface)
@@ -1280,23 +1281,22 @@ impl Hoomate {
             menu = menu.child(
                 div()
                     .id(("mode-row", i))
-                    .mx(px(4.))
-                    .px(px(8.))
-                    .h(px(30.))
+                    .mx(zpx(4.))
+                    .px(zpx(8.))
+                    .h(zpx(30.))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .rounded(px(6.))
+                    .gap(zpx(8.))
+                    .rounded(zpx(6.))
                     .text_sm()
                     .text_color(t.text)
                     .cursor_pointer()
                     .hover(|s| s.bg(t.hover))
-                    .child(
-                        div()
-                            .w(px(12.))
-                            .text_color(t.accent)
-                            .child(if on { "✓" } else { "" }),
-                    )
+                    .child(div().w(zpx(12.)).text_color(t.accent).child(if on {
+                        "✓"
+                    } else {
+                        ""
+                    }))
                     .child(*label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.mode = mode;
