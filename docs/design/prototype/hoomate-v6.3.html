@@ -1943,10 +1943,10 @@ function chipsHtml(ids){
   if (!ids || !ids.length) return '';
   return '<div class="chips">' + ids.map(function(id){ var d = D.docs[id]; return d ? '<button class="chip" data-act="open-doc" data-id="' + id + '">' + E('📄') + esc(d.name) + (d.v > 1 ? ' <span class="cnt">v' + d.v + '</span>' : '') + '</button>' : ''; }).join('') + '</div>';
 }
-function taskRow(t, sel){
+function taskRow(t, sel, bare){
   var k = stateKey(t), done = t.steps.filter(function(s){ return s.s === 'done'; }).length;
   return '<button class="trow' + (sel ? ' sel' : '') + '" data-act="open-task" data-id="' + t.id + '" data-pin="M5">' + stIcon(k) +
-    '<span class="grow" style="min-width:0"><span class="tt trunc">' + esc(t.title) + '</span><span class="ln trunc">' + esc(curLine(t)) + '</span></span>' +
+    '<span class="grow" style="min-width:0"><span class="tt trunc">' + esc(t.title) + '</span>' + (bare ? '' : '<span class="ln trunc">' + esc(curLine(t)) + '</span>') + '</span>' +
     '<span class="pr">' + done + '/' + t.steps.length + ' ›</span></button>';
 }
 function lc(x){ x = String(x || '').replace(/^✓\s*/, ''); return x.charAt(0).toLowerCase() + x.slice(1); }
@@ -2006,7 +2006,8 @@ function itemHtml(m, ch, idx, ctx){
   }
   if (!t) return '';
   // v6.3 (M2): a new task is its card, nothing more.
-  if (m.k === 'start') return '<div class="tstart">' + taskRow(t, t.id === ctx.sel) + '</div>';
+  // Its second line hides while a bubble below already says what the task waits on.
+  if (m.k === 'start'){ var le = lastEv(t); return '<div class="tstart">' + taskRow(t, t.id === ctx.sel, !!le && evLive(le)) + '</div>'; }
   if (m.k === 'ev' && m.kind === 'step') return '<div class="sysl">✓ ' + esc(m.text) + ', ' + esc(t.title) + '</div>';
   if (m.k === 'ev'){
     var live = evLive(m), body = '';
@@ -2068,7 +2069,7 @@ function homeHtml(sh){
   });
   h += sec('In progress', by.working, function(t){
     var dn = t.steps.filter(function(s){ return s.s === 'done'; }).length, pc = t.steps.length ? Math.round(100 * dn / t.steps.length) : 0;
-    return '<button class="hrow" data-act="open-task" data-id="' + t.id + '"><span class="hrt">' + stIcon(stateKey(t)) + '<b class="trunc">' + esc(t.title) + '</b><span class="hm" style="display:flex;align-items:center;gap:6px">' + (t.queued ? 'Queued' : '<span class="hbar"><i style="width:' + pc + '%"></i></span>' + dn + '/' + t.steps.length) + '</span></span><span class="hq trunc" style="display:block">' + esc(curLine(t)) + '</span></button>';
+    return '<button class="hrow" data-act="open-task" data-id="' + t.id + '"><span class="hrt">' + stIcon(stateKey(t)) + '<b class="trunc">' + esc(t.title) + '</b><span class="hm" style="display:flex;align-items:center;gap:6px">' + (t.queued ? 'Queued' : '<span class="hbar"><i style="width:' + pc + '%"></i></span>' + dn + '/' + t.steps.length) + '</span></span><span class="hq trunc" style="display:block">' + esc(t.queued ? 'Waits for a free slot' : curLine(t)) + '</span></button>';
   });
   h += sec('Stopped', by.stopped, function(t){
     return '<div class="hrow">' + head(t, ' ' + rel(t.updated)) + '<div class="hq">' + esc(t.stopReason || '') + '</div><div class="acts"><button class="btn pri sm" data-act="resume" data-id="' + t.id + '">Resume</button></div></div>';
