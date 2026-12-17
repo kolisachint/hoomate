@@ -780,7 +780,12 @@ fn session_params(brief: &TaskBrief, once: bool) -> Value {
 }
 
 fn instructions(brief: &TaskBrief) -> String {
-    let mut base = format!("{} {SHORT_REPLY}", role_instructions(brief));
+    // The worker's replies show as bubbles of five lines; the channel agent's role already asks
+    // for a few plain sentences, and more words there pulled it away from starting tasks.
+    let mut base = match brief.role {
+        Role::Worker => format!("{} {SHORT_REPLY}", role_instructions(brief)),
+        Role::Coordinator => role_instructions(brief),
+    };
     if brief.settings.post == PostToChannel::ResultsAndAsks {
         let line = match brief.role {
             Role::Worker => FINAL_ANSWER,
