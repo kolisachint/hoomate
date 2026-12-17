@@ -37,6 +37,7 @@ struct PaletteSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("palette.sheet")
     }
 

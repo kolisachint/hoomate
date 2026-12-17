@@ -40,6 +40,7 @@ struct FeedRow: View {
             ) {
                 ItemBody(channelId: channelId, message: message, item: item, actions: actions)
             }
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("item.\(message.id)")
         } else {
             switch message.writer {
@@ -395,6 +396,8 @@ struct DocumentChips: View {
                     .accessibilityIdentifier("document.chip.\(doc.path)")
                 }
             }
+            // A container: the chips keep their own identifiers, not this one.
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("documents")
         }
     }
@@ -528,6 +531,7 @@ struct AgentBubble: View {
             BubbleTime(at: message.atMs)
         }
         .messageColumn(mine: false)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("bubble.\(message.id)")
         .sheet(isPresented: $readingAll) {
             FullTextSheet(text: message.text)

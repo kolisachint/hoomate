@@ -51,6 +51,7 @@ struct FilesScreen: View {
                 }
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("files.list")
     }
 }

@@ -144,6 +144,7 @@ struct ChannelScreen: View {
                     }
                     .padding(.horizontal, 2)
                 }
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("channel.tray")
             }
             if let target {

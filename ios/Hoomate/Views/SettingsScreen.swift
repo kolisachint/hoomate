@@ -593,6 +593,7 @@ struct ChannelSettingsScreen: View {
         }
         .navigationTitle(edit.map { channelLabel(emoji: $0.emoji, name: $0.name) } ?? "Channel")
         .navigationBarTitleDisplayMode(.inline)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("channelsettings")
         .onAppear {
             name = edit?.name ?? ""
