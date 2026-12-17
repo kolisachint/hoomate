@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hoomate_core::Workspace;
+use hoomate_core::{Workspace, words::VERSION_WORDS};
 use hoomate_protocol::{ClientMessage, HostMessage, PROTOCOL_VERSION, frame};
 
 pub use pair::{PairError, Pairing};
@@ -30,8 +30,6 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 /// sentence the person can act on. The system's own words ("os error 61") stay out of it.
 const CANT_REACH: &str =
     "Can't reach your laptop. Check that hoomate is running and you're on the same network.";
-/// What the apps say when the host and this app speak different protocol versions.
-const VERSION_WORDS: &str = "This app and the host are different versions: update the older one.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
@@ -477,11 +475,6 @@ mod tests {
             reason: plain_error(&network_error(io::ErrorKind::ConnectionRefused)),
         };
         assert_eq!(status.line(), format!("Offline: {CANT_REACH}"));
-    }
-
-    #[test]
-    fn version_words_carry_no_numbers() {
-        assert!(!VERSION_WORDS.chars().any(|c| c.is_ascii_digit()));
     }
 
     /// Waits for the client to settle on a status that is not Connecting.
