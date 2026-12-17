@@ -2192,7 +2192,7 @@ function taskBody(t, shell){
   if (ds.length) h += '<div class="tsec" data-pin="Q4"><div class="tsec-h">Decisions</div><ul class="dlist">' + ds.map(decLine).join('') + '</ul></div>';
   // Steps: a progress bar; the list opens on a tap.
   var all = !!UI[shell].dtl['steps:' + t.id], pc = n ? Math.round(100 * dn / n) : 0;
-  h += '<div class="tsec" data-pin="Q5" style="padding-top:' + (ds.length ? '2' : '10') + 'px"><button class="sbar" data-act="steps-fold" data-id="' + t.id + '" aria-expanded="' + all + '">Steps <span class="hbar"><i style="width:' + pc + '%"></i></span><span class="cnt">' + dn + ' of ' + n + '</span><span class="chev">' + (all ? '▾ Hide' : '▸ Show') + '</span></button>';
+  h += '<div class="tsec" data-pin="Q5" style="padding-top:' + (ds.length ? '2' : '10') + 'px"><button class="sbar" data-act="steps-fold" data-id="' + t.id + '" aria-expanded="' + all + '">Steps <span class="hbar"><i style="width:' + pc + '%"></i></span><span class="cnt">' + dn + ' of ' + n + ' done</span><span class="chev">' + (all ? '▾ Hide' : '▸ Show') + '</span></button>';
   if (all) h += '<ul class="steps" style="margin-top:6px">' + t.steps.map(function(s){ var m = { done:'✓', doing:'◉', todo:'○', halt:'⊗' }[s.s]; return '<li class="' + s.s + '"><span class="m">' + m + '</span><span class="st">' + esc(s.t) + (s.note ? '<span class="note">' + esc(s.note) + '</span>' : '') + '</span></li>'; }).join('') + '</ul>';
   h += '</div>';
   // Messages: only what you both wrote.
