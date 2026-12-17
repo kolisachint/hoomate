@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed: review fixes for the core, the desktop and the iPhone (2026-12-17)
+- A task's earlier plans are no longer repeated each time its session reopens.
+- Dropping a folder on a composer says "Folders can't be attached." instead of adding it.
+- A reply that is only a code block or a table shows "A code block" or "A table" in its bubble,
+  not an empty bubble or the raw text.
+- The host and the app say "This app and the host are different versions: update the older one."
+  without the version numbers.
+- The iPhone's viewer shows 📝 for a Markdown file, the same icon as its Files row.
+
 ### Fixed: a reopened task no longer says Closed in the feed (2026-12-17)
 - Reopening a task clears the "Closed." line on its result in the channel feed, so the result's
   Close button comes back and the feed shows the task as open again.
