@@ -44,6 +44,9 @@ pub enum EngineEvent {
     Plan {
         task_id: String,
         steps: Vec<hoomate_protocol::Step>,
+        /// The turn the plan belongs to (hoocode's `turnId`). A plan from another turn than the
+        /// last one starts a new list; the host keeps the old one as history. Empty: unknown.
+        turn: String,
     },
     /// Files the worker made for the person, for the task's result: hoocode's `resultFile` items,
     /// or the files it wrote. Paths are absolute; the host makes them relative to the channel.

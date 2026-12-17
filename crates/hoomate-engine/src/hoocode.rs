@@ -780,7 +780,7 @@ fn session_params(brief: &TaskBrief, once: bool) -> Value {
 }
 
 fn instructions(brief: &TaskBrief) -> String {
-    let mut base = role_instructions(brief);
+    let mut base = format!("{} {SHORT_REPLY}", role_instructions(brief));
     if brief.settings.post == PostToChannel::ResultsAndAsks {
         let line = match brief.role {
             Role::Worker => FINAL_ANSWER,
@@ -793,6 +793,11 @@ fn instructions(brief: &TaskBrief) -> String {
         _ => base,
     }
 }
+
+/// How long a reply to the person may be: hoomate shows replies as chat bubbles of a few lines.
+pub const SHORT_REPLY: &str = "Keep every reply to the person short: five lines at most, as \
+bullets when there is more than one point. Files you make show to them as attachments, so name \
+a file rather than repeat what is in it.";
 
 /// The line of a worker's instructions while the person sees only final answers. A change to
 /// Show reaches a session when it next opens.
@@ -1056,7 +1061,16 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                 }
                 "turn/plan/updated" => {
                     if let Some(steps) = plan_steps(&params) {
-                        send(EngineEvent::Plan { task_id, steps });
+                        let turn = params
+                            .get("turnId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        send(EngineEvent::Plan {
+                            task_id,
+                            steps,
+                            turn,
+                        });
                     }
                 }
                 "turn/completed" => {
@@ -1558,6 +1572,7 @@ mod tests {
             events.recv().unwrap(),
             EngineEvent::Plan {
                 task_id: "t1".into(),
+                turn: "u1".into(),
                 steps: vec![
                     hoomate_protocol::Step {
                         text: "Find seed kits".into(),

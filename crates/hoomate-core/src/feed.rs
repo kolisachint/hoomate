@@ -405,6 +405,7 @@ mod tests {
             item,
             attachments: Vec::new(),
             step: false,
+            documents: Vec::new(),
         }
     }
 
@@ -649,6 +650,7 @@ mod tests {
             item: None,
             attachments: Vec::new(),
             step: false,
+            documents: Vec::new(),
         };
         let msgs = vec![
             m("a", Author::Worker),

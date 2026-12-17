@@ -553,6 +553,17 @@ fn a_task_waits_is_answered_and_finishes_with_a_result() {
             title: "plan.md".into()
         }]
     );
+    // The same file shows as an attachment on the worker's last words in the task's thread.
+    let said = h
+        .store
+        .ws
+        .messages(&Place::Task(id.clone()))
+        .iter()
+        .rev()
+        .find(|m| m.author == Author::Worker)
+        .unwrap()
+        .clone();
+    assert_eq!(said.documents, fi.documents);
 
     h.client(ClientMessage::Close {
         task_id: id.clone(),
@@ -1276,10 +1287,12 @@ fn the_checklist_is_the_agents_own_plan() {
     };
     h.engine_event(EngineEvent::Plan {
         task_id: id.clone(),
+        turn: "u1".into(),
         steps: vec![step("Find trains", true), step("Book seats", false)],
     });
     h.engine_event(EngineEvent::Plan {
         task_id: id.clone(),
+        turn: "u1".into(),
         steps: vec![step("Find trains", true), step("Book seats", true)],
     });
     let t = h.store.ws.task(&id).unwrap();
@@ -1470,4 +1483,84 @@ fn a_summary_has_no_code_and_no_note() {
         Some("Fixed it:")
     );
     assert_eq!(summary_of("```\nonly code\n```"), None);
+}
+
+#[test]
+fn a_new_turns_plan_keeps_the_old_one() {
+    let (mut h, eng) = host();
+    let c = home(&h);
+    ask(&mut h, &c, "/task Plan the trip");
+    let id = h.store.ws.tasks()[0].id.clone();
+    let _ = eng.try_recv();
+    let step = |text: &str, done| hoomate_protocol::Step {
+        text: text.into(),
+        done,
+    };
+    let plan = |h: &mut Host, turn: &str, steps: Vec<hoomate_protocol::Step>| {
+        h.engine_event(EngineEvent::Plan {
+            task_id: id.clone(),
+            steps,
+            turn: turn.into(),
+        });
+    };
+    let first = vec![step("Find trains", true), step("Book seats", true)];
+    plan(
+        &mut h,
+        "u1",
+        vec![step("Find trains", true), step("Book seats", false)],
+    );
+    plan(&mut h, "u1", first.clone());
+    // The same turn updates its list in place.
+    assert!(h.store.ws.task(&id).unwrap().past_plans.is_empty());
+    let second = vec![step("Pack bags", false)];
+    plan(&mut h, "u2", second.clone());
+    let t = h.store.ws.task(&id).unwrap();
+    assert_eq!(t.steps, second);
+    assert_eq!(t.past_plans, vec![first.clone()]);
+    // hoocode replays the earlier plans when a session resumes: they are kept once, and the
+    // list stays the newest.
+    plan(&mut h, "turn-1", first.clone());
+    plan(&mut h, "turn-2", second.clone());
+    let t = h.store.ws.task(&id).unwrap();
+    assert_eq!(
+        (t.steps.clone(), t.past_plans.clone()),
+        (second, vec![first])
+    );
+}
+
+#[test]
+fn without_a_turn_a_plan_with_no_step_in_common_is_new() {
+    let step = |text: &str| hoomate_protocol::Step {
+        text: text.into(),
+        done: false,
+    };
+    let mut t = Task {
+        id: "t1".into(),
+        channel_id: "c1".into(),
+        title: "Trip".into(),
+        state: TaskState::Working,
+        summary: String::new(),
+        ask: None,
+        steps: vec![step("A"), step("B")],
+        session: None,
+        created_at: 0,
+        updated_at: 0,
+        closed: false,
+        queued: false,
+        failure: None,
+        named_by_you: false,
+        started_by: None,
+        folder: String::new(),
+        past_plans: Vec::new(),
+    };
+    assert!(super::keep_old_plan(
+        &mut t,
+        &[step("A"), step("C")],
+        None,
+        ""
+    ));
+    assert!(t.past_plans.is_empty());
+    t.steps = vec![step("A"), step("C")];
+    assert!(super::keep_old_plan(&mut t, &[step("D")], None, ""));
+    assert_eq!(t.past_plans, vec![vec![step("A"), step("C")]]);
 }

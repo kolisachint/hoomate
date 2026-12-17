@@ -21,9 +21,11 @@
 //! Nothing here touches a window, a socket, a disk or a clock: times are passed in.
 
 pub mod attach;
+pub mod bubble;
 pub mod choices;
 pub mod document;
 pub mod feed;
+pub mod files;
 pub mod nav;
 pub mod palette;
 pub mod panes;
@@ -34,5 +36,6 @@ pub mod summary;
 pub mod time;
 pub mod words;
 mod workspace;
+pub mod zoom;
 
 pub use workspace::{ApplyError, Workspace};

@@ -1063,6 +1063,7 @@ mod tests {
             queued: false,
             failure: None,
             named_by_you: false,
+            past_plans: Vec::new(),
             started_by: None,
             folder: String::new(),
         };
@@ -1166,6 +1167,7 @@ mod tests {
             item: None,
             attachments: vec![],
             step: false,
+            documents: Vec::new(),
         };
         let ws = sample();
         let out = messages(
@@ -1190,6 +1192,7 @@ mod tests {
             item: None,
             attachments: vec!["attachments/plan 2.pdf".into()],
             step: false,
+            documents: Vec::new(),
         };
         let out = messages(&sample(), None, &[m]);
         assert_eq!(
@@ -1230,6 +1233,7 @@ mod tests {
             }),
             attachments: vec![],
             step: false,
+            documents: Vec::new(),
         };
         let item = m.item.unwrap();
         assert_eq!(

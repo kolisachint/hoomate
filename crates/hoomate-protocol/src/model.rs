@@ -218,6 +218,10 @@ pub struct Task {
     /// (the channel agent named another one, such as a repository). Empty: the channel's folder.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub folder: String,
+    /// The agent's earlier to-do lists, oldest first: each a plan from a turn before the one
+    /// [`Task::steps`] shows. Kept so the person can look back; the apps fold them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub past_plans: Vec<Vec<Step>>,
 }
 
 /// Who started a task: the person, or the channel's agent on its own.
@@ -270,6 +274,10 @@ pub struct Message {
     /// posted to the channel. The apps show it only with Settings › Agents › Show › Every step.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub step: bool,
+    /// Files the agent made in the turn these words end (a task's worker, or the channel
+    /// agent): drawn as attachments under the message. Relative to the channel folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub documents: Vec<Document>,
 }
 
 /// What a feed item is about.

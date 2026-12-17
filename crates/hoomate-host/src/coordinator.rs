@@ -129,6 +129,8 @@ pub struct Host {
     /// task id -> files it made since its last result: the ones hoocode named as results, else
     /// the ones it wrote.
     written: HashMap<String, Made>,
+    /// The turn each task's last plan came from, so a plan from a new turn keeps the old one.
+    plan_turns: HashMap<String, String>,
     /// Where Settings are kept (`settings.json`), and the old `ntfy` from config.json to copy
     /// into them once.
     pub(crate) settings_file: Option<PathBuf>,
@@ -154,6 +156,7 @@ impl Host {
             cards: HashMap::new(),
             restarting: Default::default(),
             written: HashMap::new(),
+            plan_turns: HashMap::new(),
             settings_file: None,
             legacy_ntfy: None,
         }
@@ -319,6 +322,7 @@ impl Host {
             item: None,
             attachments: files.to_vec(),
             step: false,
+            documents: Vec::new(),
         };
         self.store.commit(Change::Message { place, message });
         id
@@ -381,6 +385,7 @@ impl Host {
             item,
             attachments: Vec::new(),
             step,
+            documents: Vec::new(),
         };
         self.store.commit(Change::Message { place, message });
         id
@@ -421,6 +426,30 @@ impl Host {
                 settled: None,
             }),
         );
+    }
+
+    /// Puts the files a task made on its worker's last words in the task's thread, so they show
+    /// as attachments where the agent said it made them.
+    fn attach_to_last_word(&mut self, task_id: &str, docs: &[Document]) {
+        if docs.is_empty() {
+            return;
+        }
+        let place = Place::Task(task_id.into());
+        let last = self
+            .store
+            .ws
+            .messages(&place)
+            .iter()
+            .rev()
+            .find(|m| m.author == Author::Worker)
+            .cloned();
+        if let Some(mut m) = last {
+            for d in docs {
+                m.documents.retain(|o| o.path != d.path);
+                m.documents.push(d.clone());
+            }
+            self.store.commit(Change::Message { place, message: m });
+        }
     }
 
     fn settle_task_item(&mut self, t: &Task, how: &str) {
@@ -866,6 +895,7 @@ impl Host {
             queued: false,
             failure: None,
             named_by_you: false,
+            past_plans: Vec::new(),
             started_by: Some(if author == Author::You {
                 StartedBy::You
             } else {
@@ -1171,7 +1201,11 @@ impl Host {
                     self.activity(&task_id, &text);
                 }
             }
-            EngineEvent::Plan { task_id, steps } => {
+            EngineEvent::Plan {
+                task_id,
+                steps,
+                turn,
+            } => {
                 // A plan matters while the task runs; a late one must not change a finished task.
                 if let Some(mut t) = self.task(&task_id).filter(|t| {
                     !t.closed && matches!(t.state, TaskState::Working | TaskState::NeedsYou)
@@ -1193,8 +1227,11 @@ impl Host {
                             );
                         }
                     }
-                    t.steps = steps;
-                    self.put(t);
+                    let last = self.plan_turns.insert(task_id.clone(), turn.clone());
+                    if keep_old_plan(&mut t, &steps, last.as_deref(), &turn) {
+                        t.steps = steps;
+                        self.put(t);
+                    }
                 }
             }
             EngineEvent::Wrote {
@@ -1284,6 +1321,7 @@ impl Host {
                     &t.title,
                     &format!("Done: {text}"),
                 );
+                self.attach_to_last_word(task_id, &docs);
                 self.item(&t, ItemKind::Result, &text, None, docs);
                 self.put(t);
             }
@@ -1717,3 +1755,36 @@ fn is_old_activity_step(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+/// The most earlier plans a task keeps.
+pub const KEPT_PLANS: usize = 20;
+
+/// Before `t.steps` becomes `new`: keeps the old list in `t.past_plans` when the new one starts
+/// a fresh plan. A fresh plan comes from another turn than the last one; when the last turn is
+/// not known (after a restart), from a list that shares no step with the old. Returns false for
+/// a plan already kept (hoocode replays a session's earlier plans when it resumes): the task
+/// keeps its list as it is.
+fn keep_old_plan(
+    t: &mut Task,
+    new: &[hoomate_protocol::Step],
+    last: Option<&str>,
+    turn: &str,
+) -> bool {
+    let texts = |s: &[hoomate_protocol::Step]| s.iter().map(|x| x.text.clone()).collect::<Vec<_>>();
+    if t.past_plans.iter().any(|p| texts(p) == texts(new)) {
+        return false;
+    }
+    if t.steps.is_empty() || t.steps == new {
+        return true;
+    }
+    let fresh = match last {
+        Some(last) if !turn.is_empty() && !last.is_empty() => last != turn,
+        _ => !new.iter().any(|s| t.steps.iter().any(|o| o.text == s.text)),
+    };
+    if fresh {
+        t.past_plans.push(std::mem::take(&mut t.steps));
+        let over = t.past_plans.len().saturating_sub(KEPT_PLANS);
+        t.past_plans.drain(..over);
+    }
+    true
+}
