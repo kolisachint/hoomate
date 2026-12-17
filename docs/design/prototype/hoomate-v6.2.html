@@ -522,7 +522,7 @@ body.labels .dk [data-pin]::after,body.labels .ip [data-pin]::after{content:attr
 .ip-scr.barhide .iedge{display:block}
 .icomp .hidekb{font:600 15px var(--sans);color:var(--accent);width:auto;padding:0 6px}
 .icomp.typing .hidekb{display:flex}
-.ikbd{position:absolute;left:0;right:0;bottom:0;height:252px;z-index:9;background:color-mix(in srgb,var(--panel) 55%,var(--border));padding:8px 3px 0;display:none;user-select:none;-webkit-user-select:none}
+.ikbd{position:absolute;left:0;right:0;bottom:0;height:252px;z-index:11;background:color-mix(in srgb,var(--panel) 55%,var(--border));padding:8px 3px 0;display:none;user-select:none;-webkit-user-select:none}
 .ip-scr.kb .ikbd{display:block}
 .ikbd .krow{display:flex;justify-content:center;gap:6px;margin-bottom:11px}
 .ikbd button{height:42px;flex:0 0 32px;border-radius:6px;background:var(--bg);color:var(--text);font:400 20px var(--sans);box-shadow:0 1px 0 rgba(0,0,0,.25);display:grid;place-items:center}
@@ -534,9 +534,12 @@ body.labels .dk [data-pin]::after,body.labels .ip [data-pin]::after{content:attr
 .ipath>button svg.i{width:13px;height:13px;color:var(--faint)}
 .isrch{position:absolute;inset:0;z-index:10;background:var(--bg);display:flex;flex-direction:column}
 .isrch .sh{display:flex;gap:10px;padding:6px 12px 8px;align-items:center}
-.isrch .sfield{flex:1;display:flex;gap:6px;align-items:center;height:40px;border-radius:11px;background:var(--panel);padding:0 10px;color:var(--muted)}
+.isrch .sfield{flex:1;min-width:0;display:flex;gap:6px;align-items:center;height:40px;border-radius:11px;background:var(--panel);padding:0 10px;color:var(--muted)}
 .isrch .sfield input{flex:1;min-width:0;border:0;background:none;font-size:17px;outline:0;color:var(--text);font-family:var(--sans)}
-.isrch .sh>button{color:var(--accent);font-size:17px}
+.isrch .sh>button{flex:none;padding:0 2px;color:var(--accent);font-size:17px}
+.isrch .sfield svg{width:18px;height:18px;flex:none}
+.isrch .slist{scrollbar-width:none}
+.isrch .slist::-webkit-scrollbar{display:none}
 .isrch .slist{flex:1;overflow:auto;padding:0 0 262px}
 .isrch .scap{font-size:13px;color:var(--muted);padding:10px 16px 4px}
 .itabs{position:absolute;inset:0;z-index:10;background:var(--panel);display:flex;flex-direction:column}
@@ -2874,7 +2877,7 @@ function ipTabsHtml(){
   h += card(-1, E('🏠') + 'Home', countsLine(), !cur && f.s === 'home');
   u.tabs.forEach(function(x, i){
     if (x.s === 'ch'){ var c = D.channels[x.id]; if (c) h += card(i, E(c.emoji) + esc(c.name), chSub(x.id), !!cur && cur.s === 'ch' && cur.id === x.id); }
-    else { var t = D.tasks[x.id]; if (t) h += card(i, esc(t.title), STATE_LABEL[stateKey(t)] + ' · ' + D.channels[t.ch].name, !!cur && cur.s === 'task' && cur.id === x.id); }
+    else { var t = D.tasks[x.id]; if (t) h += card(i, E(STATE_EMOJI[stateKey(t)]) + esc(t.title), STATE_LABEL[stateKey(t)] + ' · ' + D.channels[t.ch].name, !!cur && cur.s === 'task' && cur.id === x.id); }
   });
   return h + '</div></div>';
 }
