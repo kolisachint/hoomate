@@ -53,14 +53,21 @@ pub fn bindings() -> Vec<gpui::KeyBinding> {
     ]
 }
 
-/// Inkuno's colours for hoomate's light or dark theme.
-fn inkuno_theme(t: Theme) -> inkuno_ui::theme::Theme {
+/// Inkuno's colours for hoomate's light or dark theme, its text sized by ⌘+ / ⌘− (`zoom`).
+fn inkuno_theme(t: Theme, zoom: f32) -> inkuno_ui::theme::Theme {
     let appearance = if t.dark {
         WindowAppearance::Dark
     } else {
         WindowAppearance::Light
     };
-    inkuno_ui::theme::Theme::of(&inkuno_logic::prefs::Prefs::parse(""), appearance)
+    let mut prefs = inkuno_logic::prefs::Prefs::parse("");
+    prefs.size = (prefs.size * zoom).clamp(11., 32.);
+    inkuno_ui::theme::Theme::of(&prefs, appearance)
+}
+
+/// The text size the keys chose, on this machine.
+fn zoom_of(cx: &gpui::App) -> f32 {
+    cx.global::<crate::device::DeviceSettings>().zoom()
 }
 
 pub enum DocumentEvent {
@@ -80,6 +87,8 @@ pub struct DocumentView {
     /// from its bytes (a picture the person sent, say). None when the bytes are no picture.
     picture: Option<Entity<Picture>>,
     theme: Theme,
+    /// The ⌘+ / ⌘− scale the reader was last drawn at.
+    zoom: f32,
     focus: FocusHandle,
 }
 
@@ -93,7 +102,8 @@ impl Focusable for DocumentView {
 
 impl DocumentView {
     pub fn new(doc: OpenDocument, theme: Theme, cx: &mut Context<Self>) -> Self {
-        let reader = cx.new(|cx| Reader::new(inkuno_theme(theme), cx));
+        let zoom = zoom_of(cx);
+        let reader = cx.new(|cx| Reader::new(inkuno_theme(theme, zoom), cx));
         let mut this = DocumentView {
             doc: OpenDocument::new("", ""),
             reader,
@@ -102,6 +112,7 @@ impl DocumentView {
             forced_source: false,
             picture: None,
             theme,
+            zoom,
             focus: cx.focus_handle(),
         };
         this.open(doc, cx);
@@ -130,7 +141,7 @@ impl DocumentView {
                         picture
                     }
                     None => {
-                        let theme = inkuno_theme(self.theme);
+                        let theme = inkuno_theme(self.theme, self.zoom);
                         cx.new(|cx| Picture::new(source, theme, cx))
                     }
                 }),
@@ -184,11 +195,12 @@ impl DocumentView {
 
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
+        let zoom = self.zoom;
         self.reader
-            .update(cx, |r, cx| r.set_theme(inkuno_theme(theme), cx));
+            .update(cx, |r, cx| r.set_theme(inkuno_theme(theme, zoom), cx));
         if let Some(picture) = &self.picture {
             picture.update(cx, |p, cx| {
-                p.set_theme(inkuno_theme(theme));
+                p.set_theme(inkuno_theme(theme, zoom));
                 cx.notify();
             });
         }
@@ -281,6 +293,12 @@ enum Zoom {
 
 impl Render for DocumentView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // ⌘+ / ⌘− changed the text size: the reader follows.
+        let zoom = zoom_of(cx);
+        if (zoom - self.zoom).abs() > 0.001 {
+            self.zoom = zoom;
+            self.set_theme(self.theme, cx);
+        }
         let t = self.theme;
         let name = self.doc.name();
         let body = match &self.doc.state {

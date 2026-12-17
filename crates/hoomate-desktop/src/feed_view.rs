@@ -705,7 +705,8 @@ impl Hoomate {
             .gap(px(6.))
             .min_w_0()
             .overflow_hidden()
-            .child("·")
+            // The dot parts it from "in 🌱 Garden plan"; with no place before it, none.
+            .when(show_channel, |d| d.child("·"))
             .child(word)
             .when_some(title, |d, title| {
                 let id = e.task.map(|t| t.id.clone()).unwrap_or_default();
