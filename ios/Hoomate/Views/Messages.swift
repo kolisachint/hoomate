@@ -300,9 +300,66 @@ struct AskBlock: View {
     }
 }
 
+/// Lays the subviews out in rows that wrap, as the prototype's .chips (flex-wrap, 6 pt gaps). Each
+/// row is as wide as its items; `trailing` lines the rows up on the right. iOS 16's Layout, so the
+/// chips wrap on the phone's width instead of scrolling sideways.
+struct WrapLayout: Layout {
+    var spacing: CGFloat = 6
+    var trailing = false
+
+    private struct Row {
+        var indices: [Int] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func rows(_ subviews: Subviews, within width: CGFloat) -> [Row] {
+        var rows: [Row] = []
+        var current = Row()
+        for index in subviews.indices {
+            let size = subviews[index].sizeThatFits(ProposedViewSize(width: width, height: nil))
+            if !current.indices.isEmpty, current.width + spacing + size.width > width {
+                rows.append(current)
+                current = Row()
+            }
+            current.width += current.indices.isEmpty ? size.width : spacing + size.width
+            current.height = max(current.height, size.height)
+            current.indices.append(index)
+        }
+        if !current.indices.isEmpty { rows.append(current) }
+        return rows
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = rows(subviews, within: proposal.width ?? .infinity)
+        // Fills the width it is offered, as the scroll view did; the rows line up inside it.
+        let widest = rows.map(\.width).max() ?? 0
+        let width = proposal.width.map { $0.isFinite ? $0 : widest } ?? widest
+        let height = rows.reduce(0) { $0 + $1.height } + spacing * CGFloat(max(rows.count - 1, 0))
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in rows(subviews, within: bounds.width) {
+            var x = trailing ? bounds.maxX - row.width : bounds.minX
+            for index in row.indices {
+                let size = subviews[index].sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+                subviews[index].place(
+                    at: CGPoint(x: x, y: y + (row.height - size.height) / 2),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(size))
+                x += size.width + spacing
+            }
+            y += row.height + spacing
+        }
+    }
+}
+
 /// A result's files, or the files the person sent, one chip each (📄 and the title); a tap opens
 /// it in the viewer. A small box with a hairline, as the prototype's .chip; it grows with the text
-/// size. `trailing` lines the chips up on the right, under the person's own bubble.
+/// size and wraps onto more lines. `trailing` lines the chips up on the right, under the person's
+/// own bubble.
 struct DocumentChips: View {
     let documents: [DocumentInfo]
     var trailing = false
@@ -312,32 +369,29 @@ struct DocumentChips: View {
 
     var body: some View {
         if !documents.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(documents, id: \.path) { doc in
-                        Button { open(doc) } label: {
-                            HStack(spacing: 5) {
-                                Text("📄")
-                                Text(doc.title).lineLimit(1)
-                            }
-                            .font(.footnote)
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 9)
-                            .frame(minHeight: height)
-                            .background(
-                                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                                    .fill(Palette.bg))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                                    .strokeBorder(Palette.border))
-                            .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            WrapLayout(spacing: 6, trailing: trailing) {
+                ForEach(documents, id: \.path) { doc in
+                    Button { open(doc) } label: {
+                        HStack(spacing: 5) {
+                            Text("📄")
+                            Text(doc.title).lineLimit(1)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("document.chip.\(doc.path)")
+                        .font(.footnote)
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 9)
+                        .frame(minHeight: height)
+                        .background(
+                            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                                .fill(Palette.bg))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                                .strokeBorder(Palette.border))
+                        .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("document.chip.\(doc.path)")
                 }
             }
-            .defaultScrollAnchor(trailing ? UnitPoint.trailing : UnitPoint.leading)
             .accessibilityIdentifier("documents")
         }
     }
