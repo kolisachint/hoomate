@@ -67,7 +67,8 @@ fn inkuno_theme(t: Theme, zoom: f32) -> inkuno_ui::theme::Theme {
 
 /// The text size the keys chose, on this machine.
 fn zoom_of(cx: &gpui::App) -> f32 {
-    cx.global::<crate::device::DeviceSettings>().zoom()
+    cx.try_global::<crate::device::DeviceSettings>()
+        .map_or(1.0, crate::device::DeviceSettings::zoom)
 }
 
 pub enum DocumentEvent {
