@@ -675,7 +675,7 @@ Turn on **Labels** in the pink bar to see each number (Q1 to Q7) on the screens.
 
 | # | Where | What changed | Why |
 |---|---|---|---|
-| Q1 | Both | **Home has two sections.** One summary line, then **Needs you** (open decisions, results to review and stopped tasks, the oldest first, one card each) and **Running** (working and queued tasks, one line each with a progress bar). The four count tiles and the per-state sections are gone. | The tiles repeated the section counts. Two sections answer the two questions: what waits on me, and what moves on its own. |
+| Q1 | Both | **Home has two sections.** One summary line, then **Needs you** (open decisions first, then stopped tasks, then results to review, the oldest first in each, one card each) and **Running** (working and queued tasks, one line each with a progress bar). The four count tiles and the per-state sections are gone. | The tiles repeated the section counts. Two sections answer the two questions: what waits on me, and what moves on its own. |
 | Q2 | Both | **One decision card.** An approval or a question looks the same on Home, in a channel and in the task: the question in bold, then the options or Approve / Decline. Once answered, it folds to one line. | You learn one shape and see it everywhere. |
 | Q3 | Both | **The task view has one order.** The title, one status line ("Working, step 3 of 5, in 🦉 Hoomate"), the **Now** card, then **Decisions**, **Steps** and **Messages**. The Now card always sits in the same place and shows the one thing that matters now: the open decision, the stop and its reason, the result, or the step in progress with its latest activity. Files sit in the Now card. | Every task reads the same way, top to bottom. |
 | Q4 | Both | **A decision track.** Each choice you made on the task is one line: what you chose, on which question, and when. "✓ Approved, move the Markdown view into its own part, 6m". Approve, decline, answer, stop, resume, restart, close and reopen all add a line. | You can see why the task went the way it did without reading the chat. |
@@ -2051,7 +2051,7 @@ function askBlock(t, ask, live, sh, place){
 function decisionCard(t, live, sh, place){ return '<div class="dc" data-pin="Q2">' + askBlock(t, t.ask || {}, live, sh, place) + '</div>'; }
 function decLine(d){
   var m = /^Declined/.test(d.a) ? '<span class="m no">✕</span>' : /^(Approved|Resumed|Closed|Reopened|Stopped|Restarted)/.test(d.a) && !d.q ? '<span class="m ev">•</span>' : '<span class="m">✓</span>';
-  return '<li>' + m + '<span><b>' + esc(d.a) + '</b>' + (d.q ? '<span class="q">, ' + esc(lc(d.q)) + '</span>' : '') + '</span><span class="tm">' + rel(d.at) + '</span></li>';
+  return '<li>' + m + '<span><b>' + esc(d.a) + '</b>' + (d.q ? '<span class="q">, ' + esc(lc(d.q.replace(/\?$/, ''))) + '</span>' : '') + '</span><span class="tm">' + rel(d.at) + '</span></li>';
 }
 function agentHead(ch, extra, at, showCh){
   var c = D.channels[ch] || {};
@@ -2128,7 +2128,8 @@ function homeHtml(sh){
   var ts = openTasks(), need = [], run = [];
   ts.forEach(function(t){ (t.state === 'working' ? run : need).push(t); });
   var waitAt = function(t){ var e = lastEv(t); return e ? e.at : t.updated; };
-  need.sort(function(a, b){ return waitAt(a) - waitAt(b); });
+  var rank = { needs:0, stopped:1, done:2 };
+  need.sort(function(a, b){ return rank[a.state] - rank[b.state] || waitAt(a) - waitAt(b); });
   run.sort(function(a, b){ return (a.queued ? 1 : 0) - (b.queued ? 1 : 0) || b.updated - a.updated; });
   if (!ts.length) return '<div class="hempty">' + E('🎉') + ' All clear. Nothing is open.</div>';
   var q = run.filter(function(t){ return t.queued; }).length, r = run.length - q;
