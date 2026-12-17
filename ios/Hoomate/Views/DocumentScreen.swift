@@ -26,7 +26,7 @@ struct DocumentScreen: View {
         let markdown = documentReadsAsPage(path: path)
         let picture = showsPicture(doc)
         content(doc, markdown: markdown)
-            .navigationTitle(titleEmoji(picture: picture) + " " + documentName(path: path))
+            .navigationTitle(titleEmoji() + " " + documentName(path: path))
             .navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
@@ -48,7 +48,7 @@ struct DocumentScreen: View {
                 // The title, with "HTML, read as Markdown" under a page, as the prototype's.
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 0) {
-                        Text(titleEmoji(picture: picture) + " " + documentName(path: path))
+                        Text(titleEmoji() + " " + documentName(path: path))
                             .font(.headline)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -96,14 +96,12 @@ struct DocumentScreen: View {
 
     /// An HTML page, which the reader shows as Markdown.
     private var isHTML: Bool {
-        let lower = path.lowercased()
-        return lower.hasSuffix(".html") || lower.hasSuffix(".htm")
+        documentIsHtml(path: path)
     }
 
-    /// 🖼️ for a picture, 🌐 for an HTML page, 📄 for the rest, as the prototype's titles.
-    private func titleEmoji(picture: Bool) -> String {
-        if picture { return "🖼️" }
-        return isHTML ? "🌐" : "📄"
+    /// The file's icon from the shared core: 🖼️ picture, 📝 Markdown, 🌐 HTML, 📄 other.
+    private func titleEmoji() -> String {
+        documentIcon(path: path)
     }
 
     private func showsPicture(_ doc: OpenedDocument?) -> Bool {

@@ -34,8 +34,8 @@ struct FilesScreen: View {
         .overlay {
             if files.isEmpty {
                 ContentUnavailableView(
-                    "No files yet", systemImage: "paperclip",
-                    description: Text("Files you send and files the agents make show here."))
+                    emptyFilesTitle(), systemImage: "paperclip",
+                    description: Text(emptyFilesDetail()))
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }

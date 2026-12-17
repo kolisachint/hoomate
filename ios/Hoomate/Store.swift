@@ -200,6 +200,12 @@ final class Store {
         return client?.files() ?? []
     }
 
+    /// The 📎 Files row's count line: "4 files · what you sent and what the agents made".
+    var filesLine: String {
+        _ = revision
+        return client?.filesLine() ?? ""
+    }
+
     /// Every ask that waits on the person, from every channel, oldest first.
     var needsYouFeed: [FeedEntry] {
         _ = revision

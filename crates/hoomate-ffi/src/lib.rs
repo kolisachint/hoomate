@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use hoomate_client::{Client, Event, Pairing, Status};
 use hoomate_core::sidebar::{Badge, NodeId, RowKind, SidebarState};
-use hoomate_core::{Workspace, feed, palette, shown, sidebar, words};
+use hoomate_core::{Workspace, feed, files, palette, shown, sidebar, words};
 use hoomate_protocol::{
     self as model, AskMode, Author, ClientMessage, OptionStyle, Place, TaskState,
 };
@@ -545,6 +545,30 @@ pub fn document_is_markdown(path: String) -> bool {
     hoomate_core::document::is_markdown(&path)
 }
 
+/// True for `.html` and `.htm` (the viewer's "HTML, read as Markdown" line).
+#[uniffi::export]
+pub fn document_is_html(path: String) -> bool {
+    hoomate_core::document::is_html(&path)
+}
+
+/// The viewer's icon for a file, as the Files list has it: 🖼️ picture, 📝 Markdown, 🌐 HTML,
+/// 📄 other.
+#[uniffi::export]
+pub fn document_icon(path: String) -> String {
+    files::Kind::of(&path).icon().to_string()
+}
+
+/// The empty Files list's title, and the line under it.
+#[uniffi::export]
+pub fn empty_files_title() -> String {
+    words::EMPTY_FILES_TITLE.to_string()
+}
+
+#[uniffi::export]
+pub fn empty_files_detail() -> String {
+    words::EMPTY_FILES_DETAIL.to_string()
+}
+
 /// True for a file the reader draws as a page: Markdown, or HTML (shown through
 /// `document_text_to_show`).
 #[uniffi::export]
@@ -674,6 +698,12 @@ impl HoomateClient {
     pub fn palette(&self, query: String, commands: Vec<PaletteCommand>) -> Vec<PaletteItem> {
         self.client
             .with_workspace(|ws| palette_items(ws, &query, &commands))
+    }
+
+    /// The 📎 Files row's count line: "4 files · what you sent and what the agents made".
+    pub fn files_line(&self) -> String {
+        self.client
+            .with_workspace(hoomate_core::summary::files_line)
     }
 
     /// How many tasks wait on the person.
@@ -1036,7 +1066,13 @@ pub(crate) fn task_info(ws: &Workspace, t: &model::Task) -> TaskInfo {
                     .map(|s| StepInfo {
                         text: s.text.clone(),
                         done: s.done,
-                        mark: if s.done { "✓" } else { "○" }.to_string(),
+                        mark: if s.done {
+                            feed::Mark::Done
+                        } else {
+                            feed::Mark::ToDo
+                        }
+                        .glyph()
+                        .to_string(),
                     })
                     .collect(),
             })

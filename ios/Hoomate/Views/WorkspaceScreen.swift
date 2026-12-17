@@ -17,11 +17,8 @@ struct WorkspaceScreen: View {
     @State private var name = ""
     @ScaledMetric(relativeTo: .callout) private var searchHeight: CGFloat = 36
 
-    /// "4 files · what you sent and what the agents made", under 📎 Files.
-    private var filesLine: String {
-        let count = store.files.count
-        return "\(count) \(count == 1 ? "file" : "files") · what you sent and what the agents made"
-    }
+    /// "4 files · what you sent and what the agents made", under 📎 Files (counted in the core).
+    private var filesLine: String { store.filesLine }
 
     var body: some View {
         let needs = store.needsYouFeed

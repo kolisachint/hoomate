@@ -3,13 +3,13 @@
 //! [`list`]; a row opens in the viewer (Inkuno's reader for Markdown and HTML, its picture
 //! viewer for pictures).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hoomate_protocol::{Author, Millis, Place};
 
 use crate::Workspace;
 use crate::attach;
-use crate::document::{file_name, is_markdown};
+use crate::document::{file_name, is_html, is_markdown};
 
 /// Which way a file went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -45,7 +45,7 @@ impl Kind {
             Kind::Picture
         } else if is_markdown(&name) {
             Kind::Markdown
-        } else if name.ends_with(".html") || name.ends_with(".htm") {
+        } else if is_html(path) {
             Kind::Html
         } else {
             Kind::Other
@@ -88,56 +88,91 @@ pub struct FileRow {
     pub at: Millis,
 }
 
-/// Every file in the feeds and threads the client holds, newest first. A file sent or made more
-/// than once in a channel is one row, at its newest time. Archived channels are left out.
-pub fn list(ws: &Workspace) -> Vec<FileRow> {
-    let mut rows: HashMap<(String, String), FileRow> = HashMap::new();
+/// One file a message sent or made, where it is.
+struct Entry<'a> {
+    channel_id: &'a str,
+    task_id: Option<&'a str>,
+    path: &'a str,
+    way: Way,
+    at: Millis,
+}
+
+/// Every file in the feeds and threads, in the channels that are not archived: one entry per
+/// file a message sent or made.
+fn entries(ws: &Workspace) -> Vec<Entry<'_>> {
+    let mut out = Vec::new();
     for (place, messages) in ws.all_messages() {
-        let (channel_id, thread_task) = match place {
-            Place::Channel(id) => (id.clone(), None),
+        let (channel_id, thread_task): (&str, Option<&str>) = match place {
+            Place::Channel(id) => (id.as_str(), None),
             Place::Task(id) => match ws.task(id) {
-                Some(t) => (t.channel_id.clone(), Some(id.clone())),
+                Some(t) => (t.channel_id.as_str(), Some(id.as_str())),
                 None => continue,
             },
         };
-        if !ws.channel(&channel_id).is_some_and(|c| !c.archived) {
+        if !ws.channel(channel_id).is_some_and(|c| !c.archived) {
             continue;
         }
         for m in messages {
-            let task_id = thread_task.clone().or_else(|| m.task_id.clone());
-            let sent = m.attachments.iter().filter(|_| m.author == Author::You);
+            let task_id = thread_task.or(m.task_id.as_deref());
+            let sent = m
+                .attachments
+                .iter()
+                .filter(|_| m.author == Author::You)
+                .map(|p| (p, Way::Input));
             let made = m
                 .documents
                 .iter()
                 .chain(m.item.iter().flat_map(|i| i.documents.iter()))
-                .map(|d| &d.path);
-            let all = sent
-                .map(|p| (p, Way::Input))
-                .chain(made.map(|p| (p, Way::Output)));
-            for (path, way) in all {
-                let key = (channel_id.clone(), path.clone());
-                if rows.get(&key).is_some_and(|r| r.at > m.at) {
-                    continue;
-                }
-                rows.insert(
-                    key,
-                    FileRow {
-                        path: path.clone(),
-                        name: file_name(path),
-                        kind: Kind::of(path),
-                        way,
-                        channel_id: channel_id.clone(),
-                        task_id: task_id.clone(),
-                        origin: origin(ws, &channel_id, task_id.as_deref()),
-                        at: m.at,
-                    },
-                );
+                .map(|d| (&d.path, Way::Output));
+            for (path, way) in sent.chain(made) {
+                out.push(Entry {
+                    channel_id,
+                    task_id,
+                    path,
+                    way,
+                    at: m.at,
+                });
             }
         }
+    }
+    out
+}
+
+/// Every file in the feeds and threads the client holds, newest first. A file sent or made more
+/// than once in a channel is one row, at its newest time. Archived channels are left out.
+pub fn list(ws: &Workspace) -> Vec<FileRow> {
+    let mut rows: HashMap<(String, String), FileRow> = HashMap::new();
+    for e in entries(ws) {
+        let key = (e.channel_id.to_string(), e.path.to_string());
+        if rows.get(&key).is_some_and(|r| r.at > e.at) {
+            continue;
+        }
+        rows.insert(
+            key,
+            FileRow {
+                path: e.path.to_string(),
+                name: file_name(e.path),
+                kind: Kind::of(e.path),
+                way: e.way,
+                channel_id: e.channel_id.to_string(),
+                task_id: e.task_id.map(str::to_string),
+                origin: origin(ws, e.channel_id, e.task_id),
+                at: e.at,
+            },
+        );
     }
     let mut out: Vec<FileRow> = rows.into_values().collect();
     out.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.name.cmp(&b.name)));
     out
+}
+
+/// How many rows [`list`] has (a file in one channel counts once), without building them.
+pub fn count(ws: &Workspace) -> usize {
+    entries(ws)
+        .iter()
+        .map(|e| (e.channel_id, e.path))
+        .collect::<HashSet<_>>()
+        .len()
 }
 
 /// "🌱 Garden plan › Seed kits", or the channel alone.
@@ -234,5 +269,9 @@ mod tests {
         assert!(rows[1].origin.ends_with("› Task tf"));
         assert_eq!(rows[2].task_id, None);
         assert_eq!(rows[2].kind, Kind::Picture);
+        // The count is the rows' count: plan.md is one file, however many times it came.
+        assert_eq!(count(&ws), rows.len());
+        assert_eq!(count(&ws), 3);
+        assert_eq!(count(&Workspace::default()), 0);
     }
 }

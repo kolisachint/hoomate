@@ -85,10 +85,19 @@ pub fn empty_feed(needs_you: bool) -> &'static str {
     }
 }
 
+/// The empty Files list's title, and the line under it.
+pub const EMPTY_FILES_TITLE: &str = "No files yet";
+pub const EMPTY_FILES_DETAIL: &str = "Files you send and files the agents make show here.";
+
 /// What the empty Files list says.
 pub fn empty_files() -> &'static str {
     "No files yet. Files you send and files the agents make show here."
 }
+
+/// What the apps and the host say when they speak different protocol versions: no numbers, only
+/// the advice to update the older one.
+pub const VERSION_WORDS: &str =
+    "This app and the host are different versions: update the older one.";
 
 /// What a channel's message field says: "Message Garden plan…", or the reply hint once ↩ Reply
 /// picked a task.
@@ -384,5 +393,29 @@ mod plan_words {
         t.past_plans.push(vec![s(true)]);
         assert_eq!(earlier_plans(&t).as_deref(), Some("Earlier plans · 2"));
         assert_eq!(plan_done(&t.past_plans[0]), "1 of 2 done");
+    }
+}
+
+#[cfg(test)]
+mod version_words {
+    use super::*;
+
+    #[test]
+    fn version_words_carry_no_numbers() {
+        assert!(!VERSION_WORDS.chars().any(|c| c.is_ascii_digit()));
+        assert!(VERSION_WORDS.ends_with("update the older one."));
+    }
+}
+
+#[cfg(test)]
+mod empty_files_words {
+    use super::*;
+
+    #[test]
+    fn the_title_and_the_line_make_the_empty_files_words() {
+        assert_eq!(
+            empty_files(),
+            format!("{EMPTY_FILES_TITLE}. {EMPTY_FILES_DETAIL}")
+        );
     }
 }
