@@ -1066,10 +1066,14 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
+                        // Another turn than the one running: a plan replayed on resume.
+                        let replay = !turn.is_empty()
+                            && lock(book).turns.get(&task_id).is_some_and(|r| *r != turn);
                         send(EngineEvent::Plan {
                             task_id,
                             steps,
                             turn,
+                            replay,
                         });
                     }
                 }
@@ -1573,6 +1577,7 @@ mod tests {
             EngineEvent::Plan {
                 task_id: "t1".into(),
                 turn: "u1".into(),
+                replay: false,
                 steps: vec![
                     hoomate_protocol::Step {
                         text: "Find seed kits".into(),

@@ -121,24 +121,29 @@ pub fn text_to_show(path: &str, text: &str) -> String {
 /// A simple HTML page as Markdown, for Inkuno's reader: enough for the pages an agent writes
 /// (a report, a summary), not a browser.
 pub fn html_as_markdown(html: &str) -> String {
+    /// What follows `</name ...>`, found without regard to case; nothing when there is no end tag.
+    fn past_end_tag<'a>(rest: &'a str, name: &str) -> &'a str {
+        let lower = rest.to_ascii_lowercase();
+        let end = format!("</{name}");
+        match lower.find(&end) {
+            Some(at) => rest[at..].find('>').map_or("", |gt| &rest[at + gt + 1..]),
+            None => "",
+        }
+    }
     let mut out = String::new();
     let mut rest = html;
-    // Inside <script>, <style>, <head> or <title>: the text is left out until its end tag.
-    let mut skip: Option<String> = None;
     let mut list_depth: usize = 0;
     let mut ordered: Vec<usize> = Vec::new();
+    // The width of each open list item's marker, so a nested list lines up under its text.
+    let mut widths: Vec<usize> = Vec::new();
     let mut href: Vec<String> = Vec::new();
     let mut pre = false;
     while !rest.is_empty() {
         let Some(lt) = rest.find('<') else {
-            if skip.is_none() {
-                push_text(&mut out, rest, pre);
-            }
+            push_text(&mut out, rest, pre);
             break;
         };
-        if skip.is_none() {
-            push_text(&mut out, &rest[..lt], pre);
-        }
+        push_text(&mut out, &rest[..lt], pre);
         rest = &rest[lt..];
         if rest.starts_with("<!--") {
             rest = rest.find("-->").map_or("", |e| &rest[e + 3..]);
@@ -156,18 +161,20 @@ pub fn html_as_markdown(html: &str) -> String {
             .take_while(|c| c.is_ascii_alphanumeric())
             .collect::<String>()
             .to_ascii_lowercase();
-        if let Some(s) = &skip {
-            if closing && &name == s {
-                skip = None;
-            }
-            continue;
-        }
         match (name.as_str(), closing) {
-            ("script" | "style" | "head" | "title" | "noscript" | "svg", false) => {
+            // Their text is left out: jump straight to the end tag, since a script's `<` is no tag.
+            ("script" | "style" | "title" | "noscript" | "svg", false) => {
                 if !body.ends_with('/') {
-                    skip = Some(name);
+                    rest = past_end_tag(rest, &name);
                 }
             }
+            ("p" | "div", false) if list_depth > 0 => {
+                if !(out.ends_with("- ") || out.ends_with(". ")) {
+                    line(&mut out);
+                    out.push_str(&" ".repeat(widths.iter().sum()));
+                }
+            }
+            ("p" | "div", true) if list_depth > 0 => {}
             ("h1" | "h2" | "h3" | "h4" | "h5" | "h6", false) => {
                 let level = name[1..].parse::<usize>().unwrap_or(1);
                 block(&mut out);
@@ -190,30 +197,39 @@ pub fn html_as_markdown(html: &str) -> String {
             ("ul", false) => {
                 list_depth += 1;
                 ordered.push(0);
+                widths.push(0);
                 line(&mut out);
             }
             ("ol", false) => {
                 list_depth += 1;
                 ordered.push(1);
+                widths.push(0);
                 line(&mut out);
             }
             ("ul" | "ol", true) => {
                 list_depth = list_depth.saturating_sub(1);
                 ordered.pop();
+                widths.pop();
                 if list_depth == 0 {
                     block(&mut out);
                 }
             }
             ("li", false) => {
                 line(&mut out);
-                out.push_str(&"  ".repeat(list_depth.saturating_sub(1)));
-                match ordered.last_mut() {
+                let parents: usize = widths.iter().rev().skip(1).sum();
+                out.push_str(&" ".repeat(parents));
+                let marker = match ordered.last_mut() {
                     Some(n) if *n > 0 => {
-                        out.push_str(&format!("{n}. "));
+                        let m = format!("{n}. ");
                         *n += 1;
+                        m
                     }
-                    _ => out.push_str("- "),
+                    _ => "- ".to_string(),
+                };
+                if let Some(w) = widths.last_mut() {
+                    *w = marker.len();
                 }
+                out.push_str(&marker);
             }
             ("strong" | "b", _) => out.push_str("**"),
             ("em" | "i", _) => out.push('*'),
@@ -352,5 +368,18 @@ mod html_tests {
         assert!(!reads_as_page("data.csv"));
         assert_eq!(text_to_show("a.txt", "<b>x</b>"), "<b>x</b>");
         assert_eq!(text_to_show("a.html", "<b>x</b>"), "**x**\n");
+    }
+
+    #[test]
+    fn a_script_with_a_less_than_sign_keeps_the_rest_of_the_page() {
+        let html =
+            "<head><meta charset=utf-8><SCRIPT>for(i=0;i<n;i++){}</Script><body><p>After</p>";
+        assert_eq!(html_as_markdown(html), "After\n");
+    }
+
+    #[test]
+    fn list_items_with_paragraphs_and_nested_lists_stay_lists() {
+        let html = "<ol><li><p>One</p><ul><li>Inner</li></ul></li><li><p>Two</p></li></ol>";
+        assert_eq!(html_as_markdown(html), "1. One\n   - Inner\n2. Two\n");
     }
 }

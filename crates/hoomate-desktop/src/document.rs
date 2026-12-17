@@ -46,6 +46,7 @@ pub fn bindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("escape", Back, doc),
         KeyBinding::new(w("cmd-=", "ctrl-="), ZoomIn, doc),
         KeyBinding::new(w("cmd-+", "ctrl-+"), ZoomIn, doc),
+        KeyBinding::new(w("cmd-shift-=", "ctrl-shift-="), ZoomIn, doc),
         KeyBinding::new(w("cmd--", "ctrl--"), ZoomOut, doc),
         KeyBinding::new(w("cmd-0", "ctrl-0"), ZoomFit, doc),
         KeyBinding::new(w("cmd-c", "ctrl-c"), editor::Copy, text),

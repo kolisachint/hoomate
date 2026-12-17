@@ -47,6 +47,9 @@ pub enum EngineEvent {
         /// The turn the plan belongs to (hoocode's `turnId`). A plan from another turn than the
         /// last one starts a new list; the host keeps the old one as history. Empty: unknown.
         turn: String,
+        /// An earlier turn's plan sent again (hoocode replays them when a thread resumes), not
+        /// the running turn's: it goes to the history and leaves the checklist alone.
+        replay: bool,
     },
     /// Files the worker made for the person, for the task's result: hoocode's `resultFile` items,
     /// or the files it wrote. Paths are absolute; the host makes them relative to the channel.

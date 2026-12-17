@@ -592,6 +592,22 @@ fn a_task_waits_is_answered_and_finishes_with_a_result() {
         ("Make it four", Some("th1"))
     );
     assert_eq!(h.store.ws.task(&id).unwrap().state, TaskState::Working);
+
+    // This later turn that makes a file but says nothing leaves the earlier words as they were.
+    h.engine_event(doc("budget.md", true));
+    h.engine_event(EngineEvent::Finished {
+        task_id: id.clone(),
+        result: Ok(()),
+    });
+    let earlier = h
+        .store
+        .ws
+        .messages(&Place::Task(id.clone()))
+        .iter()
+        .find(|m| m.id == said.id)
+        .unwrap()
+        .clone();
+    assert_eq!(earlier.documents, fi.documents);
 }
 
 #[test]
@@ -1288,11 +1304,13 @@ fn the_checklist_is_the_agents_own_plan() {
     h.engine_event(EngineEvent::Plan {
         task_id: id.clone(),
         turn: "u1".into(),
+        replay: false,
         steps: vec![step("Find trains", true), step("Book seats", false)],
     });
     h.engine_event(EngineEvent::Plan {
         task_id: id.clone(),
         turn: "u1".into(),
+        replay: false,
         steps: vec![step("Find trains", true), step("Book seats", true)],
     });
     let t = h.store.ws.task(&id).unwrap();
@@ -1496,13 +1514,15 @@ fn a_new_turns_plan_keeps_the_old_one() {
         text: text.into(),
         done,
     };
-    let plan = |h: &mut Host, turn: &str, steps: Vec<hoomate_protocol::Step>| {
+    let send = |h: &mut Host, turn: &str, steps: Vec<hoomate_protocol::Step>, replay| {
         h.engine_event(EngineEvent::Plan {
             task_id: id.clone(),
             steps,
             turn: turn.into(),
+            replay,
         });
     };
+    let plan = |h: &mut Host, turn: &str, steps| send(h, turn, steps, false);
     let first = vec![step("Find trains", true), step("Book seats", true)];
     plan(
         &mut h,
@@ -1518,13 +1538,20 @@ fn a_new_turns_plan_keeps_the_old_one() {
     assert_eq!(t.steps, second);
     assert_eq!(t.past_plans, vec![first.clone()]);
     // hoocode replays the earlier plans when a session resumes: they are kept once, and the
-    // list stays the newest.
-    plan(&mut h, "turn-1", first.clone());
-    plan(&mut h, "turn-2", second.clone());
+    // list stays the newest, even when a replay carries older ticks.
+    send(&mut h, "u1", first.clone(), true);
+    send(&mut h, "u2", vec![step("Pack bags", false)], true);
     let t = h.store.ws.task(&id).unwrap();
     assert_eq!(
         (t.steps.clone(), t.past_plans.clone()),
-        (second, vec![first])
+        (second.clone(), vec![first.clone()])
+    );
+    // A new turn whose plan is an old one again still shows it, and keeps the one before.
+    plan(&mut h, "u3", first.clone());
+    let t = h.store.ws.task(&id).unwrap();
+    assert_eq!(
+        (t.steps.clone(), t.past_plans.clone()),
+        (first.clone(), vec![first, second])
     );
 }
 
@@ -1557,10 +1584,11 @@ fn without_a_turn_a_plan_with_no_step_in_common_is_new() {
         &mut t,
         &[step("A"), step("C")],
         None,
-        ""
+        "",
+        false
     ));
     assert!(t.past_plans.is_empty());
     t.steps = vec![step("A"), step("C")];
-    assert!(super::keep_old_plan(&mut t, &[step("D")], None, ""));
+    assert!(super::keep_old_plan(&mut t, &[step("D")], None, "", false));
     assert_eq!(t.past_plans, vec![vec![step("A"), step("C")]]);
 }

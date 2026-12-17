@@ -429,7 +429,9 @@ impl Host {
     }
 
     /// Puts the files a task made on its worker's last words in the task's thread, so they show
-    /// as attachments where the agent said it made them.
+    /// as attachments where the agent said it made them. Only words of this turn: when the
+    /// worker said nothing since the person or the coordinator last spoke, the result card alone
+    /// shows the files.
     fn attach_to_last_word(&mut self, task_id: &str, docs: &[Document]) {
         if docs.is_empty() {
             return;
@@ -441,7 +443,8 @@ impl Host {
             .messages(&place)
             .iter()
             .rev()
-            .find(|m| m.author == Author::Worker)
+            .find(|m| matches!(m.author, Author::Worker | Author::You | Author::Coordinator))
+            .filter(|m| m.author == Author::Worker)
             .cloned();
         if let Some(mut m) = last {
             for d in docs {
@@ -1205,6 +1208,7 @@ impl Host {
                 task_id,
                 steps,
                 turn,
+                replay,
             } => {
                 // A plan matters while the task runs; a late one must not change a finished task.
                 if let Some(mut t) = self.task(&task_id).filter(|t| {
@@ -1227,9 +1231,16 @@ impl Host {
                             );
                         }
                     }
-                    let last = self.plan_turns.insert(task_id.clone(), turn.clone());
-                    if keep_old_plan(&mut t, &steps, last.as_deref(), &turn) {
+                    let last = if replay {
+                        self.plan_turns.get(&task_id).cloned()
+                    } else {
+                        self.plan_turns.insert(task_id.clone(), turn.clone())
+                    };
+                    let before = t.past_plans.len();
+                    if keep_old_plan(&mut t, &steps, last.as_deref(), &turn, replay) {
                         t.steps = steps;
+                        self.put(t);
+                    } else if t.past_plans.len() != before {
                         self.put(t);
                     }
                 }
@@ -1760,31 +1771,53 @@ mod tests;
 pub const KEPT_PLANS: usize = 20;
 
 /// Before `t.steps` becomes `new`: keeps the old list in `t.past_plans` when the new one starts
-/// a fresh plan. A fresh plan comes from another turn than the last one; when the last turn is
-/// not known (after a restart), from a list that shares no step with the old. Returns false for
-/// a plan already kept (hoocode replays a session's earlier plans when it resumes): the task
-/// keeps its list as it is.
+/// a fresh plan, and returns whether `new` becomes the checklist. A plan from the turn that runs
+/// is fresh when it comes from another turn than the last one; when the last turn is not known
+/// (after a restart), when it shares no step with the old list. The same steps with new ticks are
+/// the same plan. A replayed plan (an earlier turn's, sent again when hoocode resumes) only goes
+/// into the history, once, unless it is the list the task shows.
 fn keep_old_plan(
     t: &mut Task,
     new: &[hoomate_protocol::Step],
     last: Option<&str>,
     turn: &str,
+    replay: bool,
 ) -> bool {
     let texts = |s: &[hoomate_protocol::Step]| s.iter().map(|x| x.text.clone()).collect::<Vec<_>>();
-    if t.past_plans.iter().any(|p| texts(p) == texts(new)) {
+    let same_steps = texts(&t.steps) == texts(new);
+    let kept = t.past_plans.iter().any(|p| texts(p) == texts(new));
+    if replay {
+        if same_steps {
+            return true;
+        }
+        if !kept {
+            t.past_plans.push(new.to_vec());
+            trim_plans(t);
+        }
         return false;
     }
-    if t.steps.is_empty() || t.steps == new {
+    if t.steps.is_empty() || same_steps {
         return true;
     }
     let fresh = match last {
         Some(last) if !turn.is_empty() && !last.is_empty() => last != turn,
-        _ => !new.iter().any(|s| t.steps.iter().any(|o| o.text == s.text)),
+        _ => {
+            // Not known which turn came last: a list already kept is a replay.
+            if kept {
+                return false;
+            }
+            !new.iter().any(|s| t.steps.iter().any(|o| o.text == s.text))
+        }
     };
     if fresh {
         t.past_plans.push(std::mem::take(&mut t.steps));
-        let over = t.past_plans.len().saturating_sub(KEPT_PLANS);
-        t.past_plans.drain(..over);
+        trim_plans(t);
     }
     true
+}
+
+/// Keeps the newest [`KEPT_PLANS`] earlier plans.
+fn trim_plans(t: &mut Task) {
+    let over = t.past_plans.len().saturating_sub(KEPT_PLANS);
+    t.past_plans.drain(..over);
 }

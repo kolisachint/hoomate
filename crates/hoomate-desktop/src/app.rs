@@ -913,6 +913,10 @@ impl Hoomate {
                 self.document = Some(view);
             }
         }
+        if let Some(view) = &self.document {
+            let f = view.read(cx).text_focus(cx);
+            window.focus(&f, cx);
+        }
         cx.notify();
     }
 

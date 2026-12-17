@@ -69,6 +69,8 @@ pub fn short_reply(text: &str) -> ShortReply {
         let (bullet, rest) = list_item(line);
         let rest = rest.trim_start_matches('#').trim_start_matches('>').trim();
         let plain = plain(rest);
+        // A link's address is left out of the bubble: More still reaches it.
+        out.more |= plain.len() < rest.len() && rest.contains("](");
         if plain.is_empty() {
             continue;
         }
@@ -154,6 +156,13 @@ mod tests {
     }
 
     #[test]
+    fn a_link_leaves_more_so_its_address_is_reached() {
+        let r = short_reply("See [the report](https://x.y/r).");
+        assert_eq!(lines(&r), vec!["See the report."]);
+        assert!(r.more);
+    }
+
+    #[test]
     fn a_short_reply_stays_as_it_is() {
         let r = short_reply("Found 3 seed kits.");
         assert_eq!(lines(&r), vec!["Found 3 seed kits."]);
@@ -175,7 +184,8 @@ mod tests {
                 "• See the list"
             ]
         );
-        assert!(!r.more);
+        // The link's address is only in the whole reply.
+        assert!(r.more);
     }
 
     #[test]
