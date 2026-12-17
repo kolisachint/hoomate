@@ -2007,7 +2007,7 @@ function itemHtml(m, ch, idx, ctx){
   if (!t) return '';
   // v6.3 (M2): a new task is its card, nothing more.
   // Its second line hides while a bubble below already says what the task waits on.
-  if (m.k === 'start'){ var le = lastEv(t); return '<div class="tstart">' + taskRow(t, t.id === ctx.sel, !!le && evLive(le)) + '</div>'; }
+  if (m.k === 'start'){ var le = lastEv(t); if (t.closed && le) return ''; return '<div class="tstart">' + taskRow(t, t.id === ctx.sel, !!le && evLive(le)) + '</div>'; }
   if (m.k === 'ev' && m.kind === 'step') return '<div class="sysl">✓ ' + esc(m.text) + ', ' + esc(t.title) + '</div>';
   if (m.k === 'ev'){
     var live = evLive(m), body = '';
