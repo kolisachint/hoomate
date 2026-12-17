@@ -180,7 +180,8 @@ button.sysl:hover{color:var(--muted)}
 .htile{background:var(--panel);border-radius:10px;padding:9px 11px}
 .htile b{display:block;font-size:22px;font-weight:700;line-height:1.1}
 .htile span{font-size:11.5px;color:var(--muted)}
-.htile.amb b{color:var(--amber)}
+.htile.hamb b{color:var(--amber)}
+.sec-h.nc{text-transform:none;letter-spacing:0;font-size:12px}
 .hins{font-size:12.5px;color:var(--muted);margin:6px 0 4px;line-height:1.5}
 .hsec{margin-top:14px}
 .hsec-h{font-size:12px;font-weight:600;color:var(--muted);margin:0 0 6px}
@@ -2045,7 +2046,7 @@ function homeHtml(sh){
   var waitAt = function(t){ var e = lastEv(t); return e ? e.at : t.updated; };
   by.needs.sort(function(a, b){ return waitAt(a) - waitAt(b); });
   var h = '<div class="htiles" data-pin="M7">' +
-    [['needs', 'Needs you', ' amb'], ['working', 'Working', ''], ['stopped', 'Stopped', ''], ['done', 'To review', '']].map(function(x){
+    [['needs', 'Needs you', ' hamb'], ['working', 'Working', ''], ['stopped', 'Stopped', ''], ['done', 'To review', '']].map(function(x){
       return '<div class="htile' + (by[x[0]].length && x[2] ? x[2] : '') + '"><b>' + by[x[0]].length + '</b><span>' + x[1] + '</span></div>'; }).join('') + '</div>';
   if (!ts.length) return h + '<div class="hempty">' + E('🎉') + ' All clear. Nothing is open.</div>';
   // What stands out, in one or two short sentences.
@@ -2093,7 +2094,7 @@ function taskBody(t, shell){
   var vis = all ? t.steps : t.steps.filter(function(s){ return s.s === 'doing' || s.s === 'halt'; });
   if (!all && !vis.length){ var nx = t.steps.filter(function(s){ return s.s === 'todo'; })[0]; if (nx) vis = [nx]; }
   var hidden = t.steps.length - vis.length;
-  h += '<div class="tsec" data-pin="M4"><div class="sec-h">Steps, ' + dn + ' of ' + t.steps.length + ' done</div><ul class="steps">' +
+  h += '<div class="tsec" data-pin="M4"><div class="sec-h nc">Steps, ' + dn + ' of ' + t.steps.length + ' done</div><ul class="steps">' +
     vis.map(function(s){ var m = { done:'✓', doing:'◉', todo:'○', halt:'⊗' }[s.s]; return '<li class="' + s.s + '"><span class="m">' + m + '</span><span class="st">' + esc(s.t) + (s.note ? '<span class="note">' + esc(s.note) + '</span>' : '') + '</span></li>'; }).join('') + '</ul>';
   if (all || hidden) h += '<button class="sfold" data-act="steps-fold" data-id="' + t.id + '">' + (all ? '▾ Show less' : '▸ Show all ' + t.steps.length + ' steps') + '</button>';
   if (cur && cur.acts.length && SET().progress === 'Every step'){
