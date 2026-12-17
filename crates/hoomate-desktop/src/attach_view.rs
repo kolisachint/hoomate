@@ -65,6 +65,18 @@ impl Picked {
         }
     }
 
+    /// Files dropped on a composer: the files are added as picked; a folder is refused with a
+    /// notice unless `add` already said why (a size refusal stays); anything else is ignored.
+    pub fn drop_paths(&mut self, c: Composer, paths: Vec<PathBuf>) {
+        let (files, rest): (Vec<PathBuf>, Vec<PathBuf>) =
+            paths.into_iter().partition(|p| p.is_file());
+        let folders = rest.iter().any(|p| p.is_dir());
+        self.add(c, files);
+        if folders && self.notice.is_none() {
+            self.notice = Some((c, "Folders can't be attached.".into()));
+        }
+    }
+
     pub fn remove(&mut self, c: Composer, i: usize) {
         let files = self.files_mut(c);
         if i < files.len() {
@@ -160,12 +172,7 @@ impl Hoomate {
         el.drag_over::<gpui::ExternalPaths>(move |s, _, _, _| s.border_color(accent).border_2())
             .on_drop(
                 cx.listener(move |this, paths: &gpui::ExternalPaths, _, cx| {
-                    let (files, folders): (Vec<PathBuf>, Vec<PathBuf>) =
-                        paths.paths().iter().cloned().partition(|p| p.is_file());
-                    this.picked.add(c, files);
-                    if !folders.is_empty() {
-                        this.picked.notice = Some((c, "Folders can't be attached.".into()));
-                    }
+                    this.picked.drop_paths(c, paths.paths().to_vec());
                     cx.notify();
                 }),
             )
@@ -285,6 +292,37 @@ mod tests {
         assert!(matches!(&p.notice, Some((Composer::Task, n)) if n.contains("gone.txt")));
         p.remove(Composer::Task, 0);
         assert!(p.task.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dropped_folders_say_so_unless_a_file_is_too_big() {
+        let dir = std::env::temp_dir().join(format!("hoomate-drop-{}", std::process::id()));
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let small = dir.join("plan.md");
+        std::fs::write(&small, "# Plan").unwrap();
+        let big = dir.join("big.bin");
+        std::fs::write(&big, vec![0u8; attach::MAX_BYTES + 1]).unwrap();
+        let gone = dir.join("gone");
+
+        let mut p = Picked::default();
+        p.drop_paths(Composer::Channel, vec![sub.clone(), small.clone()]);
+        assert_eq!(p.channel, vec![small.clone()]);
+        assert!(
+            matches!(&p.notice, Some((Composer::Channel, n)) if n == "Folders can't be attached.")
+        );
+
+        // A size refusal from the files is not overwritten by the folder notice.
+        let mut p = Picked::default();
+        p.drop_paths(Composer::Task, vec![sub, big]);
+        assert!(p.task.is_empty());
+        assert!(matches!(&p.notice, Some((Composer::Task, n)) if n.contains("5 MB")));
+
+        // A path that no longer exists is not a folder: ignored without a notice.
+        let mut p = Picked::default();
+        p.drop_paths(Composer::Task, vec![gone]);
+        assert!(p.task.is_empty() && p.notice.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

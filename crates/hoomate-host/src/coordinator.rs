@@ -462,8 +462,9 @@ impl Host {
         self.settle(&Place::Channel(t.channel_id.clone()), Some(&t.id), how);
     }
 
-    /// Clears the line that `settle_task_item` left on the task's newest item, so a reopened
+    /// Clears the line that `settle_task_item` left on the task's newest result, so a reopened
     /// task's result is live again: its Close button comes back and the feed stops saying Closed.
+    /// Only a result is un-settled: an ask or a stop that a close settled stays as it is.
     fn unsettle_task_item(&mut self, t: &Task, how: &str) {
         let place = Place::Channel(t.channel_id.clone());
         let closed = self
@@ -474,9 +475,9 @@ impl Host {
             .rev()
             .find(|m| {
                 m.task_id.as_deref() == Some(t.id.as_str())
-                    && m.item
-                        .as_ref()
-                        .is_some_and(|i| i.settled.as_deref() == Some(how))
+                    && m.item.as_ref().is_some_and(|i| {
+                        i.kind == ItemKind::Result && i.settled.as_deref() == Some(how)
+                    })
             })
             .cloned();
         if let Some(mut m) = closed {

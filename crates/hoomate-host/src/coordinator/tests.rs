@@ -619,6 +619,55 @@ fn a_task_waits_is_answered_and_finishes_with_a_result() {
 }
 
 #[test]
+fn reopening_a_closed_wait_keeps_its_ask_closed() {
+    let (mut h, eng) = host();
+    let c = home(&h);
+    ask(&mut h, &c, "/task Plan the trip");
+    let id = h.store.ws.tasks()[0].id.clone();
+    let _ = eng.try_recv();
+    h.engine_event(EngineEvent::Started {
+        task_id: id.clone(),
+        session: session("s1", "th1"),
+    });
+    h.engine_event(EngineEvent::Asks {
+        task_id: id.clone(),
+        ask: approval("ask1"),
+    });
+    assert_eq!(h.store.ws.task(&id).unwrap().state, TaskState::NeedsYou);
+    let ask_item = feed(&h, &c).last().unwrap().clone();
+
+    // Closing a task that waits on an ask settles the ask "Closed.".
+    h.client(ClientMessage::Close {
+        task_id: id.clone(),
+    });
+    let closed = feed(&h, &c)
+        .into_iter()
+        .find(|m| m.id == ask_item.id)
+        .unwrap();
+    assert_eq!(closed.item.unwrap().settled.as_deref(), Some("Closed."));
+
+    // Reopening only un-settles a result, so the ask stays "Closed." and never reads "Answered".
+    h.client(ClientMessage::Reopen {
+        task_id: id.clone(),
+    });
+    assert!(!h.store.ws.task(&id).unwrap().closed);
+    let reopened = feed(&h, &c)
+        .into_iter()
+        .find(|m| m.id == ask_item.id)
+        .unwrap();
+    assert_eq!(
+        reopened.item.as_ref().unwrap().settled.as_deref(),
+        Some("Closed.")
+    );
+    let shown = hoomate_core::feed::entry(&h.store.ws, &c, &reopened);
+    let item = shown.item.unwrap();
+    assert_eq!(
+        (item.kind, item.live, item.settled.as_deref()),
+        (ItemKind::Ask, false, Some("Closed."))
+    );
+}
+
+#[test]
 fn a_worker_question_is_answered_in_words() {
     let (mut h, eng) = host();
     let c = home(&h);

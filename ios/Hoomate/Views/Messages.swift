@@ -334,7 +334,7 @@ struct WrapLayout: Layout {
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let rows = rows(subviews, within: proposal.width ?? .infinity)
+        let rows = self.rows(subviews, within: proposal.width ?? .infinity)
         // Fills the width it is offered, as the scroll view did; the rows line up inside it.
         let widest = rows.map(\.width).max() ?? 0
         let width = proposal.width.map { $0.isFinite ? $0 : widest } ?? widest
@@ -912,7 +912,8 @@ struct Composer<Leading: View>: View {
                 var why: String?
                 if let url {
                     let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-                    if url.hasDirectoryPath {
+                    if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+                        || url.hasDirectoryPath {
                         why = "Folders can't be attached."
                     } else if let reason = checkFiles(sizes: [UInt64(max(size, 0))]) {
                         why = reason
