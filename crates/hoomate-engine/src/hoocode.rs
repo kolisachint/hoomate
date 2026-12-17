@@ -1071,9 +1071,11 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
-                        // Another turn than the one running: a plan replayed on resume.
+                        // Not the running turn (none is recorded between a resume and the next
+                        // turn's start, or after its end): a plan replayed on resume. A new
+                        // turn's first plan follows its `turn/started`, which records the turn.
                         let replay = !turn.is_empty()
-                            && lock(book).turns.get(&task_id).is_some_and(|r| *r != turn);
+                            && lock(book).turns.get(&task_id).is_none_or(|r| *r != turn);
                         send(EngineEvent::Plan {
                             task_id,
                             steps,
@@ -1944,6 +1946,51 @@ mod tests {
             panic!("expected Started")
         };
         assert_eq!(session.thread, "th1");
+    }
+
+    #[test]
+    fn a_plan_replayed_before_the_next_turn_starts_is_a_replay() {
+        let (mut eng, events, servers) = engine();
+        let brief = TaskBrief {
+            task_id: "t1".into(),
+            folder: "/w".into(),
+            prompt: "go on".into(),
+            resume: Some("th1".into()),
+            ..Default::default()
+        };
+        let sender = thread::spawn(move || eng.send(brief));
+        let mut server = servers.recv_timeout(Duration::from_secs(5)).unwrap();
+        let req = server.next();
+        assert_eq!(req["method"], "initialize");
+        server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{"userAgent":"hoocode"}}));
+        assert_eq!(server.next()["method"], "initialized");
+        let req = server.next();
+        assert_eq!(req["method"], "thread/resume");
+        server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{"thread":{"id":"th1"}}}));
+        assert!(matches!(
+            events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            EngineEvent::Started { .. }
+        ));
+        // hoocode replays the plan of the turn that ran before the resume, then waits for the
+        // new turn's start: no turn is recorded yet, so the plan is not the running turn's.
+        server.send(json!({"jsonrpc":"2.0","method":"turn/plan/updated","params":{"threadId":"th1",
+            "turnId":"old","explanation":null,"plan":[{"step":"Find seed kits","status":"completed"}]}}));
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            EngineEvent::Plan {
+                task_id: "t1".into(),
+                turn: "old".into(),
+                replay: true,
+                steps: vec![hoomate_protocol::Step {
+                    text: "Find seed kits".into(),
+                    done: true
+                }]
+            }
+        );
+        let req = server.next();
+        assert_eq!(req["method"], "turn/start");
+        server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{"turn":{"id":"u2"}}}));
+        sender.join().unwrap().unwrap();
     }
 
     #[test]
