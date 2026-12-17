@@ -197,6 +197,7 @@ struct ChannelScreen: View {
                         .frame(width: control, height: control)
                         .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .disabled(target != nil)
                 .accessibilityLabel("More")
                 .accessibilityIdentifier("composer.plus")

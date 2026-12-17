@@ -90,7 +90,7 @@ struct WorkspaceScreen: View {
                             HStack {
                                 WorkspaceRow(
                                     emoji: channel.emoji, title: channel.name, line: channel.line,
-                                    badge: Int(channel.needsYou)
+                                    badge: Int(channel.needsYou), editing: editing
                                 ) {
                                     path.append(.channel(channel.id))
                                 }
@@ -104,6 +104,10 @@ struct WorkspaceScreen: View {
                                 }
                             }
                             .listRowBackground(Palette.panel)
+                            .rowDrag("channel:\(channel.id)", on: editing && store.canDrag("channel:\(channel.id)"))
+                            .dropDestination(for: String.self) { items, _ in
+                                reorder(items, onto: "channel:\(channel.id)")
+                            }
                             .contextMenu { menu("channel:\(channel.id)", channel.name, channel.emoji) }
                             .swipeActions(edge: .trailing) {
                                 Button("Archive", role: .destructive) { archive(channel.id) }
@@ -139,6 +143,7 @@ struct WorkspaceScreen: View {
                             }
                             .foregroundStyle(.secondary)
                         }
+                        .buttonStyle(.plain)
                         .accessibilityIdentifier("group.\(group.id)")
                         .accessibilityLabel(shut ? "\(group.name), folded" : group.name)
                         Spacer()
@@ -149,6 +154,15 @@ struct WorkspaceScreen: View {
                             .accessibilityLabel("Group actions")
                             .accessibilityIdentifier("edit.group:\(group.id)")
                         }
+                        if editing {
+                            Image(systemName: "line.3.horizontal")
+                                .font(.body)
+                                .foregroundStyle(Palette.faint)
+                        }
+                    }
+                    .rowDrag("group:\(group.id)", on: editing && store.canDrag("group:\(group.id)"))
+                    .dropDestination(for: String.self) { items, _ in
+                        reorder(items, onto: "group:\(group.id)")
                     }
                 }
             }
@@ -185,7 +199,7 @@ struct WorkspaceScreen: View {
                     .accessibilityIdentifier("nav.edit")
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button { path.append(.settings) } label: { Text("⚙️") }
+                Button { path.append(.settings) } label: { Image(systemName: "gearshape") }
                     .accessibilityLabel("Settings")
                     .accessibilityIdentifier("nav.settings")
             }
@@ -220,6 +234,13 @@ struct WorkspaceScreen: View {
         let key = "channel:\(id)"
         guard let entry = store.rowMenu(key).first(where: { $0.action == .archive }) else { return }
         if store.run(entry, on: key) { store.notice = "Archived. Restore it in Settings › Channels." }
+    }
+
+    /// Drops the dragged row on this one. The laptop's rules decide where it lands; the phone only
+    /// passes the two row keys on.
+    private func reorder(_ items: [String], onto key: String) -> Bool {
+        guard let dragged = items.first, store.canDrop(dragged, onto: key) else { return false }
+        return store.drop(dragged, onto: key)
     }
 
     private var folded: Set<String> {
@@ -258,7 +279,21 @@ private struct ConnectionLine: View {
             }
         HStack(spacing: 6) {
             Circle().fill(color).frame(width: 8, height: 8)
-            Text(store.hostName.isEmpty ? word : "\(store.hostName) · \(word)").lineLimit(1)
+            if store.hostName.isEmpty {
+                Text(word)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                // The name gives way first (middle cut); the status keeps its words, and the
+                // offline sentence wraps onto a second line.
+                Text(store.hostName)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text("· \(word)")
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+            }
         }
         .font(.footnote)
         .textCase(nil)
@@ -272,6 +307,8 @@ struct WorkspaceRow: View {
     let title: String
     let line: String
     let badge: Int
+    /// Edit mode: a grip in place of the chevron; the row is dragged by it.
+    var editing = false
     let open: () -> Void
     @ScaledMetric(relativeTo: .title3) private var emojiWidth: CGFloat = 26
 
@@ -290,13 +327,20 @@ struct WorkspaceRow: View {
                 }
                 Spacer(minLength: 4)
                 if badge > 0 { Badge(count: badge) }
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Palette.faint)
+                if editing {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.body)
+                        .foregroundStyle(Palette.faint)
+                } else {
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Palette.faint)
+                }
             }
             .frame(minHeight: 48)
             .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 }
 
@@ -312,5 +356,16 @@ private struct NeedsYouRow: View {
         let question = entry.message.item?.ask?.question ?? entry.message.text
         WorkspaceRow(emoji: entry.channelEmoji, title: title, line: question, badge: 0, open: open)
             .accessibilityIdentifier("needs.\(entry.message.taskId.map { "task:\($0)" } ?? "channel:\(entry.channelId)")")
+    }
+}
+
+private extension View {
+    /// Lets a row be dragged by its key, only in Edit mode and where the laptop's rules allow it.
+    @ViewBuilder func rowDrag(_ key: String, on: Bool) -> some View {
+        if on {
+            draggable(key)
+        } else {
+            self
+        }
     }
 }

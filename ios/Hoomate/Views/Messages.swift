@@ -201,7 +201,9 @@ private struct ItemBody: View {
         if let id = message.taskId {
             HStack(spacing: 16) {
                 if task?.closed != true, item.settled == nil {
-                    Button("↩ Reply") { actions.replyTo(id) }
+                    Button { actions.replyTo(id) } label: {
+                        Label("Reply", systemImage: "arrowshape.turn.up.left")
+                    }
                 }
                 Button("Details ›") { actions.openTask(id) }
             }
@@ -261,7 +263,8 @@ struct AskBlock: View {
             .frame(maxWidth: .infinity, minHeight: 30)
         switch option.style {
         case .primary:
-            Button { answer(option.id) } label: { label }.buttonStyle(.borderedProminent)
+            Button { answer(option.id) } label: { label.foregroundStyle(Palette.onAccent) }
+                .buttonStyle(.borderedProminent)
         case .danger:
             Button(role: .destructive) { answer(option.id) } label: { label }.buttonStyle(.bordered)
         case .default:
@@ -404,14 +407,28 @@ struct TaskLink: View {
 
     var body: some View {
         Button(action: open) {
-            // As on the Mac: the state, the title, what it is doing now, then its steps.
-            HStack(spacing: 6) {
-                Text(task.stateEmoji).opacity(task.closed ? 0.5 : 1)
-                Text(task.title).fontWeight(.semibold).lineLimit(1).layoutPriority(1)
-                Text("· \(task.line)").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+            // As on the Mac: the state, the title, what it is doing now, then its steps. The state
+            // and the steps keep their width; the title cuts, and the status wraps under it.
+            HStack(alignment: .top, spacing: 6) {
+                Text(task.stateEmoji)
+                    .fixedSize()
+                    .opacity(task.closed ? 0.5 : 1)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(task.title).fontWeight(.semibold).lineLimit(1)
+                    if !task.line.isEmpty {
+                        Text("· \(task.line)")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                }
                 Spacer(minLength: 4)
                 if let steps = task.stepsShort {
-                    Text("\(steps) ›").font(.caption).foregroundStyle(Palette.faint)
+                    Text("\(steps) ›")
+                        .font(.caption)
+                        .foregroundStyle(Palette.faint)
+                        .lineLimit(1)
+                        .fixedSize()
                 }
             }
             .font(.subheadline)
@@ -752,6 +769,7 @@ struct Composer<Leading: View>: View {
                     .frame(width: control, height: control)
                     .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .accessibilityLabel("Attach")
             .accessibilityIdentifier("composer.attach")
             TextField(placeholder, text: $text, axis: .vertical)
@@ -787,12 +805,12 @@ struct Composer<Leading: View>: View {
                         notice = nil
                     }
                 } label: {
+                    // Disabled: a grey disc with a grey arrow, not a faded accent one.
                     Image(systemName: "arrow.up")
                         .font(.system(size: control * 0.47, weight: .bold))
-                        .foregroundStyle(Palette.bg)
+                        .foregroundStyle(canSend ? Palette.onAccent : Color.secondary)
                         .frame(width: control, height: control)
-                        .background(Circle().fill(Palette.accent))
-                        .opacity(canSend ? 1 : 0.45)
+                        .background(Circle().fill(canSend ? Palette.accent : Color(uiColor: .tertiarySystemFill)))
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)

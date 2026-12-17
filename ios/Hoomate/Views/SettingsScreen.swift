@@ -308,13 +308,18 @@ private struct HostSettingsPage: View {
                 Labelled("Channel agent starts tasks without asking", help: "Off: it offers to start a task or just answer first.")
             }
             .accessibilityIdentifier("settings.autostart")
-            Picker(selection: bind(\.postEveryStep)) {
-                Text("Final answer").tag(false)
-                Text("Every step").tag(true)
+            // The label on the left and the menu on the right, as Default model.
+            LabeledContent {
+                Picker("Show", selection: bind(\.postEveryStep)) {
+                    Text("Final answer").tag(false)
+                    Text("Every step").tag(true)
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("settings.show")
             } label: {
                 Labelled("Show", help: "Final answer: each turn's last words, no code or commands.")
             }
-            .accessibilityIdentifier("settings.show")
         }
         Section {
             Picker("Default model", selection: bind(\.model)) {
@@ -337,8 +342,12 @@ private struct HostSettingsPage: View {
                 Labelled("Tasks running at once: \(s.maxRunning)", help: "No limit per channel. Tasks waiting on you or stopped free their place; the rest queue.")
             }
             .accessibilityIdentifier("settings.running")
-            Picker(selection: bind(\.idleMinutes)) {
-                ForEach(idleChoices(), id: \.minutes) { c in Text(c.label).tag(c.minutes) }
+            LabeledContent {
+                Picker("Close idle sessions after", selection: bind(\.idleMinutes)) {
+                    ForEach(idleChoices(), id: \.minutes) { c in Text(c.label).tag(c.minutes) }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
             } label: {
                 Labelled("Close idle sessions after", help: "A closed session resumes when the task gets a message.")
             }
@@ -492,14 +501,17 @@ struct ChannelSettingsScreen: View {
                             .accessibilityIdentifier("channelsettings.name")
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        TextField("What this channel is for", text: $about)
-                            .onSubmit {
-                                guard var e = store.channelEdit(channelId) else { return }
-                                e.description = about
-                                store.save(e)
-                            }
-                            .accessibilityIdentifier("channelsettings.description")
-                        Text("Description · shown under the channel name. Press Return to save.")
+                        LabeledContent("Description") {
+                            TextField("What this channel is for", text: $about)
+                                .multilineTextAlignment(.trailing)
+                                .onSubmit {
+                                    guard var e = store.channelEdit(channelId) else { return }
+                                    e.description = about
+                                    store.save(e)
+                                }
+                                .accessibilityIdentifier("channelsettings.description")
+                        }
+                        Text("Shown under the channel name. Press Return to save.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -517,6 +529,8 @@ struct ChannelSettingsScreen: View {
                         Text(edit.folder)
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                             .textSelection(.enabled)
                     }
                     NavigationLink(value: Route.instructions(channelId)) {
@@ -536,7 +550,6 @@ struct ChannelSettingsScreen: View {
                             Text(command)
                                 .font(.caption.monospaced())
                                 .foregroundStyle(.secondary)
-                                .lineLimit(2)
                                 .textSelection(.enabled)
                             Spacer()
                             Button(copied ? "Copied" : "Copy") {
