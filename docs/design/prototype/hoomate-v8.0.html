@@ -735,6 +735,12 @@ body.solo .ip{border-radius:0;padding:0;background:var(--bg);box-shadow:none;wid
 body.solo .ip-scr{border-radius:0;width:413px;height:100%}
 body.solo .ip-home{display:none}
 body.solo .ip-status{display:none}
+.frow .fm .em,.idocb .ihead .sub .em{margin-right:2px}
+.idocb .ihead .sub{display:block}
+.idocb .ihead h1.t{font-size:20px;gap:8px;word-break:break-all}
+html[data-theme="dark"] .ficon.k-md{background:color-mix(in srgb,var(--accent) 22%,transparent)}
+html[data-theme="dark"] .ficon.k-html{background:color-mix(in srgb,#ff7a3d 20%,transparent)}
+html[data-theme="dark"] .ficon.k-pic{background:color-mix(in srgb,#40c057 20%,transparent)}
 </style>
 </head>
 <body>
@@ -2801,10 +2807,10 @@ function dkViewerHtml(wide){
     ficon(d) + '<b class="grow trunc" title="' + esc(d.name) + '">' + (isRen('file', d.id) ? renInput('file', d.id, d.name) : '<span data-act="rename-file" data-id="' + d.id + '" title="Double-click to rename">' + esc(d.name) + '</span>') + (d.v > 1 ? ' <span class="cnt">v' + d.v + '</span>' : '') + '</b>';
   if (k === 'pic') h += '<button class="ib" data-act="pic-zoom" data-z="out" title="Smaller (⌘−)">−</button><button class="ib wtxt" data-act="pic-zoom" data-z="fit" title="Fit (⌘0)">' + Math.round((u.pzoom || 1) * 100) + '%</button><button class="ib" data-act="pic-zoom" data-z="in" title="Larger (⌘=)">+</button>';
   else h += zoomPill();
-  if (k === 'md') h += '<button class="ib' + (u.outline ? ' on' : '') + '" data-act="outline" title="Outline">' + ICON.sidebar + '</button>';
+  if (k === 'md' && wide) h += '<button class="ib' + (u.outline ? ' on' : '') + '" data-act="outline" title="Outline">' + ICON.sidebar + '</button>';
   if (k === 'md' || k === 'html') h += '<button class="ib" data-act="copy" data-text="' + esc(d.text) + '" title="Copy the ' + (k === 'md' ? 'Markdown' : 'HTML') + '">' + ICON.copy + '</button>';
   h += '<button class="ib" data-act="menu" data-kind="file" data-id="' + d.id + '" title="Rename, remove and more">' + ICON.more + '</button>' + sideEnds(wide) + '</div>';
-  return h + '<div class="vbody k-' + k + '">' + docBody(d, 'dk', u.outline) + '</div></div>';
+  return h + '<div class="vbody k-' + k + '">' + docBody(d, 'dk', u.outline && wide) + '</div></div>';
 }
 function dkLayer(){
   var u = UI.dk, h = '', keepPal = $('dkPalIn') ? $('dkPalIn').value : '', keepName = $('newName') ? $('newName').value : null, keepDesc = $('newDesc') ? $('newDesc').value : null;
@@ -2997,7 +3003,7 @@ function act(sh, el, e){
   switch (a){
     case 'open-task': if (sh === 'dk') dkOpenTask(id); else ipPush({ s:'task', id:id }); break;
     case 'open-ch':
-      if (sh === 'dk'){ u.ch = id; var cur = D.tasks[u.task]; if (id === 'home' || !cur || cur.ch !== id) u.task = null; u.viewer = null; if (u.side === 'files' && u.fscope === 'here' && id === 'home') u.fscope = 'all'; u.replyTo = null; if (!u.task) u.chPane = true; dkRender(); }
+      if (sh === 'dk'){ u.ch = id; var cur = D.tasks[u.task]; if (id === 'home' || !cur || cur.ch !== id) u.task = null; u.viewer = null; if (id === 'home') u.side = null; /* v8.0: Home gets the whole width, nothing beside it. */ u.replyTo = null; if (!u.task) u.chPane = true; dkRender(); }
       else if (id === 'home' || id === 'needs') ipRoot('home'); else if (id === 'channels') ipRoot('ws'); else ipPush({ s:'ch', id:id });
       break;
     case 'open-pic': id = picDoc(el.dataset.f, el.dataset.ch, el.dataset.to); u.pzoom = 1;
@@ -3197,7 +3203,7 @@ document.addEventListener('keydown', function(e){
   if (mod && (k === '.' || e.code === 'Period')){ e.preventDefault(); setFocus(!u.focus); return; }
   if (mod && (k === '=' || k === '+' || k === '-' || k === '0')){ e.preventDefault(); if (u.viewer && D.docs[u.viewer] && fileKind(D.docs[u.viewer]) === 'pic'){ u.pzoom = k === '0' ? 1 : Math.max(0.25, Math.min(8, (u.pzoom || 1) * (k === '-' ? 0.8 : 1.25))); dkTask(); } else setZoom(k === '0' ? 0 : k === '-' ? -1 : 1); return; }
   if (mod && k === ','){ e.preventDefault(); u.settings = u.settings ? null : 'general'; u.setCh = null; dkRender(); return; }
-  if (mod && k === 'j'){ e.preventDefault(); if (u.ch === 'home') u.ch = u.prevCh && liveChannel(u.prevCh) ? u.prevCh : 'home'; else { u.prevCh = u.ch; u.ch = 'home'; u.task = null; u.viewer = null; } dkRender(); return; }
+  if (mod && k === 'j'){ e.preventDefault(); if (u.ch === 'home') u.ch = u.prevCh && liveChannel(u.prevCh) ? u.prevCh : 'home'; else { u.prevCh = u.ch; u.ch = 'home'; u.task = null; u.viewer = null; u.side = null; } dkRender(); return; }
   if (mod && e.shiftKey && k === 'f'){ e.preventDefault(); act('dk', { dataset:{ act:'files', scope:'all' } }); return; }
   if (mod && e.altKey && (k === '\\' || e.code === 'Backslash')){ e.preventDefault(); if (sideKind()){ u.chPane = !u.chPane; dkRender(); } return; }
   if (mod && (k === '\\' || e.code === 'Backslash')){ e.preventDefault(); u.sb = !u.sb; dkRender(); return; }
