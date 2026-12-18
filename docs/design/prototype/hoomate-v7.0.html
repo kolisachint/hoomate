@@ -44,6 +44,8 @@ svg.i{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 .pseg button{padding:4px 9px;color:var(--ink2)}
 .pseg button[aria-pressed="true"]{background:#fde7f1;color:#c2185b;font-weight:600}
 [data-theme="dark"] .pseg button[aria-pressed="true"]{background:#4a1f33;color:#ff8fbf}
+[data-theme="dark"] .phone{background:#000;box-shadow:0 0 0 1px #3a3a40,0 10px 40px rgba(0,0,0,.5)}
+body.solo .phone{box-shadow:none!important;background:none!important}
 .pbtn{padding:4px 10px;border:1px solid var(--line);border-radius:7px;color:var(--ink2);flex:none}
 .pbtn:hover{background:var(--soft)}
 .pbar .hint{margin-left:auto;color:var(--ink3);padding-left:12px}
@@ -123,8 +125,8 @@ body.solo .ip .page{padding-top:14px}
 .chip.gone{color:var(--ink3);text-decoration:line-through;pointer-events:none}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .ficon{width:28px;height:28px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;flex:none;font-size:10px;font-weight:700;letter-spacing:.02em;background:var(--soft);color:var(--ink2)}
-.ficon.md{background:#e8eefc;color:#3a5bc7}.ficon.html{background:#fbeee4;color:#b4561d}.ficon.pic{background:#e7f4ec;color:#2d7a4b}.ficon.doc{background:var(--soft2)}
-[data-theme="dark"] .ficon.md{background:#232b44;color:#9db4ff}[data-theme="dark"] .ficon.html{background:#3a2a1f;color:#ffb07a}[data-theme="dark"] .ficon.pic{background:#1f3327;color:#7fcf9c}
+.ficon.k-md{background:#e8eefc;color:#3a5bc7}.ficon.k-html{background:#fbeee4;color:#b4561d}.ficon.k-pic{background:#e7f4ec;color:#2d7a4b}.ficon.k-doc{background:var(--soft2)}
+[data-theme="dark"] .ficon.k-md{background:#232b44;color:#9db4ff}[data-theme="dark"] .ficon.k-html{background:#3a2a1f;color:#ffb07a}[data-theme="dark"] .ficon.k-pic{background:#1f3327;color:#7fcf9c}
 .chip .ficon{width:18px;height:18px;font-size:8px;border-radius:4px}
 .empty{padding:28px 16px;text-align:center;color:var(--ink3)}
 .empty b{display:block;color:var(--ink);font-family:var(--serif);font-size:19px;font-weight:600;margin-bottom:4px}
@@ -200,7 +202,7 @@ pre.detail{margin:8px 0 0;padding:8px 10px;background:var(--soft);border-radius:
 
 /* composer */
 .comp{border:1px solid var(--line2);border-radius:14px;background:var(--paper);padding:6px 6px 6px 12px;display:flex;align-items:flex-end;gap:6px;box-shadow:var(--shadow)}
-.comp textarea{flex:1;border:0;outline:0;background:none;resize:none;min-height:24px;max-height:140px;padding:5px 0;line-height:1.45}
+.comp textarea{flex:1;width:100%;display:block;border:0;outline:0;background:none;resize:none;min-height:24px;max-height:140px;padding:5px 0;line-height:1.45}
 .comp .send{width:30px;height:30px;border-radius:9px;background:var(--acc);color:var(--accInk);display:inline-flex;align-items:center;justify-content:center;flex:none}
 .comp .send[disabled]{opacity:.35}
 .comp.drag{border-color:var(--acc);box-shadow:0 0 0 3px var(--acc2)}
@@ -488,6 +490,7 @@ svg.i.ok{color:var(--ok)}
 .feed .decided b{font-weight:500;color:var(--ink)}
 .ip .pbarb .att{display:flex;flex-wrap:wrap;gap:6px;padding:0 4px 6px}
 .list[data-drop].drag{border-color:var(--acc);box-shadow:0 0 0 3px var(--acc2)}
+.ip .toast{bottom:104px}.ip.hidebars .toast{bottom:40px}
 .errbox{display:none;position:fixed;left:10px;bottom:10px;z-index:999;background:#b3261e;color:#fff;padding:8px 12px;border-radius:8px;font:12px var(--mono);white-space:pre-wrap;max-width:60vw}
 </style>
 </head>
@@ -1372,7 +1375,7 @@ function fileList(){ return Object.keys(D.docs).map(function(k){ return D.docs[k
 function fileByName(n){ var l = n.toLowerCase(); for (var k in D.docs){ var f = D.docs[k]; if (!f.removed && !f.pending && f.name.toLowerCase() === l) return f; } return null; }
 function fileKind(f){ var n = f.name.toLowerCase(); if (f.pic || /\.(png|jpe?g|gif|webp|svg)$/.test(n)) return 'pic'; if (/\.md$|\.markdown$|\.txt$/.test(n)) return 'md'; if (/\.html?$/.test(n)) return 'html'; return 'doc'; }
 function fileTag(f){ var k = fileKind(f); return k === 'pic' ? 'IMG' : k === 'md' ? 'MD' : k === 'html' ? 'WEB' : (f.name.split('.').pop() || 'FILE').slice(0, 4).toUpperCase(); }
-function ficon(f){ return '<span class="ficon ' + fileKind(f) + '">' + esc(fileTag(f)) + '</span>'; }
+function ficon(f){ return '<span class="ficon k-' + fileKind(f) + '">' + esc(fileTag(f)) + '</span>'; }
 function newId(p){ D.seq++; return p + D.seq; }
 function chName(c){ var o = D.channels[c]; return o ? o.name : ''; }
 function chLabel(c){ var o = D.channels[c]; return o ? E(o.emoji) + ' ' + esc(o.name) : ''; }
@@ -1666,7 +1669,7 @@ function pageIcon(p){
   if (PLACE[p.k]) return I(PLACE[p.k][1]);
   if (p.k === 'ch') return E(D.channels[p.id].emoji);
   if (p.k === 'task') return '<span class="dot ' + stateOf(D.tasks[p.id]) + '"></span>';
-  if (p.k === 'file') return '<span class="ficon mini ' + fileKind(D.docs[p.id]) + '">' + esc(fileTag(D.docs[p.id])) + '</span>';
+  if (p.k === 'file') return '<span class="ficon mini k-' + fileKind(D.docs[p.id]) + '">' + esc(fileTag(D.docs[p.id])) + '</span>';
   return '';
 }
 /* the parent shown before the page name, and what its menu lists */
@@ -1693,7 +1696,7 @@ function stepText(t){
 function pbar(t){ var n = t.steps.length || 1; return '<span class="bar"><i style="width:' + Math.round(100 * doneSteps(t) / n) + '%"></i></span>'; }
 function fileChip(id){
   var f = D.docs[id]; if (!f) return '';
-  if (f.removed) return '<span class="chip gone"><span class="ficon ' + fileKind(f) + '">' + esc(fileTag(f)) + '</span><span>' + esc(f.name) + '</span></span>';
+  if (f.removed) return '<span class="chip gone"><span class="ficon k-' + fileKind(f) + '">' + esc(fileTag(f)) + '</span><span>' + esc(f.name) + '</span></span>';
   return '<button class="chip" data-act="go" data-k="file" data-id="' + f.id + '">' + ficon(f) + '<span>' + esc(f.name) + '</span></button>';
 }
 function chips(ids){ return ids && ids.length ? '<div class="chips">' + ids.map(fileChip).join('') + '</div>' : ''; }
@@ -1711,7 +1714,7 @@ var KIND_WORD = { question:'Question', approval:'Approval', stop:'Stopped', done
 /* one card for every decision: a question, an approval, a stop, a result */
 function decCard(t, ctx){
   var k = decKind(t), kind = k === 'ask' ? t.ask.kind : k, h = '';
-  var where = ctx === 'home' ? '<span class="where" data-act="go" data-k="task" data-id="' + t.id + '">' + chLabel(t.ch) + (k === 'ask' ? ' · ' + esc(t.title) : '') + '</span>' : '';
+  var where = ctx === 'feed' && k === 'ask' ? '<span class="where" data-act="go" data-k="task" data-id="' + t.id + '">' + esc(t.title) + '</span>' : ctx === 'home' ? '<span class="where" data-act="go" data-k="task" data-id="' + t.id + '">' + chLabel(t.ch) + (k === 'ask' ? ' · ' + esc(t.title) : '') + '</span>' : '';
   h += '<div class="dec k-' + k + '" data-task="' + t.id + '"><div class="dec-h"><span class="kind">' + KIND_WORD[kind] + '</span>' + where + '<span class="ago">' + rel(decAt(t)) + '</span></div>';
   var open = '<button class="btn ghost sm" data-act="go" data-k="task" data-id="' + t.id + '">Open task</button>';
   if (ctx === 'task') open = '';
@@ -1847,6 +1850,8 @@ function feedItem(c, it, i, last){
   if (it.k === 'ag') return bubble(it, key, 'ag');
   var t = D.tasks[it.id]; if (!t || t.archived) return '';
   if (it.k === 'task'){
+    var li = last[t.id], lv = li != null ? D.feeds[c][li] : null;
+    if (lv && !lv.res && decKind(t) === lv.kind) return '';
     return '<div class="tcard" data-act="go" data-k="task" data-id="' + t.id + '"><span class="dot ' + stateOf(t) + '"></span><span class="t"><b>' + esc(t.title) + '</b><small>' + esc(stepText(t)) + '</small></span>' + pbar(t) + '</div>';
   }
   if (it.k === 'ev'){
@@ -1966,9 +1971,9 @@ function submitForm(f, el, sh){
 function closeForms(){ UI.dk.modal = null; UI.dk.menu = null; UI.ip.sheet = null; }
 
 /* ================= 10. toasts, closing pages ================= */
-var toastTimer = null;
-function toast(msg, undo){ UI.toast = { msg:msg, undo:undo || null, id:Date.now() }; clearTimeout(toastTimer); toastTimer = setTimeout(function(){ UI.toast = null; render(); }, undo ? 6000 : 3200); }
-function toastHtml(){ var t = UI.toast; return '<div class="toast' + (t ? ' on' : '') + '">' + (t ? '<span>' + esc(t.msg) + '</span>' + (t.undo ? '<button data-act="undo">Undo</button>' : '') : '') + '</div>'; }
+var toastTimer = null, LASTSH = null;
+function toast(msg, undo){ UI.toast = { msg:msg, undo:undo || null, id:Date.now(), sh:LASTSH }; clearTimeout(toastTimer); toastTimer = setTimeout(function(){ UI.toast = null; render(); }, undo ? 6000 : 3200); }
+function toastHtml(shell){ var t = UI.toast; if (t && t.sh && shell && t.sh !== shell && LAYOUT2()) t = null; return '<div class="toast' + (t ? ' on' : '') + '">' + (t ? '<span>' + esc(t.msg) + '</span>' + (t.undo ? '<button data-act="undo">Undo</button>' : '') : '') + '</div>'; }
 function closePage(p){
   UI.dk.tabs.forEach(function(tab){ tab.h = tab.h.filter(function(x){ return !same(x, p); }); tab.i = Math.min(tab.i, tab.h.length - 1); });
   var keep = UI.dk.tabs[UI.dk.cur];
@@ -2068,7 +2073,7 @@ function renderDk(){
   if (u.cur === 0 && u.qopen) h += '<div class="results res" id="dkres">' + dkResults() + '</div>';
   if (u.menu) h += '<div class="mscrim" data-act="unmenu"></div>' + menuHtml(menuItems(u.menu.kind, u.menu.id, u.menu.k)).replace('class="menu"', 'class="menu" id="dkmenu" style="left:' + u.menu.x + 'px;top:' + u.menu.y + 'px"');
   if (u.modal){ var f = formDef(u.modal); h += '<div class="scrim" data-act="unmodal"><form class="modal" data-form-el="dk" onsubmit="return false"><h3>' + esc(f.title) + '</h3>' + f.body + '<div class="acts"><button type="button" class="btn ghost" data-act="unmodal">Cancel</button><button type="button" class="btn pri" data-act="submit" data-sh="dk">' + esc(f.ok) + '</button></div></form></div>'; }
-  h += toastHtml();
+  h += toastHtml('dk');
   var el = $('dk'); el.className = 'app dk' + (u.sb ? '' : ' nosb') + (u.focus ? ' focus' : '') + (u.peek ? ' peekon' : '');
   el.innerHTML = h;
 }
@@ -2106,7 +2111,7 @@ function renderIp(){
     h += '<div class="pbarb"><div class="in"><button class="ib" data-act="ipback" title="Back">' + I('back') + '</button><button class="mid" data-act="menu" data-menu="path" data-k="' + p.k + '" data-id="' + (p.id || '') + '">' + esc(par ? par.label : '') + I('down') + '</button>' + (p.k === 'file' && alive(p) ? '<button class="ib" data-act="menu" data-menu="file" data-id="' + p.id + '" title="Options">' + I('more') + '</button>' : '') + '<button class="ib" data-act="pages" title="Open pages">' + I('tabs') + '</button></div></div>';
   }
   if (u.sheet) h += '<div class="sheetw" data-act="unsheet"><div class="sheet"><div class="grab"></div>' + sheetHtml(u.sheet) + '</div></div>';
-  h += toastHtml();
+  h += toastHtml('ip');
   var el = $('ip'); el.className = 'app ip' + (u.hide ? ' hidebars' : '');
   el.innerHTML = h;
 }
@@ -2173,7 +2178,7 @@ function commitRename(el, ok){ var id = el.getAttribute('data-ren'); if (UI.ren 
 document.addEventListener('click', function(e){
   var el = e.target.closest('[data-act]'); if (!el) return;
   if (el.tagName === 'LABEL') return;
-  var a = el.getAttribute('data-act'), d = el.dataset, sh = shOf(el);
+  var a = el.getAttribute('data-act'), d = el.dataset, sh = shOf(el); LASTSH = sh;
   if (el.closest('.scrim,.sheetw') && (a === 'unmodal' || a === 'unsheet') && el !== e.target && !e.target.closest('[data-act="unmodal"],[data-act="unsheet"]') ) return;
   e.preventDefault(); e.stopPropagation();
   if (a !== 'menu' && a !== 'unmenu') UI.dk.menu = UI.dk.menu && a === 'move' ? UI.dk.menu : null;
@@ -2228,7 +2233,7 @@ document.addEventListener('input', function(e){
   if (t.getAttribute('data-q') === 'dk'){ UI.dk.q = t.value; UI.dk.qopen = true; UI.dk.qsel = 0; render(); return; }
   if (t.getAttribute('data-q') === 'ip'){ UI.ip.q = t.value; render(); return; }
 });
-document.addEventListener('change', function(e){
+document.addEventListener('change', function(e){ if (e.target && e.target.closest) LASTSH = shOf(e.target);
   var t = e.target;
   if (t.hasAttribute('data-set')){ D.settings[t.getAttribute('data-set')] = t.value; if (t.getAttribute('data-set') === 'parallel') pump(); render(); return; }
   if (t.type === 'file' && t.files && t.files.length){
@@ -2239,11 +2244,11 @@ document.addEventListener('change', function(e){
   }
 });
 document.addEventListener('focusin', function(e){ if (e.target.id === 'dkq' && !UI.dk.qopen){ UI.dk.qopen = true; render(); } });
-document.addEventListener('focusout', function(e){
+document.addEventListener('focusout', function(e){ if (e.target && e.target.closest) LASTSH = shOf(e.target);
   if (e.target.hasAttribute && e.target.hasAttribute('data-ren')) commitRename(e.target, true);
   if (e.target.id === 'dkq') setTimeout(function(){ if (document.activeElement && document.activeElement.id === 'dkq') return; if (UI.dk.qopen && !document.querySelector('#dkres:hover')){ UI.dk.qopen = false; render(); } }, 150);
 });
-document.addEventListener('keydown', function(e){
+document.addEventListener('keydown', function(e){ if (e.target && e.target.closest) LASTSH = shOf(e.target);
   var t = e.target, mod = e.metaKey || e.ctrlKey;
   if (t.hasAttribute && t.hasAttribute('data-ren')){ if (e.key === 'Enter'){ e.preventDefault(); commitRename(t, true); } else if (e.key === 'Escape'){ e.preventDefault(); commitRename(t, false); } return; }
   if (t.hasAttribute && t.hasAttribute('data-draft') && e.key === 'Enter' && !e.shiftKey && !e.isComposing){ e.preventDefault(); doSend(t.getAttribute('data-draft'), shOf(t)); render(); return; }
@@ -2290,6 +2295,7 @@ var mq = window.matchMedia('(prefers-color-scheme: dark)');
 function setTheme(v){ UI.theme = v; applyTheme(); }
 function applyTheme(){ var dark = UI.theme === 'dark' || (UI.theme === 'system' && mq.matches); document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light'); document.querySelectorAll('#pTheme button').forEach(function(b){ b.setAttribute('aria-pressed', b.getAttribute('data-theme') === UI.theme); }); }
 if (mq.addEventListener) mq.addEventListener('change', applyTheme);
+function LAYOUT2(){ return document.body.className.indexOf('v-both') === 0; }
 function layout(){
   var w = window.innerWidth, v = UI.view, eff = v;
   if (v === 'auto') eff = w >= 1360 ? 'both' : w >= 760 ? 'desktop' : 'iphone';
@@ -2302,8 +2308,8 @@ function layout(){
 }
 document.getElementById('pViews').addEventListener('click', function(e){ var b = e.target.closest('button'); if (b){ UI.view = b.getAttribute('data-view'); layout(); } });
 document.getElementById('pTheme').addEventListener('click', function(e){ var b = e.target.closest('button'); if (b){ setTheme(b.getAttribute('data-theme')); render(); } });
-document.getElementById('pAdvance').addEventListener('click', advanceAll);
-document.getElementById('pReset').addEventListener('click', function(){ var v = UI.view, th = UI.theme; boot(); UI.view = v; UI.theme = th; start(); toast('Reset to the start.'); render(); });
+document.getElementById('pAdvance').addEventListener('click', function(){ LASTSH = null; advanceAll(); });
+document.getElementById('pReset').addEventListener('click', function(){ LASTSH = null; var v = UI.view, th = UI.theme; boot(); UI.view = v; UI.theme = th; start(); toast('Reset to the start.'); render(); });
 document.getElementById('pSpec').addEventListener('click', function(){ $('spec').classList.toggle('on'); });
 document.getElementById('pSpecX').addEventListener('click', function(){ $('spec').classList.remove('on'); });
 window.addEventListener('resize', layout);
