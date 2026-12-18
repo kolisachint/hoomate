@@ -505,7 +505,7 @@ window.addEventListener('unhandledrejection',function(e){show(String(e.reason));
 <div class="pbar" id="pbar">
   <span class="brand"><b>hoomate</b> v7.0 prototype</span>
   <span class="pseg" id="pViews"><button data-view="auto">Auto</button><button data-view="both">Both</button><button data-view="desktop">Desktop</button><button data-view="iphone">iPhone</button></span>
-  <span class="pseg" id="pTheme"><button data-theme="system">System</button><button data-theme="light">Light</button><button data-theme="dark">Dark</button></span>
+  <span class="pseg" id="pTheme"><button data-th="system">System</button><button data-th="light">Light</button><button data-th="dark">Dark</button></span>
   <button class="pbtn" id="pAdvance" title="Move every running task one step on, as if the agents worked a while">Advance work</button>
   <button class="pbtn" id="pSpec" title="What changed in v7.0 and why, for the people and agents who build it">Spec</button>
   <button class="pbtn" id="pReset">Reset</button>
@@ -2293,7 +2293,7 @@ document.addEventListener('dragleave', function(e){ var z = e.target.closest && 
 /* ================= 17. prototype bar, theme, layout ================= */
 var mq = window.matchMedia('(prefers-color-scheme: dark)');
 function setTheme(v){ UI.theme = v; applyTheme(); }
-function applyTheme(){ var dark = UI.theme === 'dark' || (UI.theme === 'system' && mq.matches); document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light'); document.querySelectorAll('#pTheme button').forEach(function(b){ b.setAttribute('aria-pressed', b.getAttribute('data-theme') === UI.theme); }); }
+function applyTheme(){ var dark = UI.theme === 'dark' || (UI.theme === 'system' && mq.matches); document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light'); document.querySelectorAll('#pTheme button').forEach(function(b){ b.setAttribute('aria-pressed', b.getAttribute('data-th') === UI.theme); }); }
 if (mq.addEventListener) mq.addEventListener('change', applyTheme);
 function LAYOUT2(){ return document.body.className.indexOf('v-both') === 0; }
 function layout(){
@@ -2307,7 +2307,7 @@ function layout(){
   render();
 }
 document.getElementById('pViews').addEventListener('click', function(e){ var b = e.target.closest('button'); if (b){ UI.view = b.getAttribute('data-view'); layout(); } });
-document.getElementById('pTheme').addEventListener('click', function(e){ var b = e.target.closest('button'); if (b){ setTheme(b.getAttribute('data-theme')); render(); } });
+document.getElementById('pTheme').addEventListener('click', function(e){ var b = e.target.closest('button'); if (b){ setTheme(b.getAttribute('data-th')); render(); } });
 document.getElementById('pAdvance').addEventListener('click', function(){ LASTSH = null; advanceAll(); });
 document.getElementById('pReset').addEventListener('click', function(){ LASTSH = null; var v = UI.view, th = UI.theme; boot(); UI.view = v; UI.theme = th; start(); toast('Reset to the start.'); render(); });
 document.getElementById('pSpec').addEventListener('click', function(){ $('spec').classList.toggle('on'); });
