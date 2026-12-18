@@ -1,0 +1,2318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>hoomate v7.0 · prototype (desktop + iPhone)</title>
+<meta name="claude:search" content="An interactive design prototype of hoomate, a personal agent assistant app, shown as a desktop window and an iPhone side by side. You can answer decisions on a single Home, chat in channels, open tasks and files, add, rename and remove files, and search. Quiet off-white look with serif titles, tabs on desktop and a floating tab bar on the phone.">
+<style>
+/* hoomate v7.0. One file: desktop and iPhone share one state and one set of views.
+   Built fresh from hoomate v6.2 (main) with Inkuno v6.2's navigation: one top line with tabs,
+   the open tab is the address, places in the sidebar match the iPhone tab bar. */
+:root{
+  --bg:#f5f4f0; --paper:#fffffe; --soft:#f0eee9; --soft2:#e9e6df; --line:#e6e3dc; --line2:#d9d5cc;
+  --ink:#1d1f22; --ink2:#575b61; --ink3:#8a8d92;
+  --acc:#4c46c2; --acc2:#eceafb; --accInk:#fff;
+  --ask:#a35f00; --ask2:#fdf3e1; --stop:#b3261e; --stop2:#fcebea; --ok:#2d7a4b; --ok2:#e7f3eb; --run:#4c46c2;
+  --shadow:0 1px 2px rgba(20,20,30,.06),0 4px 14px rgba(20,20,30,.05);
+  --serif:ui-serif,"New York","Iowan Old Style","Charter","Source Serif Pro",Georgia,serif;
+  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","Inter",system-ui,Roboto,"Helvetica Neue",Arial,sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+[data-theme="dark"]{
+  --bg:#161719; --paper:#1d1e21; --soft:#25272a; --soft2:#2c2e32; --line:#2d2f33; --line2:#3a3d42;
+  --ink:#ebe9e5; --ink2:#acaeb2; --ink3:#7d8085;
+  --acc:#9a94ff; --acc2:#2b2a4a; --accInk:#15151f;
+  --ask:#f0b45a; --ask2:#3a2e1a; --stop:#ff8a80; --stop2:#3b2222; --ok:#7fcf9c; --ok2:#1f3327; --run:#9a94ff;
+  --shadow:0 1px 2px rgba(0,0,0,.3),0 6px 18px rgba(0,0,0,.25);
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font:14px/1.45 var(--sans);-webkit-font-smoothing:antialiased;overflow:hidden}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+input,textarea,select{font:inherit;color:inherit}
+svg.i{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.em{font-family:"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif;font-style:normal}
+
+/* ---------- prototype bar (pink = prototype only) ---------- */
+.pbar{height:40px;display:flex;align-items:center;gap:8px;padding:0 12px;background:var(--paper);border-bottom:2px solid #e8458b;font-size:12.5px;white-space:nowrap;overflow-x:auto;scrollbar-width:none}
+.pbar::-webkit-scrollbar{display:none}
+.pbar .brand{color:#e8458b;font-weight:600;margin-right:4px}
+.pbar .brand b{font-weight:700}
+.pseg{display:inline-flex;border:1px solid var(--line);border-radius:7px;overflow:hidden;flex:none}
+.pseg button{padding:4px 9px;color:var(--ink2)}
+.pseg button[aria-pressed="true"]{background:#fde7f1;color:#c2185b;font-weight:600}
+[data-theme="dark"] .pseg button[aria-pressed="true"]{background:#4a1f33;color:#ff8fbf}
+.pbtn{padding:4px 10px;border:1px solid var(--line);border-radius:7px;color:var(--ink2);flex:none}
+.pbtn:hover{background:var(--soft)}
+.pbar .hint{margin-left:auto;color:var(--ink3);padding-left:12px}
+
+/* ---------- stage ---------- */
+.stage{position:absolute;inset:40px 0 0 0;display:flex;align-items:center;justify-content:center;gap:28px;padding:18px 20px 20px}
+.fr{display:flex;flex-direction:column;align-items:center;gap:6px;min-width:0}
+.flabel{font-size:11px;color:var(--ink3)}
+.fr.dkf{flex:1;max-width:1240px;height:100%}
+.dkwin{width:100%;flex:1;min-height:0;border-radius:12px;overflow:hidden;border:1px solid var(--line2);box-shadow:0 10px 40px rgba(0,0,0,.10);background:var(--paper)}
+.fr.ipf{flex:none}
+.phone{width:calc(390px * var(--ps,1) + 22px);height:calc(844px * var(--ps,1) + 22px);border-radius:calc(54px * var(--ps,1) + 10px);background:#111;padding:11px;box-shadow:0 10px 40px rgba(0,0,0,.18)}
+.screen{width:390px;height:844px;transform:scale(var(--ps,1));transform-origin:0 0;border-radius:48px;overflow:hidden;position:relative;background:var(--bg)}
+body.v-desktop .fr.ipf,body.v-iphone .fr.dkf{display:none}
+/* a real phone: the iPhone app fills the screen, no frame */
+body.solo .pbar{height:36px}
+body.solo .stage{inset:36px 0 0 0;padding:0;gap:0}
+body.solo .fr.dkf{display:none}
+body.solo .fr.ipf{width:100%;height:100%}
+body.solo .flabel{display:none}
+body.solo .phone{width:100%;height:100%;border-radius:0;padding:0;background:none;box-shadow:none}
+body.solo .screen{width:100%;height:100%;transform:none;border-radius:0}
+body.solo .sbar{display:none}
+body.solo .ip .page{padding-top:14px}
+
+/* ---------- shared view pieces ---------- */
+.app{height:100%;position:relative;color:var(--ink)}
+.eyebrow{font-size:12px;font-weight:600;color:var(--acc);letter-spacing:.01em}
+.h1{font-family:var(--serif);font-weight:600;font-size:30px;line-height:1.15;margin:2px 0 0;letter-spacing:-.01em}
+.sub{color:var(--ink2);font-size:13px;margin-top:4px}
+.sec{display:flex;align-items:center;gap:8px;margin:22px 0 8px;font-size:12px;font-weight:600;color:var(--ink2);text-transform:uppercase;letter-spacing:.06em}
+.sec .n{color:var(--ink3);font-weight:500}
+.sec .r{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:500}
+.link{color:var(--acc);font-weight:500}
+.link:hover{text-decoration:underline}
+.muted{color:var(--ink3)}
+.btn{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 12px;border-radius:8px;border:1px solid var(--line2);background:var(--paper);font-weight:500;font-size:13px;white-space:nowrap}
+.btn:hover{background:var(--soft)}
+.btn.pri{background:var(--acc);border-color:var(--acc);color:var(--accInk)}
+.btn.pri:hover{filter:brightness(1.07)}
+.btn.ghost{border-color:transparent;background:none;color:var(--ink2)}
+.btn.ghost:hover{background:var(--soft);color:var(--ink)}
+.btn.sm{height:26px;padding:0 9px;font-size:12.5px}
+.ib{width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;border-radius:7px;color:var(--ink2);flex:none}
+.ib:hover{background:var(--soft);color:var(--ink)}
+.ib[disabled]{opacity:.35;pointer-events:none}
+.ib.on{color:var(--acc)}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:12px}
+.list{background:var(--paper);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.row{display:flex;align-items:center;gap:10px;padding:9px 12px;min-height:44px;border-top:1px solid var(--line);cursor:pointer;width:100%;text-align:left}
+.row:first-child{border-top:0}
+.row:hover{background:var(--soft)}
+.row .t{flex:1;min-width:0}
+.row .t b{display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .t small{display:block;color:var(--ink3);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .ago{color:var(--ink3);font-size:12px;flex:none}
+.row .em{font-size:16px;width:20px;text-align:center;flex:none}
+.row .more{opacity:0}
+.row:hover .more,.row .more:focus{opacity:1}
+.ip .row .more{opacity:1}
+.dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--ink3)}
+.dot.working{background:var(--run);box-shadow:0 0 0 3px var(--acc2)}
+.dot.queued{background:transparent;border:1.5px solid var(--run)}
+.dot.needs{background:var(--ask)}
+.dot.stopped{background:var(--stop)}
+.dot.done{background:var(--ok)}
+.dot.closed{background:var(--line2)}
+.badge{min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--ask2);color:var(--ask);font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center}
+.pill{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--soft);color:var(--ink2)}
+.pill.working{background:var(--acc2);color:var(--acc)}
+.pill.needs{background:var(--ask2);color:var(--ask)}
+.pill.stopped{background:var(--stop2);color:var(--stop)}
+.pill.done{background:var(--ok2);color:var(--ok)}
+.chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;height:28px;padding:0 10px;border-radius:8px;border:1px solid var(--line);background:var(--paper);font-size:12.5px;color:var(--ink)}
+.chip:hover{border-color:var(--line2);background:var(--soft)}
+.chip span:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chip.gone{color:var(--ink3);text-decoration:line-through;pointer-events:none}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.ficon{width:28px;height:28px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;flex:none;font-size:10px;font-weight:700;letter-spacing:.02em;background:var(--soft);color:var(--ink2)}
+.ficon.md{background:#e8eefc;color:#3a5bc7}.ficon.html{background:#fbeee4;color:#b4561d}.ficon.pic{background:#e7f4ec;color:#2d7a4b}.ficon.doc{background:var(--soft2)}
+[data-theme="dark"] .ficon.md{background:#232b44;color:#9db4ff}[data-theme="dark"] .ficon.html{background:#3a2a1f;color:#ffb07a}[data-theme="dark"] .ficon.pic{background:#1f3327;color:#7fcf9c}
+.chip .ficon{width:18px;height:18px;font-size:8px;border-radius:4px}
+.empty{padding:28px 16px;text-align:center;color:var(--ink3)}
+.empty b{display:block;color:var(--ink);font-family:var(--serif);font-size:19px;font-weight:600;margin-bottom:4px}
+
+/* decision card: the one card for every ask, stop and result */
+.dec{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:12px 14px;position:relative}
+.dec+.dec{margin-top:10px}
+.dec::before{content:"";position:absolute;left:-1px;top:12px;bottom:12px;width:3px;border-radius:0 3px 3px 0;background:var(--ask)}
+.dec.k-stop::before{background:var(--stop)}
+.dec.k-done::before{background:var(--ok)}
+.dec-h{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink3);min-width:0}
+.dec-h .kind{font-weight:700;color:var(--ask);text-transform:uppercase;letter-spacing:.05em;font-size:11px;flex:none}
+.dec.k-stop .kind{color:var(--stop)}.dec.k-done .kind{color:var(--ok)}
+.dec-h .where{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+.dec-h .where:hover{color:var(--ink)}
+.dec-h .ago{margin-left:auto;flex:none}
+.dec-q{font-weight:600;font-size:15px;margin:6px 0 0;line-height:1.35}
+.dec-s{color:var(--ink2);margin-top:4px}
+.opts{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+.opt{display:flex;align-items:center;gap:10px;text-align:left;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--paper)}
+.opt:hover{border-color:var(--acc);background:var(--acc2)}
+.opt .k{width:20px;height:20px;border-radius:6px;background:var(--soft);color:var(--ink2);font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex:none}
+.opt b{font-weight:500}
+.opt small{display:block;color:var(--ink3);font-size:12px}
+.opt .rec{margin-left:auto;font-size:11px;font-weight:600;color:var(--acc);flex:none}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center}
+.fold{color:var(--ink2);font-size:12.5px;display:inline-flex;align-items:center;gap:4px}
+.fold:hover{color:var(--ink)}
+.fold svg{width:12px;height:12px;transition:transform .15s}
+.fold[aria-expanded="true"] svg{transform:rotate(90deg)}
+pre.detail{margin:8px 0 0;padding:8px 10px;background:var(--soft);border-radius:8px;font:12px/1.5 var(--mono);white-space:pre-wrap;color:var(--ink2);max-height:180px;overflow:auto}
+.decided{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink2);padding:6px 0}
+.decided svg{color:var(--ok)}
+
+/* home */
+.page{max-width:720px;margin:0 auto;padding:34px 40px 60px}
+.summary{font-size:15px;color:var(--ink2);margin-top:8px}
+.summary b{color:var(--ink);font-weight:600}
+.quiet{display:flex;align-items:center;gap:8px;margin-top:22px;padding:12px 14px;border-radius:12px;background:var(--soft);color:var(--ink2);font-size:13px}
+.trow{display:flex;align-items:center;gap:10px;padding:8px 12px;border-top:1px solid var(--line);cursor:pointer;min-height:42px}
+.trow:first-child{border-top:0}
+.trow:hover{background:var(--soft)}
+.trow .t{flex:1;min-width:0}
+.trow .t b{font-weight:500;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.trow .t small{display:block;font-size:12px;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.trow .n{font-size:12px;color:var(--ink3);flex:none;font-variant-numeric:tabular-nums}
+.bar{height:4px;border-radius:2px;background:var(--soft2);overflow:hidden;width:48px;flex:none}
+.bar i{display:block;height:100%;background:var(--acc);border-radius:2px}
+
+/* channel */
+.chhead{display:flex;align-items:flex-start;gap:12px}
+.chhead .em.big{font-size:28px;line-height:1.2}
+.chhead .grow{flex:1;min-width:0}
+.feed{display:flex;flex-direction:column;gap:10px;padding:8px 0 16px}
+.msg{display:flex;flex-direction:column;max-width:78%}
+.msg.you{align-self:flex-end;align-items:flex-end}
+.bub{padding:8px 12px;border-radius:16px;background:var(--soft);line-height:1.45;word-wrap:break-word;overflow-wrap:anywhere}
+.msg.you .bub{background:var(--acc2);border-bottom-right-radius:5px}
+.msg.ag .bub{border-bottom-left-radius:5px}
+.bub p{margin:0}.bub p+p,.bub ul{margin:6px 0 0}
+.bub ul{padding-left:18px}
+.bub .morebtn{color:var(--acc);font-weight:500;font-size:12.5px;margin-top:4px;display:inline-block}
+.btime{font-size:11px;color:var(--ink3);margin-top:3px;padding:0 4px}
+.msg .chips{margin-top:6px}
+.msg.you .chips{justify-content:flex-end}
+.tcard{display:flex;align-items:center;gap:10px;padding:9px 12px;border:1px solid var(--line);border-radius:12px;background:var(--paper);cursor:pointer;max-width:520px;width:100%}
+.tcard:hover{border-color:var(--line2);box-shadow:var(--shadow)}
+.tcard .t{flex:1;min-width:0}
+.tcard .t b{display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tcard .t small{display:block;color:var(--ink3);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.feed .dec{max-width:560px}
+.daysep{align-self:center;font-size:11px;color:var(--ink3);padding:4px 0}
+
+/* composer */
+.comp{border:1px solid var(--line2);border-radius:14px;background:var(--paper);padding:6px 6px 6px 12px;display:flex;align-items:flex-end;gap:6px;box-shadow:var(--shadow)}
+.comp textarea{flex:1;border:0;outline:0;background:none;resize:none;min-height:24px;max-height:140px;padding:5px 0;line-height:1.45}
+.comp .send{width:30px;height:30px;border-radius:9px;background:var(--acc);color:var(--accInk);display:inline-flex;align-items:center;justify-content:center;flex:none}
+.comp .send[disabled]{opacity:.35}
+.comp.drag{border-color:var(--acc);box-shadow:0 0 0 3px var(--acc2)}
+.att{display:flex;flex-wrap:wrap;gap:6px;padding:0 0 6px}
+.chint{font-size:11.5px;color:var(--ink3);margin:6px 4px 0}
+
+/* task */
+.meta{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px;font-size:13px;color:var(--ink2)}
+.meta .sepd{color:var(--line2)}
+.steps{margin-top:6px}
+.stepnow{display:flex;align-items:center;gap:10px;padding:10px 12px}
+.stepnow .t{flex:1;min-width:0}
+.stepnow .t b{font-weight:500}
+.stepnow .t small{display:block;color:var(--ink3);font-size:12px}
+.stepnow .bar{width:90px}
+.slist{list-style:none;margin:0;padding:4px 12px 10px;border-top:1px solid var(--line)}
+.slist li{display:flex;gap:10px;align-items:flex-start;padding:5px 0;font-size:13.5px}
+.slist li .m{width:16px;height:16px;border-radius:50%;border:1.5px solid var(--line2);flex:none;margin-top:2px;display:inline-flex;align-items:center;justify-content:center}
+.slist li.done .m{background:var(--ok);border-color:var(--ok);color:#fff}
+.slist li.done .m svg{width:10px;height:10px;stroke-width:3}
+.slist li.doing .m{border-color:var(--acc);box-shadow:inset 0 0 0 3px var(--paper),inset 0 0 0 8px var(--acc)}
+.slist li.halt .m{border-color:var(--stop);background:var(--stop2)}
+.slist li.done span{color:var(--ink2)}
+.slist li small{display:block;color:var(--ink3);font-size:12px}
+
+/* file viewer */
+.fbar{display:flex;align-items:center;gap:8px;margin-top:10px}
+.seg{display:inline-flex;background:var(--soft);border-radius:8px;padding:2px}
+.seg button{padding:3px 10px;border-radius:6px;font-size:12.5px;color:var(--ink2)}
+.seg button[aria-pressed="true"]{background:var(--paper);color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.08);font-weight:500}
+.fixnote{display:flex;align-items:center;gap:8px;margin-top:12px;padding:8px 12px;border-radius:9px;background:var(--ok2);color:var(--ok);font-size:12.5px}
+.md{margin-top:18px;font-size:14.5px;line-height:1.6}
+.md h1,.md h2,.md h3{font-family:var(--serif);font-weight:600;line-height:1.25;margin:1.2em 0 .4em}
+.md h1{font-size:24px}.md h2{font-size:19px}.md h3{font-size:16px}
+.md>:first-child{margin-top:0}
+.md p{margin:.55em 0}
+.md ul,.md ol{margin:.5em 0;padding-left:22px}
+.md li{margin:2px 0}
+.md li.task{list-style:none;margin-left:-20px;display:flex;gap:8px;align-items:flex-start}
+.md li.task .cb{width:15px;height:15px;border-radius:4px;border:1.5px solid var(--line2);flex:none;margin-top:4px;display:inline-flex;align-items:center;justify-content:center}
+.md li.task.x .cb{background:var(--ok);border-color:var(--ok);color:#fff}
+.md li.task.x .cb svg{width:10px;height:10px;stroke-width:3}
+.md li.task.x>span{color:var(--ink3);text-decoration:line-through}
+.md code{font:12.5px var(--mono);background:var(--soft);padding:1px 5px;border-radius:4px}
+.md pre{background:var(--soft);border-radius:10px;padding:10px 12px;overflow:auto;font:12.5px/1.55 var(--mono)}
+.md pre code{background:none;padding:0}
+.md table{border-collapse:collapse;width:100%;font-size:13.5px;margin:.7em 0;display:block;overflow-x:auto}
+.md th,.md td{border-bottom:1px solid var(--line);padding:6px 10px;text-align:left;vertical-align:top}
+.md th{font-weight:600;color:var(--ink2);font-size:12.5px;background:var(--soft)}
+.md blockquote{margin:.7em 0;padding:8px 12px;border-left:3px solid var(--line2);color:var(--ink2);background:var(--soft);border-radius:0 8px 8px 0}
+.md .alert{border-left-color:var(--acc)}
+.md .alert b.al{display:block;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--acc);margin-bottom:2px}
+.md .alert.warning{border-left-color:var(--ask)}.md .alert.warning b.al{color:var(--ask)}
+.md .alert.important{border-left-color:var(--stop)}.md .alert.important b.al{color:var(--stop)}
+.md a,.md .flink{color:var(--acc);text-decoration:none;border-bottom:1px solid var(--acc2);cursor:pointer}
+.md .flink.gone{color:var(--ink3);text-decoration:line-through;border:0;cursor:default}
+.md hr{border:0;border-top:1px solid var(--line);margin:1.2em 0}
+.src{margin-top:18px;white-space:pre-wrap;font:12.5px/1.6 var(--mono);background:var(--soft);padding:12px 14px;border-radius:10px;color:var(--ink2);overflow-x:auto}
+.pic{margin-top:18px;border-radius:12px;aspect-ratio:3/2;background:linear-gradient(135deg,var(--acc2),var(--soft2));display:flex;align-items:center;justify-content:center;flex-direction:column;gap:6px;color:var(--ink2);border:1px solid var(--line)}
+.pic svg{width:40px;height:40px;stroke-width:1.2;opacity:.6}
+.ren{border:1px solid var(--acc);border-radius:6px;padding:2px 6px;outline:0;background:var(--paper);box-shadow:0 0 0 3px var(--acc2);width:100%;min-width:0}
+
+/* menus, modals, toasts */
+.menu{position:absolute;z-index:60;min-width:200px;max-width:300px;background:var(--paper);border:1px solid var(--line2);border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.16);padding:5px;font-size:13px}
+.menu .mi{display:flex;align-items:center;gap:9px;width:100%;padding:6px 9px;border-radius:6px;text-align:left;white-space:nowrap}
+.menu .mi:hover,.menu .mi.cur{background:var(--soft)}
+.menu .mi.cur{font-weight:600}
+.menu .mi.danger{color:var(--stop)}
+.menu .mi .em{width:18px;text-align:center}
+.menu .mi kbd{margin-left:auto;color:var(--ink3);font:11px var(--sans)}
+.menu .mh{padding:6px 9px 3px;font-size:11px;font-weight:600;color:var(--ink3);text-transform:uppercase;letter-spacing:.05em}
+.menu hr{border:0;border-top:1px solid var(--line);margin:4px 0}
+.scrim{position:absolute;inset:0;z-index:50;background:rgba(15,15,20,.28);display:flex;align-items:center;justify-content:center}
+.modal{width:min(420px,calc(100% - 32px));background:var(--paper);border-radius:14px;box-shadow:0 20px 50px rgba(0,0,0,.25);padding:18px}
+.modal h3{margin:0 0 12px;font-family:var(--serif);font-size:20px;font-weight:600}
+.modal label{display:block;font-size:12px;font-weight:600;color:var(--ink2);margin:10px 0 4px}
+.modal input,.modal select,.modal textarea{width:100%;border:1px solid var(--line2);border-radius:8px;padding:7px 10px;background:var(--paper);outline:0}
+.modal input:focus,.modal select:focus,.modal textarea:focus{border-color:var(--acc);box-shadow:0 0 0 3px var(--acc2)}
+.modal .acts{justify-content:flex-end;margin-top:16px}
+.toast{position:absolute;left:50%;bottom:22px;transform:translate(-50%,20px);opacity:0;pointer-events:none;z-index:70;background:var(--ink);color:var(--paper);padding:8px 10px 8px 14px;border-radius:10px;font-size:13px;display:flex;align-items:center;gap:12px;transition:.2s;max-width:calc(100% - 32px)}
+.toast.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}
+.toast button{color:var(--acc2);font-weight:600;padding:2px 6px}
+[data-theme="dark"] .toast button{color:var(--acc)}
+
+/* ================= desktop shell ================= */
+.dk{display:flex;font-size:13.5px}
+.dk .sb{width:236px;flex:none;background:var(--bg);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+.dk.nosb .sb{display:none}
+.dk .sbtop{height:44px;display:flex;align-items:center;padding:0 10px 0 14px;gap:8px;flex:none}
+.lights{display:flex;gap:7px}.lights i{width:11px;height:11px;border-radius:50%;background:#ff5f57}.lights i:nth-child(2){background:#febc2e}.lights i:nth-child(3){background:#28c840}
+.dk .sbtop .ib{margin-left:auto}
+.dk .sbscroll{flex:1;overflow-y:auto;padding:2px 8px 10px;min-height:0;scrollbar-width:thin}
+.nv{display:flex;align-items:center;gap:9px;width:100%;height:30px;padding:0 8px;border-radius:7px;color:var(--ink);text-align:left;position:relative}
+.nv:hover{background:var(--soft2)}
+.nv.cur{background:var(--soft2);font-weight:600}
+.nv.cur::before{content:"";position:absolute;left:-8px;top:7px;bottom:7px;width:3px;border-radius:0 3px 3px 0;background:var(--acc)}
+.nv svg{color:var(--ink2)}
+.nv .em{width:16px;text-align:center;font-size:14px}
+.nv .lab{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nv kbd{font:11px var(--sans);color:var(--ink3)}
+.nv .dot{width:7px;height:7px}
+.grp{display:flex;align-items:center;gap:6px;height:28px;margin-top:12px;padding:0 8px;font-size:11.5px;font-weight:600;color:var(--ink3);text-transform:uppercase;letter-spacing:.05em;width:100%;text-align:left;border-radius:6px}
+.grp:hover{color:var(--ink2)}
+.grp svg{width:11px;height:11px;transition:transform .15s}
+.grp[aria-expanded="false"] svg{transform:rotate(-90deg)}
+.grp .r{margin-left:auto;display:none}
+.grp:hover .r{display:inline-flex}
+.dk .sbfoot{flex:none;border-top:1px solid var(--line);padding:6px 8px;display:flex;align-items:center;gap:4px}
+.host{display:flex;align-items:center;gap:8px;flex:1;min-width:0;padding:4px 8px;border-radius:7px;font-size:12.5px;color:var(--ink2);text-align:left}
+.host:hover{background:var(--soft2)}
+.host .dot{background:var(--ok)}
+.host.off .dot{background:var(--ink3)}
+.host span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dk .main{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--paper)}
+.tline{height:44px;flex:none;display:flex;align-items:center;gap:4px;padding:0 8px;border-bottom:1px solid var(--line);background:var(--paper)}
+.tabs{flex:1;min-width:0;display:flex;align-items:center;gap:4px;overflow:hidden}
+.tab{height:30px;display:flex;align-items:center;gap:6px;padding:0 8px;border-radius:8px;color:var(--ink2);min-width:0;max-width:200px;flex:0 1 auto;cursor:pointer;position:relative;white-space:nowrap}
+.tab:hover{background:var(--soft)}
+.tab .tl{overflow:hidden;text-overflow:ellipsis}
+.tab .x{width:18px;height:18px;border-radius:5px;display:none;align-items:center;justify-content:center;color:var(--ink3);flex:none}
+.tab .x svg{width:12px;height:12px}
+.tab:hover .x{display:inline-flex}
+.tab .x:hover{background:var(--soft2);color:var(--ink)}
+.tab.home{flex:none;padding:0 8px}
+.tab.cur{background:var(--soft);color:var(--ink);border:1px solid var(--line);flex:1 1 auto;max-width:560px;min-width:220px}
+.tab.cur .x{display:inline-flex}
+.addr{display:flex;align-items:center;gap:4px;min-width:0;flex:1}
+.addr .par{display:inline-flex;align-items:center;gap:3px;padding:1px 5px;border-radius:5px;color:var(--ink2);flex:none;max-width:45%;overflow:hidden}
+.addr .par:hover{background:var(--soft2);color:var(--ink)}
+.addr .par svg{width:11px;height:11px}
+.addr .sl{color:var(--ink3);flex:none}
+.addr .here{font-weight:500;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.tab.cur.search{cursor:text}
+.tab.cur.search input{flex:1;border:0;outline:0;background:none;min-width:0}
+.tab.cur.search kbd{font:11px var(--sans);color:var(--ink3);flex:none}
+.dk .body{flex:1;min-height:0;overflow-y:auto;position:relative;scrollbar-width:thin}
+.dk .body .page{padding-top:30px}
+.dk .chwrap{display:flex;flex-direction:column;height:100%}
+.dk .chwrap .scroll{flex:1;overflow-y:auto;min-height:0;scrollbar-width:thin}
+.dk .chwrap .page{padding-bottom:12px}
+.dk .chwrap .compw{flex:none;max-width:720px;width:100%;margin:0 auto;padding:0 40px 18px}
+.dk.focus .sb,.dk.focus .tline{display:none}
+.dk.focus .peek{display:block}
+.peek{display:none;position:absolute;top:0;left:0;right:0;height:10px;z-index:40}
+.dk.focus.peekon .tline{display:flex;position:absolute;top:0;left:0;right:0;z-index:45;box-shadow:var(--shadow)}
+.dk .focusx{display:none;position:absolute;top:10px;right:12px;z-index:30}
+.dk.focus .focusx{display:inline-flex}
+.dk .results{position:absolute;z-index:55;background:var(--paper);border:1px solid var(--line2);border-radius:12px;box-shadow:0 16px 40px rgba(0,0,0,.18);padding:6px;max-height:420px;overflow-y:auto}
+.res .mh{padding:6px 9px 3px;font-size:11px;font-weight:600;color:var(--ink3);text-transform:uppercase;letter-spacing:.05em}
+.res .ri{display:flex;align-items:center;gap:10px;width:100%;padding:6px 9px;border-radius:7px;text-align:left}
+.res .ri:hover,.res .ri.sel{background:var(--soft)}
+.res .ri b{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.res .ri small{color:var(--ink3);font-size:12px;margin-left:auto;white-space:nowrap;flex:none}
+.res .ri .ficon{width:20px;height:20px;font-size:8px}
+.res .none{padding:14px;color:var(--ink3);text-align:center}
+
+/* ================= iPhone shell ================= */
+.ip{font-size:15px;background:var(--bg);overflow:hidden}
+.sbar{position:absolute;top:0;left:0;right:0;height:50px;display:flex;align-items:center;justify-content:space-between;padding:4px 32px 0 40px;font-weight:600;font-size:15px;z-index:30;pointer-events:none;background:linear-gradient(var(--bg) 70%,transparent)}
+.sbar .isl{position:absolute;left:50%;top:11px;transform:translateX(-50%);width:120px;height:34px;border-radius:20px;background:#000}
+.sbar svg{width:17px;height:12px;fill:currentColor;stroke:none}
+.ip .scr{position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+.ip .scr::-webkit-scrollbar{display:none}
+.ip .page{padding:58px 18px 120px;max-width:none}
+.ip .h1{font-size:32px}
+.ip .topact{display:flex;justify-content:flex-end;gap:4px;height:30px;margin:-4px -6px 4px 0}
+.ip .topact .ib{width:34px;height:34px;color:var(--acc)}
+.ip .topact .ib svg{width:20px;height:20px}
+.ip .row{min-height:50px;padding:10px 14px}
+.ip .dec{padding:14px 15px}
+.ip .opt{padding:10px 12px}
+.ip .btn{height:36px;padding:0 14px;font-size:14px;border-radius:10px}
+.ip .btn.sm{height:30px;font-size:13px}
+.ip .msg{max-width:86%}
+.ip .md{font-size:15.5px}
+.tabbar{position:absolute;left:14px;right:14px;bottom:26px;display:flex;align-items:center;gap:10px;z-index:20;transition:transform .2s,opacity .2s}
+.tabpill{flex:1;display:flex;height:60px;border-radius:30px;background:color-mix(in srgb,var(--paper) 88%,transparent);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border:1px solid var(--line);box-shadow:0 6px 24px rgba(0,0,0,.12);padding:4px}
+.tabpill button{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:10.5px;font-weight:500;color:var(--ink2);border-radius:26px;position:relative}
+.tabpill button svg{width:21px;height:21px}
+.tabpill button[aria-selected="true"]{color:var(--acc);background:var(--acc2)}
+.tabpill .badge{position:absolute;top:4px;left:calc(50% + 6px);height:16px;min-width:16px;font-size:10px;background:var(--ask);color:#fff}
+.tabsbtn{width:60px;height:60px;border-radius:30px;flex:none;background:color-mix(in srgb,var(--paper) 88%,transparent);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border:1px solid var(--line);box-shadow:0 6px 24px rgba(0,0,0,.12);display:flex;align-items:center;justify-content:center;position:relative;color:var(--ink)}
+.tabsbtn svg{width:22px;height:22px}
+.tabsbtn .cnt{position:absolute;font-size:10px;font-weight:700;top:20px;left:0;right:0;text-align:center;pointer-events:none;margin-left:2px;margin-top:2px}
+.ip.hidebars .tabbar,.ip.hidebars .pbarb{transform:translateY(110px);opacity:0}
+/* bottom bar on a channel, task or file: Safari's layout */
+.pbarb{position:absolute;left:10px;right:10px;bottom:22px;z-index:20;transition:transform .2s,opacity .2s}
+.pbarb .in{display:flex;align-items:flex-end;gap:6px;padding:6px;border-radius:24px;background:color-mix(in srgb,var(--paper) 90%,transparent);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border:1px solid var(--line);box-shadow:0 6px 24px rgba(0,0,0,.12)}
+.pbarb .ib{width:38px;height:38px;border-radius:19px;color:var(--ink)}
+.pbarb .ib svg{width:20px;height:20px}
+.pbarb .mid{flex:1;min-width:0;height:38px;display:flex;align-items:center;justify-content:center;gap:4px;font-weight:600;font-size:14px;border-radius:19px}
+.pbarb .mid:hover{background:var(--soft)}
+.pbarb .mid svg{width:12px;height:12px}
+.pbarb .field{flex:1;min-width:0;display:flex;align-items:flex-end;background:var(--soft);border-radius:19px;padding:0 4px 0 12px;min-height:38px}
+.pbarb .field textarea{flex:1;border:0;outline:0;background:none;resize:none;padding:9px 0;line-height:20px;max-height:110px;min-height:38px;font-size:15px}
+.pbarb .field .send{width:30px;height:30px;margin:4px 0;border-radius:15px;background:var(--acc);color:var(--accInk);display:inline-flex;align-items:center;justify-content:center;flex:none}
+.pbarb .field .send[disabled]{opacity:.3}
+.pbarb .field .ib{width:30px;height:30px;margin:4px 0;color:var(--ink2)}
+.pbarb .att{padding:2px 6px 6px}
+.ip .crumb{display:inline-flex;align-items:center;gap:4px;font-size:13px;font-weight:600;color:var(--acc);margin-bottom:2px}
+.ip .crumb svg{width:11px;height:11px}
+.sheetw{position:absolute;inset:0;z-index:50;background:rgba(10,10,15,.3);display:flex;align-items:flex-end}
+.sheet{width:100%;max-height:88%;background:var(--bg);border-radius:18px 18px 0 0;padding:8px 16px 34px;overflow-y:auto;box-shadow:0 -10px 40px rgba(0,0,0,.2)}
+.sheet .grab{width:38px;height:5px;border-radius:3px;background:var(--line2);margin:0 auto 10px}
+.sheet .sh{display:flex;align-items:center;margin-bottom:10px;min-height:36px}
+.sheet .sh b{flex:1;text-align:center;font-size:16px;font-weight:600}
+.sheet .sh button{color:var(--acc);font-weight:500;min-width:60px;text-align:left}
+.sheet .sh button.r{text-align:right;font-weight:600}
+.sheet .menu{position:static;box-shadow:none;border:1px solid var(--line);max-width:none;padding:4px;border-radius:12px;font-size:15px}
+.sheet .menu .mi{padding:11px 12px}
+.sheet input.sf{width:100%;border:0;outline:0;background:var(--soft2);border-radius:11px;padding:10px 12px;font-size:16px}
+.ip .modal{box-shadow:none;padding:0;background:none;width:100%}
+.ip .modal h3{display:none}
+.ip .modal .acts{display:none}
+.tabsgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.tcardp{border-radius:14px;border:1px solid var(--line);background:var(--paper);padding:10px;height:120px;display:flex;flex-direction:column;gap:4px;position:relative;text-align:left;overflow:hidden}
+.tcardp.cur{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc2)}
+.tcardp b{font-size:13.5px;font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.tcardp small{color:var(--ink3);font-size:12px}
+.tcardp .x{position:absolute;top:6px;right:6px;width:22px;height:22px;border-radius:11px;background:var(--soft);display:flex;align-items:center;justify-content:center}
+.tcardp .x svg{width:11px;height:11px}
+.tcardp .em{font-size:20px}
+
+/* spec drawer */
+.spec{position:fixed;inset:40px 0 0 auto;width:min(720px,100%);background:var(--paper);border-left:1px solid var(--line2);box-shadow:-20px 0 50px rgba(0,0,0,.12);z-index:100;display:none;flex-direction:column}
+.spec.on{display:flex}
+.spec .sh{display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--line)}
+.spec .sh b{flex:1}
+.spec .sb2{overflow-y:auto;padding:4px 26px 40px}
+.spec details{margin-top:20px;border-top:1px solid var(--line);padding-top:12px}
+.spec summary{cursor:pointer;font-weight:600;color:var(--ink2)}
+
+/* ---------- v7.0 additions ---------- */
+.sw{width:38px;height:22px;border-radius:11px;background:var(--line2);position:relative;flex:none;transition:background .15s}
+.sw i{position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:transform .15s}
+.sw[aria-checked="true"]{background:var(--ok)}
+.sw[aria-checked="true"] i{transform:translateX(16px)}
+.row.static{cursor:default}.row.static:hover{background:none}
+.row select{border:1px solid var(--line2);border-radius:8px;padding:4px 8px;background:var(--paper);max-width:52%;flex:none}
+.mscrim{position:absolute;inset:0;z-index:59}
+button.sec{width:100%;text-align:left;cursor:pointer;background:none}
+.foldsec svg{width:12px;height:12px;transition:transform .15s}
+.foldsec[aria-expanded="true"] svg{transform:rotate(90deg)}
+.foldsec .r{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:60%;text-align:right}
+.foldsec:hover{color:var(--ink)}
+.okt{color:var(--ok)}
+svg.i.ok{color:var(--ok)}
+.fixnote .link{margin-left:auto;color:inherit;text-decoration:underline}
+.fixnote.warn{background:var(--ask2);color:var(--ask)}
+.fixlist{margin:6px 0 0;padding:6px 12px;font:12px/1.7 var(--mono);color:var(--ink2)}
+.picimg{display:block;max-width:100%;margin-top:18px;border-radius:12px;border:1px solid var(--line)}
+.htmlv{display:block;width:100%;height:520px;margin-top:18px;border:1px solid var(--line);border-radius:12px;background:#fff}
+.linkish{display:inline-flex;align-items:center;gap:5px;background:none;cursor:pointer;padding:0}
+.linkish:hover{text-decoration:underline}
+.x0{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:4px;color:var(--ink3);margin-right:-4px}
+.x0 svg{width:11px;height:11px}
+.x0:hover{background:var(--soft2);color:var(--ink)}
+.ficon.mini{width:16px;height:16px;font-size:7px;border-radius:4px}
+.tab .ti{display:inline-flex;align-items:center;flex:none}
+.tab .ti .em{font-size:13px}
+.tab.home .badge{margin-left:2px}
+.oldplan{padding:6px 0;font-size:12.5px;color:var(--ink2)}
+.oldplan small{display:block;color:var(--ink3)}
+.slist.plans{padding-top:8px}
+.h1in{font-family:var(--serif);font-size:26px;font-weight:600;margin-top:2px}
+.ip .sf{width:100%;border:0;outline:0;background:var(--soft2);border-radius:11px;padding:10px 12px;font-size:16px}
+.nv.add{color:var(--ink3);margin-top:8px}
+.nv.add svg{color:var(--ink3)}
+.bub.md0 h1,.bub.md0 h2,.bub.md0 h3{font-size:14px;margin:6px 0 2px;font-family:var(--sans)}
+.bub.md0 pre{font:12px/1.5 var(--mono);background:var(--paper);padding:6px 8px;border-radius:8px;overflow-x:auto;margin:6px 0}
+.bub.md0 code{font:12px var(--mono)}
+.bub.md0 table{border-collapse:collapse;font-size:12.5px;margin:6px 0;display:block;overflow-x:auto}
+.bub.md0 td,.bub.md0 th{border-bottom:1px solid var(--line);padding:3px 8px;text-align:left}
+.bub.md0 blockquote{margin:6px 0;padding-left:8px;border-left:2px solid var(--line2);color:var(--ink2)}
+.bub.md0 .flink{color:var(--acc);cursor:pointer}
+.bub.md0 ol{padding-left:18px;margin:6px 0 0}
+.bub.md0 h1:first-child,.bub.md0 p:first-child{margin-top:0}
+.home .dec .where{font-weight:500;color:var(--ink2)}
+.dk .tline .ib{flex:none}
+.comp .ib{margin-bottom:1px}
+.chhead .ib{margin-top:6px}
+.ip .chhead .ib{width:34px;height:34px}
+.page.ch .feed{padding-top:16px}
+.feed .decided{font-size:12.5px;align-self:center;max-width:100%}
+.feed .decided b{font-weight:500;color:var(--ink)}
+.ip .pbarb .att{display:flex;flex-wrap:wrap;gap:6px;padding:0 4px 6px}
+.list[data-drop].drag{border-color:var(--acc);box-shadow:0 0 0 3px var(--acc2)}
+.errbox{display:none;position:fixed;left:10px;bottom:10px;z-index:999;background:#b3261e;color:#fff;padding:8px 12px;border-radius:8px;font:12px var(--mono);white-space:pre-wrap;max-width:60vw}
+</style>
+</head>
+<body>
+<div class="errbox" id="errbox"></div>
+<script>
+(function(){var b=document.getElementById('errbox');function show(m){b.style.display='block';b.textContent+=(b.textContent?'\n':'')+'Prototype error: '+m;}
+window.addEventListener('error',function(e){show((e.message||'error')+(e.lineno?' (line '+e.lineno+')':''));});
+window.addEventListener('unhandledrejection',function(e){show(String(e.reason));});})();
+</script>
+
+<div class="pbar" id="pbar">
+  <span class="brand"><b>hoomate</b> v7.0 prototype</span>
+  <span class="pseg" id="pViews"><button data-view="auto">Auto</button><button data-view="both">Both</button><button data-view="desktop">Desktop</button><button data-view="iphone">iPhone</button></span>
+  <span class="pseg" id="pTheme"><button data-theme="system">System</button><button data-theme="light">Light</button><button data-theme="dark">Dark</button></span>
+  <button class="pbtn" id="pAdvance" title="Move every running task one step on, as if the agents worked a while">Advance work</button>
+  <button class="pbtn" id="pSpec" title="What changed in v7.0 and why, for the people and agents who build it">Spec</button>
+  <button class="pbtn" id="pReset">Reset</button>
+  <span class="hint">Pink is prototype only. Desktop and iPhone share one state.</span>
+</div>
+<div class="stage" id="stage">
+  <div class="fr dkf"><div class="flabel">Desktop · macOS / Linux</div><div class="dkwin"><div class="app dk" id="dk"></div></div></div>
+  <div class="fr ipf"><div class="flabel">iPhone</div><div class="phone"><div class="screen"><div class="app ip" id="ip"></div></div></div></div>
+</div>
+<aside class="spec" id="spec"><div class="sh"><b>hoomate v7.0 · spec</b><button class="pbtn" id="pSpecX">Close</button></div><div class="sb2"><div class="md" id="specBody"></div><details><summary>Earlier spec, v6.2 (kept for history)</summary><div class="md" id="specOld"></div></details></div></aside>
+
+<script type="text/markdown" id="spec-v7">_v7.0, Dec 18, 2026. Design for build. Prototype: `hoomate-v7.0.html` (desktop and iPhone in one file, one shared state). Start file: `hoomate-v6.2.html` on main (Dec 17). Navigation from Inkuno v6.2. Paste this under a `## v7.0 spec` heading._
+
+# What v7.0 is
+
+A fresh, smaller hoomate. The aim is less on screen: one Home for what needs you, channels for talking to the agents, files for what they make, and nothing else in the way.
+
+## Places
+
+There are four places, the same on desktop and iPhone: **Home, Channels, Files, Search**. Settings sits in the sidebar footer on desktop and at the top of Home on iPhone.
+
+| Desktop | iPhone |
+|---|---|
+| Sidebar: the four places, then groups and channels | Floating tab bar with the four places |
+| One top line: back, forward, tabs, new task, focus | Bottom bar on inner pages: back, composer or parent, open pages |
+| The open tab is the address: `Parent ▾ › Here` | The parent is a small link at the top of the page |
+| Home tab is pinned and turns into the search field | Search is a tab |
+
+## Home
+
+- Home shows only what needs you. The old **Needs you** tab is gone; it was a second Home.
+- All decisions are in **one list**: questions, approvals, stopped tasks and ready results. Each one is the same card, with its answer buttons on the card.
+- Order: questions and approvals first, then stops, then results, oldest first in each.
+- Under the list, two folded lines: **Running** and **Decided today**. They open in place.
+- Home is no longer a channel. Its old task (packing list) lives in Travel.
+
+## Channels
+
+- The sidebar lists channels only. Tasks are not listed in the sidebar any more; they live in their channel.
+- A channel is a conversation. A question gets an answer. Anything to do becomes a task card in the feed.
+- A live decision shows as its card in the feed. A decided one folds to one line.
+- Channel options: new task, rename, instructions, move to group, archive.
+
+## Tasks
+
+- A task opens as a page (a tab on desktop), not a third pane.
+- Order on the page: title, state, the decision card if any, steps (current step and progress; all steps fold out), files, conversation, reply box.
+
+## Files
+
+- One list of every file: made by tasks and added by you. Filter: All, From tasks, Added by you.
+- **Add** from the button or by dropping files on the list. Text files are read; pictures show.
+- **Rename** inline (the extension is kept if you leave it out). **Remove** with Undo.
+- **Links fix themselves.** When a file is renamed, every link to it in other files and in messages is rewritten. A link that matches a file by its name without case, spaces or extension is fixed too. A file shows a note with the fixes. A link to a missing file is crossed out and comes back when the file does.
+
+## Debloat
+
+| v6.2 | v7.0 |
+|---|---|
+| Home plus Needs you tab | One Home |
+| Task tree in the sidebar | Channels only |
+| Three panes on desktop | Sidebar and one page, in tabs |
+| Several card types for asks, stops and results | One decision card |
+| Emoji state icons | Small coloured dots |
+| Many settings | Theme, what a task shows, approvals, tasks at once, notifications, this Mac |
+
+## Look
+
+Quiet off-white, serif page titles, line icons, one indigo accent; amber for asks, red for stops, green for ready. Dark theme follows the system. Rows are 44 px on desktop and 50 px on iPhone.
+
+## Keys (desktop)
+
+⌘K or ⌘L search · ⌘N new task · ⌘W close tab · ⌘[ and ⌘] back and forward · ⌘\ sidebar · ⌘. focus · Esc closes.
+
+## Prototype only
+
+The pink bar: view (Auto, Both, Desktop, iPhone), theme, **Advance work** (moves running tasks one step), Spec, Reset. Under 760 px wide the iPhone app fills the screen.
+</script>
+<script type="text/markdown" id="spec-md">_v6.2, Dec 17, 2026. Design for build. Prototype: `hoomate-v6.2.html` (desktop and iPhone in one file). Baseline: hoomate v0.1.18, which does everything below. Paste this under a `## v6.2 spec` heading._
+
+## What changed in v6.2
+
+The apps do all of this in v0.1.18. The prototype shows it.
+
+- **Chat bubbles.** In channel feeds and task threads, on the Mac and the iPhone, your messages sit on the right in a tinted bubble. Agent messages sit on the left in a grey bubble, with no agent name and no avatar, only a small time under each bubble. Item cards (asks, results, stops) stay cards on the left. A card's head shows only "in 🌱 Channel" (in Home and Needs you), the state word, the task title and the time. It shows no agent name.
+- **Short replies.** An agent bubble shows 5 lines at most. List items show as • bullets. Code and tables are left out. **More ›** opens the whole reply in the Inkuno reader. The agent is told to keep its replies to five lines, with bullets.
+- **Attachments.** Files that an agent made show as 📄 chips under its words (in the bubble), and on the result card too. A click opens the viewer: the Inkuno reader for Markdown; HTML pages are turned into Markdown and read the same way; pictures open in Inkuno's picture viewer. The viewer band has Read, Live and Source, Outline, Copy, a new **Full size** button (⤢: the viewer fills the window; press it again to go back) and Back or Close (Esc). On the iPhone, pictures have Full size and Fit, and the navigation back closes the viewer.
+- **📎 Files.** A new sidebar row right under 🙋 Needs you, in the Mac sidebar and the iPhone workspace list. It opens a list of every file, newest first. Each row has an icon on the left (🖼️ picture, 📝 Markdown, 🌐 HTML, 📄 other), the name, a second line "Input or Output · Kind · 🌱 Channel › Task title", and the time on the right. Inputs are files you sent. Outputs are files the agents made. A click opens the viewer. With no files, the list says "No files yet. Files you send and files the agents make show here."
+- **Earlier plans.** When a new turn starts a new plan, the task's checklist keeps the agent's earlier to-do lists. "▸ Earlier plans · 2" sits folded under the current Progress list. Unfold it to see each past plan with "3 of 4 done" and its steps (✓ and ○). hoomate keeps up to 20 plans, because hoocode replays each turn's plan on resume.
+- **Drop files on a message box.** Drop files from Finder, the file manager or the Files app on a message box (the channel composer or a task reply) to attach them. The border of the box lights while you drag.
+- **Zoom on the desktop.** ⌘+, ⌘− and ⌘0 (Ctrl on Linux and Windows) zoom the whole window in, out or back to normal: text, buttons, bubbles, icons, rows and gaps together, in every window, the reader's text too. This machine keeps the size. With a picture open in the viewer, the same keys zoom the picture instead.
+- **Archive is the delete (decision).** Groups, channels and tasks keep Archive. There is no hard delete. In hoomate (protocol v3) archive is the delete, and you can restore an archived item. See section 7.
+
+## What changed in v6.1
+
+- **Show: Final answer or Every step.** Settings › Agents › Show replaces "Post to the channel". **Final answer** (the default) shows each turn's last words, with code left out ("Code left out. Turn on Every step in Settings to see it."), no command lines, no in-between messages and no tool steps (commands run, files changed, plan steps). The person's own choices ("You approved.") and plain notices still show. A task's newest words wait until the worker's turn ends. Agents are told to answer in plain words. **Every step** shows everything and posts each finished step to the channel. Both apps take this from the shared core, so they show the same.
+- **Mac and iPhone show the same workspace.** Archived groups and channels leave every list on both apps. The iPhone list is built from the same rows as the Mac sidebar.
+- **A task can work in another folder.** The channel agent names the folder in full. A worker asks which folder to use rather than searching the disk.
+- **Drag the side panes' widths (desktop).** Drag the inner edge of the sidebar or of the task pane; double click puts the default back. The sidebar takes 200 to 440 points, the task pane 320 to 760, and the channel between keeps 440. Each computer keeps its own widths. The iPhone keeps its system layout.
+- **Pictures open in Inkuno's viewer.** A picture you sent (🖼️ chip) opens fitted and never enlarged, with its name and size under it. On the desktop ⌘+ and ⌘− zoom, ⌘0 fits again, and the wheel or trackpad moves it; on the iPhone pinch zooms and a double tap toggles. Both apps use Inkuno's shared viewer, so Inkuno and hoomate fix it in one place.
+- **Back and Forward on the desktop.** ‹ › in the channel's header (in the task's header while the channel is hidden), ⌘[ and ⌘] on the Mac, Alt ← and Alt → elsewhere, go through the places seen: the channel or Home and the open task. A closed or archived place is passed over. Hide the channel moves to ⌥⌘\\, next to the other pane keys.
+- **The iPhone keyboard comes and goes by itself.** Reply on an item brings the keyboard up with the cursor in the field. When the field takes the cursor, the feed scrolls to its newest line. While the field is empty, a ⌨︎ button in Send's place hides the keyboard, and dragging the feed down hides it too. Back closes it with the screen.
+- **A silent task recovers.** A turn that says nothing for 10 minutes stops and the task says why. New words to a task that stays silent for 2 minutes restart its turn.
+
+## What changed in v6.0
+
+The rule: the main screens show few words, the agent's to-dos and a clear state (working, waiting, done). No code and no commands on them.
+
+- **Checklist in plain words.** Each step says what the agent does, not which file or command. Results read the same way.
+- **No session line in the task view.** ⋯ › Copy session line still copies it. The reply hint reads "Goes to this task's agent".
+- **No ids in the conversation.** "Resumed in the same session." and "Restarted in a new session."
+- **Approvals ask in plain words.** The raw detail sits behind **Show details ›**, closed by default, everywhere the ask shows.
+- **Activity label is a count.** "▸ Activity · N steps". The lines inside stay as they are.
+- **Channel description.** In channel settings on both apps, and as an optional field in New channel.
+- **Open in hoocode.** The channel agent's session line moved to the Mac channel settings only, for people who use hoocode in a terminal.
+- **Removed what does nothing:** open at login, menu bar, Memory, keep awake, paired devices list, restart host, move host, About buttons, Apple push.
+- **Settings as built:** tasks running at once on this machine (default 4), four approval choices, three file access choices, ntfy server and topic.
+- **Morning line** shows in Home only when Notifications › Morning line in Home is on.
+- **Queued.** A task waits in line when the machine is full: 🔄 with "Queued".
+- **Closed tasks** fold into an "N closed" row under each channel. Home lists its own tasks.
+- **Composer:** /task starts a task at once, /new starts the channel agent fresh, 📎 adds a file. Offline, Send is off and what you type stays.
+- **Pairing screen** for a new device: paste the line from the laptop.
+- **Kept:** ↳ to a task in the feed, "Every step" posting, Restart in a new session for any open task.
+
+### 1. What hoomate is for
+
+hoomate lets one person run many hoocode agents on their own laptop and work with them from a Mac, an iPhone or a Linux laptop.
+
+- **Good fit:** work on your own repos and folders: hoomate, Inkuno, hoocode, Free My TV, research notes, trip plans. Agents work alone and in parallel. You answer, approve and review from any device. Results land as Markdown files in the channel folder.
+- **Not a fit:** mail and calendar help (Claude Duet already does this), team chat (hoobot, later), and anything for your employer (keep that on approved tools).
+
+### 2. Is it worth building? (review)
+
+Yes, if hoomate stays narrow. The value is real and nothing you use today gives all of it:
+
+1. **Parallel hoocode sessions without terminal tabs.** Each task is a hoocode session you never have to manage.
+2. **Answers and approvals from the phone.** A task that waits on you shows up as one item with buttons.
+3. **Results you can read.** Every result is a document in the channel folder, shown with the Inkuno viewer.
+4. **Local.** Your models, your files, your laptop. No cloud host.
+
+The costs are also real: three apps plus a host to maintain, and iPhone builds that are unsigned (7-day sideload on a free Apple ID). Round 1 also had a flaw you spotted: the person had to pick between channel and task. Round 2 fixes that with the channel agent (section 4).
+
+**Recommendation:** build around the channel agent and the feed. Leave out connectors, voice and team features.
+
+### 3. Structure
+
+| Level | Emoji | What it is | Who makes it |
+|---|---|---|---|
+| Workstation | 🖥️ | The machine that runs the hoomate host. Switcher at the top of the sidebar. | You, once |
+| Group | Your pick, e.g. 💻 | Folds channels together. No feed, no folder. | You |
+| Channel | Your pick, e.g. 🦉 | Where you work: a feed, a folder, standing instructions and a channel agent (one hoocode session). | You |
+| Task | State emoji | One piece of work. Backed by one hoocode worker session, kept hidden. | The channel agent, or you |
+| Session | none | The hoocode session behind a channel agent or a task. Not shown on the main screens: the task's ⋯ menu copies its line, and Mac channel settings show **Open in hoocode**. | hoomate |
+
+Three views sit beside the channels. They are not new levels:
+
+- **🏠 Home:** a channel whose feed also shows every channel's asks and results, with a morning line when that setting is on. Tasks you start in Home sit under the Home row.
+- **🙋 Needs you:** every open ask, from all channels, with its buttons.
+- **📎 Files:** every file you sent (inputs) and every file the agents made (outputs), newest first. A click opens the viewer.
+
+### 4. The channel agent (how channel and task hand over)
+
+You talk to the channel. The channel agent owns the tasks. You open a task only to look closer or to take over.
+
+1. **One composer.** No Ask / New task switch. The default is **Let the agent decide**. A small menu beside Send overrides it: **Just answer** or **Start a task**.
+2. **Short questions get a short reply.** The agent answers in the feed, in a grey bubble of 5 lines at most. **More ›** opens the whole reply. No task.
+3. **Work becomes a task.** The agent says one line ("On it. Running this as a task.") and the live task row appears under it.
+4. **Follow-ups go to the right task.** Use **Reply** on any task item, or start with "also". Your message shows "↳ to 🔄 task name". The agent passes it on.
+5. **Everything comes back to the channel.** Each task event posts one item in the feed:
+   - 🙋 **Needs you:** the question or approval, with its buttons. Answer it right there.
+   - ✅ **Done:** two lines of result, the documents as 📄 chips, and **Close**.
+   - ⏸️ **Stopped:** the reason, with **Resume** and **Restart**.
+6. **Items settle in place.** When you act, the buttons go and one line stays: "✓ You approved for this task".
+7. **No progress chatter.** Live progress shows in the task row and the Active tray above the composer. Settings › Agents › Show › Every step posts each step and shows the agents' every word; Final answer (the default) shows only each turn's last words, without code.
+8. **Opening a task is the override.** The task view shows the checklist in plain words, the tool activity (folded, with Every step only) and the conversation. No code, no commands, no session line. You can message the worker directly, stop it or restart it. A line at the top says that results still go back to the channel.
+9. **Home and Needs you repeat the items.** Act in any of them. All copies settle together.
+10. **The agent asks first if you want.** With **Start tasks without asking** off, the agent offers **Start a task** or **Just answer**.
+
+```mermaid
+sequenceDiagram
+  You->>Channel agent: message in #Hoomate
+  Channel agent->>Task worker: start task (client tool)
+  Channel agent-->>You: "On it." + live task row
+  Task worker-->>Channel agent: needs approval
+  Channel agent-->>You: 🙋 item with buttons (feed, Home, Needs you)
+  You->>Channel agent: Approve
+  Channel agent->>Task worker: approval
+  Task worker-->>Channel agent: done + result.md
+  Channel agent-->>You: ✅ item with summary and document
+```
+
+### 5. States and emoji
+
+There are exactly four task states. Closed is a Done task that you closed. Queued is Working while the task waits in line for a free slot on the machine.
+
+| State | Emoji | Colour | Meaning | Your actions |
+|---|---|---|---|---|
+| Working | 🔄 | indigo | The worker is on it, or it waits in line ("Queued") | Reply, Stop, open |
+| Needs you | 🙋 | amber | One question or approval waits | Answer, Approve, Approve for task, Decline |
+| Stopped | ⏸️ | red | Stopped by an error or by you | Resume, Restart |
+| Done | ✅ | green | Result ready to review | Close, ask for a change |
+| Closed | ✅ (dimmed) | grey | Reviewed and closed | Reopen |
+
+Other emoji:
+
+| Emoji | Use |
+|---|---|
+| 🏠 | Home |
+| 🙋 | Needs you view and badge |
+| 🖥️ | Workstation |
+| 📄 | A document (result file), or a file of another kind in 📎 Files |
+| 📎 | Files view, and a file you attach |
+| 📝 🌐 🖼️ | In 📎 Files: Markdown, HTML page, picture |
+| 🔐 | Approval for a command or a file change |
+| ❓ | A question with options |
+| ↳ | A message passed on to a task |
+| ⚙️ | Settings |
+| 🟢 ⚪ | Connected, offline |
+
+Rules:
+
+- Emoji mark things and states. They never decorate.
+- A state emoji always has its word beside it in the task view and in settings, so it reads for everyone.
+- Checklists use hoocode's glyphs, not emoji: ✓ done, ◉ doing, ○ to do, ⊗ stopped. This keeps steps quiet and matches the hoocode TUI.
+- **Use emoji for states** can be turned off. Then states show as coloured dots.
+- New channels get 📁 until you pick one.
+
+### 6. Screens
+
+#### Desktop (macOS, Linux)
+
+- **Sidebar tree:** workstation switcher, search (⌘K), 🏠 Home with its own tasks, 🙋 Needs you, 📎 Files, then groups with their emoji. Channels sit one step in. Open tasks sit one more step in, each with its state emoji; a queued task reads "Queued". Closed tasks fold into an "N closed" row at the end; click it to show them dimmed, and again to hide them. Thin guide lines show the nesting. Groups and channels fold. Footer: ⚙️ Settings and the connection dot.
+- **Channel:** header with emoji, name, description and ⓘ for channel settings. Feed with chat bubbles (yours on the right; the agent's on the left with a time, no name and no avatar), task rows and item cards. Active tray. Composer with the override menu, 📎 attach (or drop files on the box), and the slash commands /task (start a task at once) and /new (start the channel agent fresh).
+- **Approvals:** the question in plain words. **Show details ›** opens the raw detail.
+- **Offline:** a line says "Offline. What you type stays here until the laptop is back." Send is off until the laptop is back.
+- **Pairing:** a new device opens on "Pair with your laptop". Paste the line from the laptop's Settings › Workstation › Pair a device.
+- **Task view (override):** opens on the right. The channel can hide (⌥⌘\) so the task fills the window.
+- **Document viewer:** Read, Live and Source modes, outline, copy, Full size (⤢) and Back (Esc). The Inkuno renderer in the app. HTML pages are turned into Markdown and read the same way. Pictures open in Inkuno's picture viewer.
+- **📎 Files:** every input and output, newest first: icon, name, "Input or Output · Kind · Channel › Task", time. A click opens the viewer.
+- **Zoom:** ⌘+, ⌘− and ⌘0 zoom the whole window, text and controls together, in every window. This machine keeps it.
+- **Settings window:** ⌘, opens it. Sections on the left, settings on the right.
+- **Command palette:** ⌘K for channels, tasks and commands.
+
+| Keys | Action |
+|---|---|
+| ⌘K | Search and commands |
+| ⌘J | Needs you, and back |
+| ⌘\ | Hide or show the sidebar |
+| ⌘[ | Back to the place before |
+| ⌘] | Forward again |
+| ⌥⌘\\ | Hide or show the channel |
+| ⌘N | Focus the composer |
+| ⌘R | Reply to the open task |
+| ⌘W | Close the task view |
+| ⌘, | Settings |
+| 1 2 3 | Answer the open ask |
+| ⌘+ ⌘− | Zoom in or out (an open picture: zoom it) |
+| ⌘0 | Zoom back to normal (an open picture: fit it) |
+| ↑ ↓ | Next or previous task |
+| Esc | Close the viewer, palette or menu |
+
+#### iPhone
+
+- **Workspace:** large title, search, 🙋 Needs you section first, 📎 Files, 🏠 Home, then groups as sections with emoji. Each channel row shows its live state counts.
+- **Channel:** the same feed with full-size buttons. Active tray. Composer with ＋ for attach, **Start a task** and **Just answer**, and the /task and /new hint. ⓘ opens channel settings.
+- **Task (override):** checklist and conversation. ⋯ opens Stop, Restart in a new session, Rename, Copy session line, Close task.
+- **Document:** Read, Live and Source. Pictures have Full size and Fit. The navigation back closes it.
+- **Files:** the same list as the Mac. Drop files from the Files app on a message box to attach them.
+- **Settings:** a grouped list. Each section opens its own page. Choices open a pick list.
+
+### 7. Reorganise
+
+You can arrange everything the way you like, on both platforms.
+
+| Thing | Add | Rename | Change emoji | Move | Remove |
+|---|---|---|---|---|---|
+| Group | ＋ at the bottom of the sidebar, Settings › Channels, iPhone Edit | Context menu, Settings | Yes | Move up / down, drag | Archive when empty (its channels move first); can restore |
+| Channel | ＋ on a group, ⌘⇧N, iPhone Edit | Context menu, channel settings | Emoji picker | To another group; up / down; drag | Archive (kept on disk, can restore) |
+| Task | Composer (agent or **Start a task**) | Context menu, task view, iPhone ⋯ or swipe | No (state emoji) | Not between channels yet | Close (it folds into the N closed row), then Archive; can restore |
+
+- **Desktop:** right-click any sidebar row, or the ⋯ that shows on hover, for Rename, Change emoji, Move to group, Move up, Move down and Remove or Archive. Rename edits the row in place. Enter saves, Esc cancels. Drag a row to reorder it or to drop a channel on another group.
+- **iPhone:** **Edit** on the workspace shows ⋯ buttons on each row (the prototype stands in for swipe and drag). Swipe left on a channel or task for Rename and Archive. **New group** and **New channel** open a sheet with name, emoji, group and, for a channel, an optional description.
+- **Names you set win.** A task named by the agent can be renamed. The agent never renames it again.
+- **Archive is the delete (decision, v6.2).** Groups, channels and tasks keep Archive. hoomate has no hard delete: in protocol v3, archive is the delete. An archived item leaves every list and keeps its folder and history. Restore it from Settings › Channels.
+
+### 8. Settings
+
+Settings live on the host unless marked **device**. Device settings differ per Mac or iPhone.
+
+| Section | Setting | Default | Where |
+|---|---|---|---|
+| ⚙️ General | On open, show | Last channel | Mac (device) |
+| 🖥️ Workstation | Host status and version, hoocode path and version, data folder | Shown | Both |
+| | Pair a device (shows the pairing line for another device) | Button | Both |
+| 🗂️ Channels | Groups and channels: add, rename, emoji, move, archive, restore. Archived tasks: restore | Your layout | Both |
+| | Per channel: description, folder, instructions, model, approvals | Inherit | Both |
+| | Open in hoocode (the channel agent's session line) | Shown | Mac |
+| 🤖 Agents | Start tasks without asking | On | Both |
+| | Show (Final answer, Every step) | Final answer | Both |
+| | Default model; reasoning effort | Host default; Medium | Both |
+| | Tasks running at once on this machine (1, 2, 3, 4, 6, 8, 12, 16); the rest show as Queued | 4 | Both |
+| | Close idle sessions after | 30 min | Both |
+| 🛡️ Approvals | When a task wants to run a command or change files: Ask every time, Ask once per task, Ask only for risky steps, Don't ask | Ask only for risky steps | Both |
+| | Always ask before | git push, deleting files, sending messages, spending money, installing packages | Both |
+| | File access: Read only, Channel folder only, Full access | Channel folder only | Both |
+| 🔔 Notifications | 🙋 Needs you, ✅ Done, ⏸️ Stopped, 🔄 Started | On, on, on, off | Both (device) |
+| | ntfy server; ntfy topic (the laptop sends phone alerts through ntfy) | https://ntfy.sh; empty | Both |
+| | Quiet hours; morning line in Home (Off, 07:00, 08:00, 09:00) | 22:00 to 07:00; 08:00 | Both |
+| 🎨 Appearance | Theme; use emoji for states; show tasks in sidebar; density; text size (on the desktop also ⌘+ ⌘− ⌘0) | System; on; on; Comfortable; Default | Both (device) |
+| ⌨️ Keyboard | Shortcut list | As section 6 | Mac |
+| ℹ️ About | hoomate and hoocode versions | Shown | Both |
+
+### 9. What hoocode needs
+
+hoocode needs no rewrite. hoomate needs these app-server additions, in this order:
+
+1. **Client tools for the channel agent.** hoomate registers `task_start`, `task_message`, `task_stop`, `task_rename` and `channel_post` as tools. The channel agent calls them. This replaces today's `<task>` and `<reply>` text parsing and is the core of section 4.
+2. **A user-question request.** Carry the existing AskUserQuestion tool (question, options, suggested pick, free text) to the client like an approval request. Today hoomate can only show approvals.
+3. **Per-thread approval policy and sandbox.** `thread/start` takes the policy and file access from Settings › Approvals. Today the server hard-codes `on-request` and full access.
+4. **Plan updates.** A notification with the task checklist (done, doing, to do) so the task row and checklist stay live.
+5. **Artifact items.** An item for each file a turn writes, so results can list documents.
+6. **A waiting status.** Set `WaitingOnUserInput` (it exists, unused) while a request waits, so hosts can show 🙋 without guessing.
+7. **Later:** token usage events, and one server for many folders.
+
+#### hoocode's emoji and glyphs
+
+What it does today: the TUI uses no emoji. One glyph set in `hoocode-tui-glyphs` covers every surface: ● done, ◉ running, ○ to do, ⊗ failed, › marker, ▸ ▾ fold. Each glyph was chosen because the terminal font ships it and it reads without colour. That is good, keep it.
+
+How it can improve:
+
+1. **Two marks break the set.** Subagent results in `hoocode-code-subagents/src/tools.rs` use ✗ for failed and ⊘ for cancelled. Use `status::FAILED` (⊗), and add a cancelled glyph to the set if it needs its own.
+2. **No glyph for "waiting on you".** Add one to the set, checked against the font the way ▸ and ▾ were.
+3. **Send states, not glyphs.** Put a state field (done, running, to do, failed, waiting) on app-server items and threads. hoomate maps it to emoji. No client should read glyphs out of text.
+4. **One mapping, both apps:**
+
+| hoocode state | TUI glyph | hoomate |
+|---|---|---|
+| running | ◉ | 🔄 Working |
+| waiting (new) | to pick | 🙋 Needs you |
+| failed or stopped | ⊗ | ⏸️ Stopped |
+| done | ● | ✅ Done |
+| to do (step) | ○ | ○ |
+
+### 10. Build order
+
+1. Repin gpui to official 0.3.0 in Inkuno and hoomate together (Rust 1.100).
+2. hoocode: client tools, question request, per-thread policy (section 9, items 1 to 3).
+3. Host: channel agent loop on the client tools; task events fan out to the channel, Home and Needs you.
+4. Desktop: tree, feed items, task view, reorganise, settings.
+5. iPhone: the same screens.
+6. Viewer: pin `inkuno-markdown` once the Inkuno PR lands.
+
+### 11. Constraints (kept)
+
+- Workstation → Group → Channel → Task. No new levels.
+- Each task keeps its own conversation and hoocode session.
+- Exactly four states.
+- The approval flow stays: Approve, Approve for task, Decline.
+- No dashboards, no per-agent workspaces, no agent personalities.
+- Agents speak only for an answer, a start, an ask, a result or a stop.
+- Writes that leave the laptop (push, send, pay, delete) always ask.
+
+### 12. Open questions
+
+1. Are 🔄 🙋 ⏸️ ✅ the right four, or do you prefer ⚙️ for Working?
+2. Should the channel agent start tasks without asking by default? The prototype says yes.
+3. ~~How many tasks at once per channel?~~ Decided in v6.0: tasks running at once on this machine, 4 by default.
+4. Should closed tasks leave the sidebar at once, or after a day?
+5. Should the Work group hold only your own notes, with employer work kept out?
+6. Will you pay for an Apple developer account (signed iPhone builds and real push)?
+7. Should tasks be able to move between channels later?
+
+### 13. Prototype only
+
+- The pink bar: view switch, theme, labels, notes, Advance work, Offline, Pairing, Reset.
+- The seeded queued task (Tidy the settings pages) starts at the next stop, finish or close, or when you raise the limit. New tasks queue only when the machine is full.
+- 📎 opens a fake file pick. There is no real file. A file you drop on a message box adds a chip with its real name; nothing is uploaded.
+- A file you sent has no content in the prototype: the viewer shows a note in its place.
+- The iPhone opens on 🏛️ Architecture, so the bubbles, chips and More › show at once. Back goes to the workspace, with 📎 Files under 🙋 Needs you.
+- The simulated agent: steps move every 1.3 s; seeded tasks move with Advance work.
+- Canned answers: there is no model.
+- Drag to reorder works on the desktop sidebar. On iPhone, swipe and hold-to-drag are shown with Edit mode, ⋯ menus and Move up or down.
+
+### 14. Design points
+
+The prototype's Labels button shows these numbers on the screens.
+
+| Point | What | Where it is in the spec |
+|---|---|---|
+| P1 | **Workstation switcher.** The machine that runs the host. One now; a switcher when there are more. | Section 3 |
+| P2 | **Search.** ⌘K palette: channels, tasks and commands in one list. | Section 6 |
+| P3 | **🏠 Home.** A channel whose feed also shows every channel's asks and results. You can act there. | Section 4.9 |
+| P4 | **🙋 Needs you.** Every open ask from all channels, with its buttons. ⌘J. | Section 3 |
+| P5 | **Group.** Emoji and name. Folds its channels. Right-click to rename, change emoji, move or remove. | Section 7 |
+| P6 | **Channel row.** Emoji, name and a badge: amber for asks, grey for open tasks. Folds its task rows. | Sections 6, 7 |
+| P7 | **Task row in the tree.** State emoji and name, one step in from its channel. Opens the task view. | Section 5 |
+| P8 | **Footer.** ⚙️ Settings and the connection dot. ＋ adds a group or channel. | Sections 7, 8 |
+| P9 | **Channel header.** Emoji, name, description. ⓘ opens channel settings: folder, instructions, model, approvals. | Section 8 |
+| P10 | **Task start (handover).** The agent says one line and the live task row sits under it. You never have to choose channel or task. | Section 4.3 |
+| P11 | **🙋 item in the feed.** The ask comes back to the channel with its buttons. Answer here; the task moves on. | Section 4.5 |
+| P12 | **✅ item in the feed.** Two lines of result, the documents, and Close. | Section 4.5 |
+| P13 | **⏸️ item in the feed.** Why it stopped, with Resume and Restart. | Section 4.5 |
+| P14 | **Reply to a task.** Reply on any task item. Your message shows ↳ to the task, and the agent passes it on. | Section 4.4 |
+| P15 | **Active tray.** Live tasks of this channel, above the composer. Tap to open. | Section 4.7 |
+| P16 | **Composer and override.** One box. The menu beside Send: Let the agent decide, Just answer, Start a task. | Section 4.1 |
+| P17 | **Task view = override.** Look closer or take over. Results still go back to the channel. | Section 4.8 |
+| P18 | **Checklist.** hoocode glyphs: ✓ done, ◉ doing, ○ to do, ⊗ stopped. | Section 5 |
+| P19 | **Activity.** Tool activity of the current step, folded. Only with Show › Every step. | Section 4.8 |
+| P20 | **Session line.** Not shown in the task view. ⋯ › Copy session line copies it, to open the task in the hoocode TUI. | Section 3 |
+| P21 | **Document viewer.** Inkuno renderer: Read, Live, Source, outline, copy, Full size. HTML is read as Markdown; pictures use Inkuno's picture viewer. | Section 6 |
+| P22 | **Settings (Mac).** ⌘, window: sections on the left. Same settings as the iPhone. | Section 8 |
+| P23 | **Settings (iPhone).** Grouped list; each section opens a page; choices open a pick list. | Section 8 |
+| P24 | **Reorganise.** Context menu on every row: rename, emoji, move, remove or archive. Drag works too. | Section 7 |
+| P25 | **iPhone task menu.** Stop, Restart, Rename, Copy session line, Close task. | Section 6 |
+| P26 | **iPhone Needs you.** Asks first on the workspace, so one tap answers. | Section 6 |
+| P27 | **iPhone Edit mode.** Shows ⋯ on each row for rename, emoji, move and archive. New group and New channel sheets. | Section 7 |
+| P28 | **Queued.** A Working task that waits in line for a free slot: 🔄 and "Queued", "waits for a free slot" in the task view. | Section 5 |
+| P29 | **N closed.** Closed tasks fold into one row per channel. Click to show them dimmed; click again to hide. | Section 6 |
+| P30 | **Pairing.** First-run screen on a new device: paste the line from the laptop, then Pair. | Section 6 |
+| P31 | **Show details.** The approval asks in plain words; the raw detail opens on demand. | Section 6 |
+| P32 | **Description.** One line under the channel name. Set it in New channel or channel settings. | Section 7 |
+| P33 | **Attach and slash commands.** 📎 adds a file chip. /task starts a task at once; /new starts the channel agent fresh. | Section 6 |
+| P34 | **Chat bubbles.** Yours on the right in a tinted bubble. The agent's on the left in a grey bubble, with a time and no name or avatar. | What changed in v6.2 |
+| P35 | **Short reply.** 5 lines at most, • bullets, no code or tables. More › opens the whole reply in the Inkuno reader. | What changed in v6.2 |
+| P36 | **File chips.** 📄 chips under the agent's words and on the result card. A click opens the viewer. | What changed in v6.2 |
+| P37 | **📎 Files.** Every file: inputs you sent, outputs the agents made. Newest first. A click opens the viewer. | Sections 3, 6 |
+| P38 | **Earlier plans.** The agent's earlier to-do lists, folded under Progress, each with "N of M done" and its steps. Up to 20. | What changed in v6.2 |
+| P39 | **Drop files.** Drop files on a message box to attach them. The border lights while you drag. | What changed in v6.2 |
+| P40 | **Full size.** ⤢ makes the viewer fill the window; press it again to go back. | Section 6 |
+</script>
+<script type="text/markdown" id="doc-adr012">---
+id: ADR-012
+status: proposed
+---
+# ADR-012: One event stream per client
+
+> [!NOTE]
+> Written by the Architecture task. Two points at the end still need your call.
+
+## Context
+
+The host talks to the desktop and iPhone apps over one socket. Today each app **polls** the tree every two seconds and asks for a task when it opens. That costs battery on the phone and shows changes late.
+
+## Options
+
+| Option | How it works | Cost | Resume after sleep |
+|---|---|---|---|
+| Poll (today) | App asks every 2 s | Battery, lag | Nothing to resume |
+| Push per change | Host sends each change | Small | Lost changes while asleep |
+| **Ordered stream** | Host sends numbered events | Small | Ask from the last number |
+
+## Decision
+
+Use one **ordered stream** per client. Every event has a sequence number. A client that comes back sends the last number it saw, and the host replays what it missed, or sends a fresh snapshot when the gap is too old.
+
+```json
+{ "seq": 4182, "kind": "task.updated", "task": "t-91", "state": "needs_you" }
+```
+
+```mermaid
+sequenceDiagram
+  App->>Host: hello(last_seq=4170)
+  Host-->>App: events 4171..4182
+  Host-->>App: event 4183 (live)
+```
+
+## Consequences
+
+- Apps stop polling; the phone sleeps more.
+- The host keeps the last 10,000 events, about 2 MB.
+- Tests replay recorded streams.
+
+## Follow-ups
+
+- [x] Name the event kinds in `hoomate-protocol`
+- [ ] Decide snapshot size limit
+- [ ] Decide if documents travel in the stream or by path
+</script>
+<script type="text/markdown" id="doc-mdplan">---
+task: Extract the Markdown viewer
+---
+# inkuno-markdown: plan
+
+The goal is one read-only Markdown view that **Inkuno and hoomate both pin**.
+
+## What moves
+
+| From the app crate | To `inkuno-markdown` |
+|---|---|
+| `views/editor/layout.rs` | `layout.rs` |
+| `views/editor/paint.rs` | `paint.rs` |
+| `views/editor/render.rs`, `style.rs` | `view.rs` |
+| `views/editor/table.rs`, `grid.rs` | `table.rs` |
+| `views/editor/images.rs`, `blocks.rs`, `links.rs` | `blocks.rs` |
+
+Editing (cursor, input, find, completion) **stays in the app**.
+
+## Ties to cut
+
+1. `platform::clock` and `lang::date_name`: pass a date formatter in.
+2. `views::palette` and `views::field`: only used by editing.
+3. `platform::revisions`: comparison view only.
+
+## API
+
+```rust
+pub struct MarkdownView { /* read-only */ }
+impl MarkdownView {
+    pub fn new(text: SharedString, theme: Theme, cx: &mut Context<Self>) -> Self;
+    pub fn set_text(&mut self, text: SharedString, cx: &mut Context<Self>);
+}
+pub use gpui; // hoomate takes gpui from here
+```
+
+- [x] Map the ties
+- [x] Plan the API
+- [ ] Move the files (needs your approval)
+- [ ] Run the Inkuno suite
+</script>
+<script type="text/markdown" id="doc-benchpart">
+# Embedding benchmark (partial)
+
+> [!WARNING]
+> Stopped after two of four models. Resume to finish.
+
+Test set: 2,000 note pairs from the vault, cosine similarity, laptop CPU only.
+
+| Model | Size | Recall@10 | ms per note |
+|---|---|---|---|
+| bge-small-en-v1.5 | 33 M | 0.81 | 6.1 |
+| nomic-embed-text-v1.5 | 137 M | 0.84 | 17.9 |
+| gte-base | 110 M | not run | |
+| e5-small-v2 | 33 M | not run | |
+</script>
+<script type="text/markdown" id="doc-bench">
+# Embedding benchmark
+
+**Pick: bge-small-en-v1.5.** It is within 3 points of the best recall and three times faster on the laptop.
+
+| Model | Size | Recall@10 | ms per note |
+|---|---|---|---|
+| **bge-small-en-v1.5** | 33 M | 0.81 | 6.1 |
+| nomic-embed-text-v1.5 | 137 M | 0.84 | 17.9 |
+| gte-base | 110 M | 0.82 | 14.2 |
+| e5-small-v2 | 33 M | 0.78 | 6.4 |
+
+## Notes
+
+- All runs on CPU, batch 32.
+- Two runs hit a rate limit on the scoring model; resumed in the same session.
+</script>
+<script type="text/markdown" id="doc-gpui">
+# gpui 0.3.0 upgrade
+
+**Done:** hoomate now uses Zed's official `gpui` 0.3.0 and `gpui_platform` 0.3.0.
+
+## Changes
+
+1. Rust toolchain 1.98 to 1.100 (`rust-toolchain.toml`).
+2. `main.rs`: `open_window` returns a task now; the app awaits it and quits on error.
+3. 43 lockfile entries changed (resvg 0.49, taffy 0.16, accesskit 0.25).
+
+## Checks
+
+- [x] `cargo check` on Linux
+- [x] `cargo clippy` on Linux
+- [x] Tests on Linux
+- [ ] macOS and iPhone (CI label `ci:macos`)
+
+> [!IMPORTANT]
+> Inkuno must move to the same gpui before hoomate pins `inkuno-markdown`.
+</script>
+<script type="text/markdown" id="doc-trip">
+# Weekend plan: Feb 7 to 8
+
+**Stay:** Hilltop Homestay, two nights, about ₹12,400 for two (held, not paid).
+
+## Day by day
+
+1. **Sat:** leave 7:00, breakfast on the way, check in 13:00, sunset point walk.
+2. **Sun:** waterfall trail (2 hours), lunch, back by 18:00.
+
+## Before you go
+
+- [ ] Confirm the hold by Feb 2 (it lapses after that)
+- [ ] Pack rain jackets; the trail is wet in the morning
+
+| Item | Cost |
+|---|---|
+| Stay, 2 nights | ₹9,600 |
+| Fuel and tolls | ₹1,800 |
+| Food | ₹1,000 |
+| **Total** | **₹12,400** |
+</script>
+<script type="text/markdown" id="doc-school">
+# School holidays
+
+| Term | Break | Dates |
+|---|---|---|
+| Term 2 | Winter | Dec 24 to Jan 1 |
+| Term 2 | Spring | Mar 28 to Apr 6 |
+</script>
+<script type="text/markdown" id="doc-gpuidiff">
+# gpui 0.2 to 0.3.0: what hoomate uses
+
+| Part of the app | Change |
+|---|---|
+| Opening a window | Now returns a task. The app waits for it. |
+| Text layout | No change |
+| Key bindings | No change |
+| Drawing | No change |
+
+## What to do
+
+- [x] Compare the two versions
+- [ ] Wait for the window task and quit on error
+- [ ] Run the checks on Linux
+</script>
+<script type="text/markdown" id="doc-adrhtml">
+# Host-to-app event stream
+
+## In one line
+
+The host sends one ordered stream of events to each app. An app that comes back asks from the last number it saw.
+
+## Parts
+
+| Part | Job |
+|---|---|
+| Host | Gives each event a number and keeps the last 10,000 |
+| App | Keeps the last number it read |
+
+## Open points
+
+- [ ] How big a snapshot can be
+- [ ] Documents in the stream, or by path
+</script>
+<script type="text/markdown" id="reply-gpui">
+Three steps are left before the pull request can merge.
+
+- Fix how the window opens (in progress)
+- Run the checks on Linux
+- Open a draft pull request for the Mac checks
+- The Mac checks run with the `ci:macos` label
+- Merging stays with you
+
+```sh
+cargo check -p hoomate-desktop
+```
+
+| Step | State |
+|---|---|
+| Window | In progress |
+| Linux checks | To do |
+| Draft pull request | To do |
+</script>
+<script type="text/markdown" id="reply-adr">
+Two points need your call.
+
+1. **Snapshot size.** How big a fresh snapshot can be before the host sends a document list in its place.
+2. **Documents.** Whether documents travel in the stream or by path.
+- I suggest a 2 MB limit, and documents by path.
+- The trade-offs are in the decision record.
+- The one-page overview has the parts in a table.
+
+> [!NOTE]
+> Nothing is decided yet.
+</script>
+<script type="text/markdown" id="doc-relnotes">
+# hoomate v0.1.3
+
+- One hoocode session per task and per channel
+- Inkuno window chrome and command palette
+- Idle sessions close after 30 minutes
+</script>
+<script>
+/* ================= 1. basics ================= */
+function $(id){ return document.getElementById(id); }
+function esc(s){ return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function docText(id){ var el = $(id); return el ? el.textContent.replace(/^\n/, '') : ''; }
+var MIN = 60000;
+var P = {
+  home:'<path d="M3.5 10.2 12 3.5l8.5 6.7V19a1.5 1.5 0 0 1-1.5 1.5h-4.2v-6h-5.6v6H5A1.5 1.5 0 0 1 3.5 19z"/>',
+  chat:'<path d="M20.5 11.6a8 8 0 0 1-11.7 7.1L4 20l1.3-4.4A8 8 0 1 1 20.5 11.6z"/>',
+  files:'<path d="M13.5 3.5H7A1.5 1.5 0 0 0 5.5 5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8.5z"/><path d="M13.5 3.5v5h5M9 13h6M9 16.5h4"/>',
+  search:'<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
+  gear:'<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>',
+  back:'<path d="m15 18-6-6 6-6"/>', fwd:'<path d="m9 6 6 6-6 6"/>', down:'<path d="m6 9 6 6 6-6"/>', right:'<path d="m9 6 6 6-6 6"/>',
+  more:'<circle cx="5.5" cy="12" r="1.1" fill="currentColor"/><circle cx="12" cy="12" r="1.1" fill="currentColor"/><circle cx="18.5" cy="12" r="1.1" fill="currentColor"/>',
+  tabs:'<rect x="7.5" y="7.5" width="12" height="12" rx="2.5"/><path d="M4.5 15.5V6.5a2 2 0 0 1 2-2h9"/>',
+  expand:'<path d="M4 9V4h5M20 15v5h-5M15 4h5v5M9 20H4v-5"/>',
+  sidebar:'<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/>',
+  send:'<path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/>',
+  clip:'<path d="m20.5 11.5-8.3 8.3a5 5 0 0 1-7.1-7.1l8.6-8.6a3.4 3.4 0 0 1 4.8 4.8l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9"/>',
+  check:'<path d="m5 12.5 4.5 4.5L19 7.5"/>', x:'<path d="M6 6l12 12M18 6 6 18"/>',
+  compose:'<path d="M12 20h8.5M16.5 3.8a2 2 0 0 1 2.8 2.8L7.5 18.4 3.8 19.5l1.1-3.7z"/>',
+  image:'<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.7"/><path d="m20.5 16-5-5-9 8.5"/>',
+  edit:'<path d="M12 20h8.5M16.5 3.8a2 2 0 0 1 2.8 2.8L7.5 18.4 3.8 19.5l1.1-3.7z"/>',
+  trash:'<path d="M4 7h16M10 11v6M14 11v6M5.5 7l1 12.5A1.5 1.5 0 0 0 8 21h8a1.5 1.5 0 0 0 1.5-1.5L18.5 7M9 7V4.5h6V7"/>',
+  archive:'<rect x="3.5" y="4" width="17" height="4.5" rx="1"/><path d="M5 8.5V19a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19V8.5M10 12.5h4"/>',
+  open:'<path d="M14 4h6v6M20 4l-9 9M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/>',
+  copy:'<rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V5a1.5 1.5 0 0 0-1.5-1.5H5A1.5 1.5 0 0 0 3.5 5v9A1.5 1.5 0 0 0 5 15.5h3.5"/>',
+  stop:'<rect x="6.5" y="6.5" width="11" height="11" rx="2"/>', play:'<path d="M8 5.5v13l10.5-6.5z"/>',
+  link:'<path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1"/>',
+  move:'<path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4.5l2 2.5H19a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 19 20H5a1.5 1.5 0 0 1-1.5-1.5z"/>'
+};
+function I(n, cls){ return '<svg class="i' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" aria-hidden="true">' + (P[n] || '') + '</svg>'; }
+function E(e){ return '<span class="em">' + esc(e) + '</span>'; }
+function rel(at){ var m = Math.round((Date.now() - at) / MIN); if (m < 1) return 'now'; if (m < 60) return m + 'm'; var h = Math.round(m / 60); if (h < 24) return h + 'h'; return Math.round(h / 24) + 'd'; }
+function relLong(at){ var m = Math.round((Date.now() - at) / MIN); if (m < 1) return 'just now'; if (m < 60) return m + ' min ago'; var h = Math.round(m / 60); if (h < 24) return h + (h === 1 ? ' hour ago' : ' hours ago'); var d = Math.round(h / 24); return d + (d === 1 ? ' day ago' : ' days ago'); }
+function today(){ return new Date().toLocaleDateString('en-GB', { weekday:'long', day:'numeric', month:'long' }); }
+
+/* ================= 2. data ================= */
+function defaultSettings(){ return { show:'Final answer', approvals:'Ask only for risky steps', parallel:'4', nNeeds:true, nDone:true, nStop:true, nStart:false }; }
+function seed(){
+  var now = Date.now();
+  function ago(m){ return now - m * MIN; }
+  var d = {
+    host:{ name:'MacBook Air', detail:'host 0.1.18 · hoocode 1.0.14', online:true },
+    seq:100, settings:defaultSettings(), log:[], renames:{ 'gpui-diff.md':'gpui-api-diff.md' },
+    groupOrder:['personal','dev','work'],
+    groups:{
+      personal:{ id:'personal', name:'Personal', channels:['family','travel'] },
+      dev:{ id:'dev', name:'Development', channels:['hoomate','inkuno','freemytv','research'] },
+      work:{ id:'work', name:'Work', channels:['arch'] }
+    },
+    channels:{
+      family:{ id:'family', name:'Family', emoji:'🏡', desc:'School, home and family plans', folder:'~/hoomate/personal/family', instructions:'Never contact anyone without asking.' },
+      travel:{ id:'travel', name:'Travel', emoji:'✈️', desc:'Trips and bookings', folder:'~/hoomate/personal/travel', instructions:'Hold, never pay. Budgets are for two people.' },
+      hoomate:{ id:'hoomate', name:'Hoomate', emoji:'🦉', desc:'This app: host, apps, releases', folder:'~/code/hoomate', instructions:'Open PRs; merges are mine. Use the ci:macos label for UI work.' },
+      inkuno:{ id:'inkuno', name:'Inkuno', emoji:'🖋️', desc:'Markdown editor on GPUI', folder:'~/code/inkuno', instructions:'No new dependency without asking.' },
+      freemytv:{ id:'freemytv', name:'Free My TV', emoji:'📺', desc:'Android TV app', folder:'~/code/free-my-tv', instructions:'Build the APK with the release profile.' },
+      research:{ id:'research', name:'AI Research', emoji:'🧪', desc:'Experiments and reading notes', folder:'~/hoomate/dev/research', instructions:'Laptop CPU only unless I say so.' },
+      arch:{ id:'arch', name:'Architecture', emoji:'🏛️', desc:'Design notes and ADRs', folder:'~/hoomate/work/architecture', instructions:'ADRs in docs/adr, numbered.' }
+    },
+    feeds:{}, tasks:{}, docs:{}
+  };
+  function doc(id, name, src, task, ch, at, extra){ d.docs[id] = { id:id, name:name, io:'out', text:docText(src) + (extra || ''), task:task, ch:ch, at:at }; return id; }
+  function inp(id, name, task, ch, at){ d.docs[id] = { id:id, name:name, io:'in', pic:/\.(png|jpe?g|gif|webp)$/i.test(name), text:'', task:task, ch:ch, at:at }; return id; }
+  function S(t, s, note){ return { t:t, s:s || 'todo', note:note || '' }; }
+  function plan(at, steps){ return { at:at, steps:steps.map(function(x){ return { t:x[0], s:x[1] ? 'done' : 'todo' }; }) }; }
+  function T(o){ o.thread = o.thread || []; o.files = o.files || []; o.ask = o.ask || null; o.closed = !!o.closed; o.plans = o.plans || []; d.tasks[o.id] = o; return o; }
+
+  inp('f_white', 'whiteboard.png', 't5', 'arch', ago(300));
+  inp('f_setb', 'settings-before.png', 't8', 'hoomate', ago(3));
+  doc('d_gpuidiff', 'gpui-api-diff.md', 'doc-gpuidiff', 't1', 'hoomate', ago(22));
+  doc('d_plan', 'inkuno-markdown-plan.md', 'doc-mdplan', 't2', 'inkuno', ago(6), '\n## Related\n\n- [What changed in gpui](gpui-diff.md)\n- [The event stream decision](adr-012-event-stream)\n');
+  doc('d_benchp', 'embedding-bench-partial.md', 'doc-benchpart', 't4', 'research', ago(140));
+  doc('d_adr', 'ADR-012-event-stream.md', 'doc-adr012', 't5', 'arch', ago(70), '\n---\n\nOverview: [one page](event-stream-overview.html) · Picture: [event-stream.png](event-stream.png)\n');
+  doc('d_adrhtml', 'event-stream-overview.html', 'doc-adrhtml', 't5', 'arch', ago(70));
+  d.docs.d_adrpng = { id:'d_adrpng', name:'event-stream.png', io:'out', pic:true, text:'', task:'t5', ch:'arch', at:ago(70) };
+  doc('d_school', 'school-holidays.md', 'doc-school', 't6', 'family', ago(60 * 25));
+  doc('d_rel', 'release-notes-v0.1.3.md', 'doc-relnotes', 't7', 'hoomate', ago(60 * 15));
+  d.docs.d_pack = { id:'d_pack', name:'packing-list.md', io:'out', text:'# Packing list\n\n- [ ] Rain jackets\n- [ ] Walking shoes\n- [ ] Phone chargers\n- [ ] Snacks for the drive\n\nFor the trip in [the weekend plan](Weekend-Plan).\n', task:'t9', ch:'travel', at:ago(35) };
+
+  T({ id:'t1', ch:'hoomate', title:'Repin gpui to official 0.3.0', state:'working', session:'7f3a2c', created:ago(26), updated:ago(1),
+    steps:[ S('Compare the old and the new UI library','done','Everything the app uses is still there'), S('Update the build tools','done'), S('Fix how the window opens','doing'), S('Run the checks on Linux'), S('Open a draft pull request for the Mac checks') ],
+    thread:[ { who:'you', text:'Repin gpui to Zed’s official 0.3.0 and open a PR.', at:ago(26) },
+             { who:'ag', text:'I compared the two versions.\n\n- Everything the app uses is still there\n- Opening a window now returns a task\n- The list is in the file below', files:['d_gpuidiff'], at:ago(22) },
+             { who:'you', text:'Does Inkuno need the same change?', at:ago(21) },
+             { who:'ag', text:'Yes. Inkuno pins the same version. I can do it after this one.', at:ago(20) },
+             { who:'you', text:'Do hoomate first, then open the PR.', at:ago(19) } ],
+    files:['d_gpuidiff'],
+    plans:[ plan(ago(26), [['Read the gpui 0.3.0 notes',1],['Compare the old and the new UI library',1],['Write down what changed',1],['Ask before changing the build',0]]), plan(ago(21), [['Look at Inkuno’s build file',1],['Answer your question',1]]) ],
+    end:{ summary:'The draft pull request is ready. The checks pass on Linux; the Mac checks run next.', doc:['gpui-0.3.0-upgrade.md','doc-gpui'] } });
+  T({ id:'t2', ch:'inkuno', title:'Move the Markdown viewer into its own part', state:'needs', session:'b81d04', created:ago(48), updated:ago(6),
+    steps:[ S('Map what the viewer needs from the app','done','Mostly drawing and text layout'), S('Plan the new part and how the app uses it','done'), S('Move the drawing into the new part','doing'), S('Make the app use the new part'), S('Run the Inkuno tests') ],
+    thread:[ { who:'you', text:'Move the read-only Markdown drawing into its own crate so hoomate can pin it.', at:ago(48) },
+             { who:'ag', text:'The plan is ready. Moving the files needs your approval.', files:['d_plan'], at:ago(6) } ],
+    files:['d_plan'],
+    ask:{ kind:'approval', text:'Move the Markdown view into its own part of the project?', sub:'9 files move to a new crate, inkuno-markdown. Nothing is pushed.',
+          detail:'+ crates/inkuno-markdown/Cargo.toml\n→ views/editor/layout.rs\n→ views/editor/paint.rs\n→ views/editor/render.rs\n→ views/editor/style.rs\n→ views/editor/table.rs\n→ views/editor/grid.rs\n→ views/editor/images.rs\n→ views/editor/blocks.rs\n→ views/editor/links.rs', at:ago(6) },
+    end:{ summary:'The Markdown view has its own part now, and the app uses it. All tests pass. The branch is ready on this laptop, not pushed yet.' } });
+  T({ id:'t3', ch:'travel', title:'Plan a weekend hill-station trip', state:'needs', session:'c42e9a', created:ago(95), updated:ago(12),
+    steps:[ S('Check the calendar for free weekends','done','3 weekends free in February'), S('Shortlist three stays under the budget','done'), S('Pick the dates','doing'), S('Hold the best stay (no payment)'), S('Write the plan') ],
+    thread:[ { who:'you', text:'Plan a quiet weekend in the hills in February, under ₹15,000 for two.', at:ago(95) } ],
+    ask:{ kind:'question', text:'Which weekend should I plan for?', at:ago(12), options:[
+      { id:'a', label:'Feb 7 to 8', desc:'Your calendar is clear', rec:true }, { id:'b', label:'Feb 14 to 15', desc:'Clashes with a dinner on Saturday' }, { id:'c', label:'Feb 21 to 22', desc:'Stays cost about 20% more' } ] },
+    end:{ summary:'Plan ready for Feb 7 to 8: Hilltop Homestay, about ₹12,400 for two. Held, not paid.', doc:['weekend-plan.md','doc-trip'] } });
+  T({ id:'t4', ch:'research', title:'Benchmark local embedding models', state:'stopped', session:'e09f71', created:ago(180), updated:ago(140),
+    steps:[ S('Pick 4 models and a test set','done','2,000 note pairs from the vault'), S('Run the first two models','done'), S('Run the other two models','halt'), S('Write the comparison') ],
+    stopReason:'The scoring model refused three times (rate limit). Partial results are saved.',
+    thread:[ { who:'you', text:'Compare four small embedding models on my notes, laptop CPU only.', at:ago(180) } ],
+    files:['d_benchp'],
+    end:{ summary:'All four compared. bge-small fits the laptop best.', doc:['embedding-bench.md','doc-bench'] } });
+  T({ id:'t5', ch:'arch', title:'Write an ADR for the host-to-app event stream', state:'done', session:'4dd2b0', created:ago(300), updated:ago(70),
+    steps:[ S('Read how the host and the apps talk','done'), S('Compare three options','done'), S('Write the decision record','done'), S('Check it against the v1 design','done') ],
+    thread:[ { who:'you', text:'Write an ADR for how the host streams events to the apps.', files:['f_white'], at:ago(300) },
+             { who:'ag', text:'The decision record is written: one ordered stream of events per app, which picks up where it left off. Two points need your call.', files:['d_adr','d_adrhtml','d_adrpng'], at:ago(70) } ],
+    files:['f_white','d_adr','d_adrhtml','d_adrpng'],
+    result:'The decision record is written: one ordered stream of events per app. Two points need your call: snapshot size and how documents travel.' });
+  T({ id:'t6', ch:'family', title:'List the school holiday dates', state:'done', closed:true, session:'91aa3c', created:ago(60 * 26), updated:ago(60 * 25),
+    steps:[ S('Read the school circular','done'), S('List the dates','done') ], thread:[ { who:'you', text:'List the school holidays for this term and next.', at:ago(60 * 26) } ],
+    files:['d_school'], result:'Dates listed for both terms.' });
+  T({ id:'t7', ch:'hoomate', title:'Write the v0.1.3 release notes', state:'done', closed:true, session:'2c7e11', created:ago(60 * 16), updated:ago(60 * 15),
+    steps:[ S('Read the merged pull requests','done'), S('Write the notes','done') ], thread:[ { who:'you', text:'Write release notes for v0.1.3.', at:ago(60 * 16) } ],
+    files:['d_rel'], result:'Release notes are in the v0.1.3 release.' });
+  T({ id:'t8', ch:'hoomate', title:'Tidy the settings pages', state:'working', queued:true, session:'5be0d7', created:ago(3), updated:ago(3),
+    steps:[ S('Read the settings pages'), S('Take out settings that do nothing'), S('Check both apps') ],
+    thread:[ { who:'you', text:'Tidy the settings pages. Take out anything that does nothing.', files:['f_setb'], at:ago(3) } ],
+    files:['f_setb'],
+    end:{ summary:'The settings pages are tidy. Six settings that did nothing are gone.' } });
+  T({ id:'t9', ch:'travel', title:'Make a packing list for the hills', state:'done', session:'a1c9e2', created:ago(40), updated:ago(35),
+    steps:[ S('Read the weekend plan','done'), S('Write the list','done') ],
+    thread:[ { who:'you', text:'Make a packing list for the hill trip.', at:ago(40) } ],
+    files:['d_pack'], result:'The packing list is ready. Four things to pack.' });
+
+  d.feeds.family = [ { k:'you', text:'List the school holidays for this term and next.', at:ago(60 * 26) }, { k:'task', id:'t6', at:ago(60 * 26) },
+    { k:'ev', id:'t6', kind:'done', res:'Closed', at:ago(60 * 25) } ];
+  d.feeds.travel = [ { k:'you', text:'Plan a quiet weekend in the hills in February, under ₹15,000 for two.', at:ago(95) }, { k:'task', id:'t3', at:ago(95) },
+    { k:'you', text:'Make a packing list for the hill trip.', at:ago(40) }, { k:'task', id:'t9', at:ago(40) },
+    { k:'ev', id:'t9', kind:'done', at:ago(35) }, { k:'ev', id:'t3', kind:'ask', at:ago(12) } ];
+  d.feeds.hoomate = [ { k:'you', text:'Write release notes for v0.1.3.', at:ago(60 * 16) }, { k:'task', id:'t7', at:ago(60 * 16) },
+    { k:'ev', id:'t7', kind:'done', res:'Closed', at:ago(60 * 15) },
+    { k:'you', text:'Repin gpui to Zed’s official 0.3.0 and open a PR.', at:ago(26) }, { k:'task', id:'t1', at:ago(26) },
+    { k:'you', text:'What is left for the gpui upgrade?', at:ago(9) }, { k:'ag', text:docText('reply-gpui'), files:['d_gpuidiff'], at:ago(9) },
+    { k:'you', text:'Tidy the settings pages. Take out anything that does nothing.', files:['f_setb'], at:ago(3) }, { k:'task', id:'t8', at:ago(3) } ];
+  d.feeds.inkuno = [ { k:'you', text:'Move the read-only Markdown drawing into its own crate so hoomate can pin it.', at:ago(48) }, { k:'task', id:'t2', at:ago(48) },
+    { k:'ev', id:'t2', kind:'ask', at:ago(6) } ];
+  d.feeds.freemytv = [ { k:'you', text:'Which build profile do we ship?', at:ago(60 * 30) }, { k:'ag', text:'The release profile. It is in the channel instructions.', at:ago(60 * 30) } ];
+  d.feeds.research = [ { k:'you', text:'Compare four small embedding models on my notes, laptop CPU only.', at:ago(180) }, { k:'task', id:'t4', at:ago(180) },
+    { k:'ev', id:'t4', kind:'stop', at:ago(140) } ];
+  d.feeds.arch = [ { k:'you', text:'Write an ADR for how the host streams events to the apps.', files:['f_white'], at:ago(300) }, { k:'task', id:'t5', at:ago(300) },
+    { k:'ev', id:'t5', kind:'done', at:ago(70) },
+    { k:'you', text:'What are the two points I need to decide?', at:ago(50) }, { k:'ag', text:docText('reply-adr'), files:['d_adr','d_adrhtml'], at:ago(49) } ];
+  d.log = [ { text:'Closed “List the school holiday dates”', task:'t6', at:ago(60 * 25) }, { text:'Closed “Write the v0.1.3 release notes”', task:'t7', at:ago(60 * 15) } ];
+  return d;
+}
+
+var D, UI;
+function freshUI(){
+  return {
+    theme:'system', view:'auto', spec:false,
+    drafts:{}, att:{}, fold:{}, mode:{}, scroll:{}, stick:{}, ren:null,
+    dk:{ tabs:[ { h:[{ k:'home' }], i:0 }, { h:[{ k:'ch', id:'hoomate' }, { k:'task', id:'t1' }], i:1 }, { h:[{ k:'file', id:'d_plan' }], i:0 } ], cur:0, sb:true, focus:false, peek:false, gshut:{}, menu:null, modal:null, q:'', qsel:0, qopen:false },
+    ip:{ tab:'home', st:{ home:[{ k:'home' }], channels:[{ k:'channels' }], files:[{ k:'files' }] }, recent:[{ k:'ch', id:'arch' }, { k:'task', id:'t3' }], sheet:null, hide:false, q:'' },
+    lastCh:'hoomate'
+  };
+}
+function boot(){ D = seed(); UI = freshUI(); }
+
+/* ================= 3. queries ================= */
+function SET(){ return D.settings; }
+function liveCh(c){ return !!D.channels[c] && !D.channels[c].archived; }
+function allTasks(){ return Object.keys(D.tasks).map(function(k){ return D.tasks[k]; }).filter(function(t){ return !t.archived && liveCh(t.ch); }); }
+function stateOf(t){ if (t.closed) return 'closed'; if (t.state === 'working' && t.queued) return 'queued'; return t.state; }
+var STATE_WORD = { working:'Working', queued:'In line', needs:'Needs you', stopped:'Stopped', done:'Ready', closed:'Closed' };
+function decKind(t){ if (t.closed || t.archived) return null; if (t.state === 'needs' && t.ask) return 'ask'; if (t.state === 'stopped') return 'stop'; if (t.state === 'done') return 'done'; return null; }
+function decisions(){
+  var order = { ask:0, stop:1, done:2 };
+  return allTasks().filter(function(t){ return !!decKind(t); }).sort(function(a, b){
+    var ka = order[decKind(a)], kb = order[decKind(b)]; if (ka !== kb) return ka - kb; return decAt(a) - decAt(b); });
+}
+function decAt(t){ return (t.ask && t.ask.at) || t.updated; }
+function runningTasks(){ return allTasks().filter(function(t){ return t.state === 'working' && !t.closed; }).sort(function(a, b){ return (a.queued ? 1 : 0) - (b.queued ? 1 : 0) || b.updated - a.updated; }); }
+function chTasks(c){ return allTasks().filter(function(t){ return t.ch === c; }); }
+function chNeeds(c){ return chTasks(c).filter(function(t){ return !!decKind(t); }).length; }
+function chRunning(c){ return chTasks(c).filter(function(t){ return t.state === 'working' && !t.closed; }).length; }
+function groupOf(c){ for (var i = 0; i < D.groupOrder.length; i++) if (D.groups[D.groupOrder[i]].channels.indexOf(c) >= 0) return D.groups[D.groupOrder[i]]; return null; }
+function liveGroups(){ return D.groupOrder.map(function(g){ return D.groups[g]; }).filter(function(g){ return !g.archived; }); }
+function liveChannelsOf(g){ return g.channels.filter(liveCh); }
+function allChannels(){ var r = []; liveGroups().forEach(function(g){ liveChannelsOf(g).forEach(function(c){ r.push(c); }); }); return r; }
+function doneSteps(t){ return t.steps.filter(function(s){ return s.s === 'done'; }).length; }
+function curStep(t){ for (var i = 0; i < t.steps.length; i++) if (t.steps[i].s === 'doing' || t.steps[i].s === 'halt') return t.steps[i]; return null; }
+function fileList(){ return Object.keys(D.docs).map(function(k){ return D.docs[k]; }).filter(function(f){ return !f.removed && !f.pending; }).sort(function(a, b){ return b.at - a.at; }); }
+function fileByName(n){ var l = n.toLowerCase(); for (var k in D.docs){ var f = D.docs[k]; if (!f.removed && !f.pending && f.name.toLowerCase() === l) return f; } return null; }
+function fileKind(f){ var n = f.name.toLowerCase(); if (f.pic || /\.(png|jpe?g|gif|webp|svg)$/.test(n)) return 'pic'; if (/\.md$|\.markdown$|\.txt$/.test(n)) return 'md'; if (/\.html?$/.test(n)) return 'html'; return 'doc'; }
+function fileTag(f){ var k = fileKind(f); return k === 'pic' ? 'IMG' : k === 'md' ? 'MD' : k === 'html' ? 'WEB' : (f.name.split('.').pop() || 'FILE').slice(0, 4).toUpperCase(); }
+function ficon(f){ return '<span class="ficon ' + fileKind(f) + '">' + esc(fileTag(f)) + '</span>'; }
+function newId(p){ D.seq++; return p + D.seq; }
+function chName(c){ var o = D.channels[c]; return o ? o.name : ''; }
+function chLabel(c){ var o = D.channels[c]; return o ? E(o.emoji) + ' ' + esc(o.name) : ''; }
+
+/* ================= 4. links: resolve, fix, render ================= */
+function normName(s){ return s.toLowerCase().replace(/\.(md|markdown|html?|txt)$/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''); }
+/* Where a link points. Returns { f, fixedTo } or { gone:true } or null for web links */
+function resolveLink(target){
+  if (/^(https?:|mailto:|#)/i.test(target)) return null;
+  var t = decodeURIComponent(target.split('#')[0]);
+  var f = fileByName(t); if (f) return { f:f };
+  var seen = 0, n = t;
+  while (D.renames[n] && seen++ < 10) n = D.renames[n];
+  if (n !== t){ f = fileByName(n); if (f) return { f:f, fixedTo:f.name }; }
+  var want = normName(t), list = fileList();
+  for (var i = 0; i < list.length; i++) if (normName(list[i].name) === want) return { f:list[i], fixedTo:list[i].name };
+  return { gone:true };
+}
+/* Rewrite links in one text. Returns { text, fixes:[[from,to]] } */
+function fixText(text){
+  var fixes = [];
+  var out = String(text || '').replace(/\]\(([^)\s]+)\)/g, function(m, target){
+    var r = resolveLink(target);
+    if (r && r.fixedTo && r.fixedTo !== target){ fixes.push([target, r.fixedTo]); return '](' + r.fixedTo + ')'; }
+    return m;
+  });
+  return { text:out, fixes:fixes };
+}
+/* Fix every link in every file and message. Returns how many changed. */
+function fixAll(){
+  var n = 0;
+  Object.keys(D.docs).forEach(function(k){ var f = D.docs[k]; if (!f.text) return; var r = fixText(f.text); if (r.fixes.length){ f.text = r.text; n += r.fixes.length; f.fixed = (f.fixed || []).concat(r.fixes); } });
+  function fixMsg(m){ if (!m.text) return; var r = fixText(m.text); if (r.fixes.length){ m.text = r.text; n += r.fixes.length; } }
+  Object.keys(D.feeds).forEach(function(c){ D.feeds[c].forEach(fixMsg); });
+  Object.keys(D.tasks).forEach(function(k){ D.tasks[k].thread.forEach(fixMsg); });
+  return n;
+}
+
+/* small Markdown renderer: headings, lists, tasks, tables, code, quotes and alerts, links to files */
+function mdInline(s){
+  var codes = [];
+  s = s.replace(/`([^`]+)`/g, function(m, c){ codes.push(c); return '\u0000' + (codes.length - 1) + '\u0000'; });
+  s = esc(s);
+  s = s.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>').replace(/~~([^~]+)~~/g, '<s>$1</s>');
+  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, function(m, label, target){
+    var raw = target.replace(/&amp;/g, '&');
+    var r = resolveLink(raw);
+    if (!r) return '<a href="' + target + '" target="_blank" rel="noopener">' + label + '</a>';
+    if (r.gone) return '<span class="flink gone" title="No file with this name">' + label + '</span>';
+    return '<span class="flink" data-act="open-file" data-id="' + r.f.id + '" title="' + esc(r.f.name) + '">' + label + '</span>';
+  });
+  s = s.replace(/\u0000(\d+)\u0000/g, function(m, i){ return '<code>' + esc(codes[+i]) + '</code>'; });
+  return s;
+}
+function mdRender(src){
+  var lines = String(src || '').replace(/\r/g, '').split('\n'), out = [], i = 0;
+  if (lines[0] === '---'){ var j = lines.indexOf('---', 1); if (j > 0) i = j + 1; }
+  function isTable(k){ return /^\s*\|/.test(lines[k] || '') && /^\s*\|?\s*:?-{2,}/.test(lines[k + 1] || ''); }
+  while (i < lines.length){
+    var L = lines[i];
+    if (!L.trim()){ i++; continue; }
+    var m;
+    if (/^```/.test(L)){ var code = []; i++; while (i < lines.length && !/^```/.test(lines[i])) code.push(lines[i++]); i++; out.push('<pre><code>' + esc(code.join('\n')) + '</code></pre>'); continue; }
+    if ((m = /^(#{1,4})\s+(.*)$/.exec(L))){ var lv = Math.min(3, m[1].length); out.push('<h' + lv + '>' + mdInline(m[2]) + '</h' + lv + '>'); i++; continue; }
+    if (/^(-{3,}|\*{3,})\s*$/.test(L)){ out.push('<hr>'); i++; continue; }
+    if (isTable(i)){
+      var cells = function(r){ return r.trim().replace(/^\||\|$/g, '').split('|').map(function(c){ return c.trim(); }); };
+      var head = cells(lines[i]); i += 2; var rows = [];
+      while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(cells(lines[i++]));
+      out.push('<table><thead><tr>' + head.map(function(c){ return '<th>' + mdInline(c) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+        rows.map(function(r){ return '<tr>' + r.map(function(c){ return '<td>' + mdInline(c) + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table>');
+      continue;
+    }
+    if (/^>/.test(L)){
+      var q = []; while (i < lines.length && /^>/.test(lines[i])) q.push(lines[i++].replace(/^>\s?/, ''));
+      var al = /^\[!(NOTE|TIP|WARNING|IMPORTANT|CAUTION)\]/i.exec(q[0] || '');
+      if (al){ q.shift(); out.push('<blockquote class="alert ' + al[1].toLowerCase() + '"><b class="al">' + al[1].charAt(0) + al[1].slice(1).toLowerCase() + '</b>' + mdInline(q.join(' ')) + '</blockquote>'); }
+      else out.push('<blockquote>' + mdInline(q.join(' ')) + '</blockquote>');
+      continue;
+    }
+    if (/^\s*([-*]|\d+\.)\s+/.test(L)){
+      var ordered = /^\s*\d+\./.test(L), items = [];
+      while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])){
+        var it = lines[i++].replace(/^\s*([-*]|\d+\.)\s+/, ''), tm = /^\[( |x|X)\]\s+(.*)$/.exec(it);
+        if (tm) items.push('<li class="task' + (tm[1] !== ' ' ? ' x' : '') + '"><span class="cb">' + (tm[1] !== ' ' ? I('check') : '') + '</span><span>' + mdInline(tm[2]) + '</span></li>');
+        else items.push('<li>' + mdInline(it) + '</li>');
+      }
+      out.push((ordered ? '<ol>' : '<ul>') + items.join('') + (ordered ? '</ol>' : '</ul>'));
+      continue;
+    }
+    var para = [];
+    while (i < lines.length && lines[i].trim() && !/^(#{1,4}\s|```|>|\s*([-*]|\d+\.)\s+)/.test(lines[i]) && !isTable(i)) para.push(lines[i++]);
+    out.push('<p>' + mdInline(para.join(' ')) + '</p>');
+  }
+  return out.join('');
+}
+/* a reply in a bubble: up to 4 lines of plain words, bullets as •, code and tables left out */
+function shortLines(text){
+  var lines = String(text).split('\n'), keep = [], inCode = false, skipped = false;
+  lines.forEach(function(l){
+    if (/^```/.test(l)){ inCode = !inCode; skipped = true; return; }
+    if (inCode || /^\s*\|/.test(l)){ skipped = true; return; }
+    if (/^>/.test(l)){ skipped = true; return; }
+    if (!l.trim()) return;
+    keep.push(l.replace(/^\s*[-*]\s+/, '• ').replace(/^\s*(\d+)\.\s+/, '$1. '));
+  });
+  return { lines:keep, cut:skipped || keep.length > 4 };
+}
+
+/* ================= 5. actions ================= */
+var RISKY = /\b(send|push|delete|book|pay|post|merge|publish|email|move)\b/i;
+function limit(){ return parseInt(SET().parallel, 10) || 4; }
+function busy(){ return allTasks().filter(function(t){ return t.state === 'working' && !t.queued && !t.closed; }).length; }
+function pump(){ allTasks().filter(function(t){ return t.state === 'working' && t.queued; }).sort(function(a, b){ return a.created - b.created; }).forEach(function(t){ if (busy() < limit()){ t.queued = false; if (!curStep(t) && t.steps.length) t.steps[0].s = 'doing'; } }); }
+function feedPush(c, item){ item.at = item.at || Date.now(); (D.feeds[c] = D.feeds[c] || []).push(item); UI.stick['ch:' + c] = true; return item; }
+function lastEv(t){ var f = D.feeds[t.ch] || []; for (var i = f.length - 1; i >= 0; i--) if (f[i].k === 'ev' && f[i].id === t.id) return f[i]; return null; }
+function settle(t, text){ var e = lastEv(t); if (e && !e.res) e.res = text; }
+function logIt(t, text){ D.log.unshift({ text:text, task:t.id, at:Date.now() }); }
+function say(t, who, text, files){ t.thread.push({ who:who, text:text, files:files && files.length ? files : undefined, at:Date.now() }); t.updated = Date.now(); UI.stick['task:' + t.id] = true; }
+function titleFrom(text){ var s = text.replace(/^\/task\s*/i, '').trim().replace(/[.?!]+$/, ''); s = s.charAt(0).toUpperCase() + s.slice(1); return s.length > 60 ? s.slice(0, 57).replace(/\s+\S*$/, '') + '…' : s; }
+
+var Act = {
+  answer:function(id, opt){
+    var t = D.tasks[id]; if (!t || !t.ask) return;
+    var o = (t.ask.options || []).filter(function(x){ return x.id === opt; })[0];
+    var word = o ? o.label : opt;
+    say(t, 'you', word); settle(t, 'You chose ' + word); logIt(t, 'Chose “' + word + '” for “' + t.title + '”');
+    t.ask = null; t.state = 'working'; t.queued = false; stepTask(t);
+    say(t, 'ag', 'Thanks. Going on with ' + word + '.');
+    toast('Sent. The task goes on.');
+  },
+  approve:function(id){
+    var t = D.tasks[id]; if (!t || !t.ask) return;
+    settle(t, 'You approved'); logIt(t, 'Approved “' + t.ask.text.replace(/\?$/, '') + '”');
+    say(t, 'you', 'Approved.'); t.ask = null; t.approved = true; t.state = 'working'; stepTask(t);
+    toast('Approved. The task goes on.');
+  },
+  deny:function(id){
+    var t = D.tasks[id]; if (!t || !t.ask) return;
+    settle(t, 'You said not now'); logIt(t, 'Said not now to “' + t.ask.text.replace(/\?$/, '') + '”');
+    say(t, 'you', 'Not now.'); t.ask = null; t.state = 'stopped'; t.stopReason = 'You said not now. Resume when you are ready.';
+    var c = curStep(t); if (c) c.s = 'halt';
+    feedPush(t.ch, { k:'ev', id:t.id, kind:'stop' });
+    toast('Stopped. It waits for you.');
+  },
+  resume:function(id){
+    var t = D.tasks[id]; if (!t) return;
+    settle(t, 'You resumed'); logIt(t, 'Resumed “' + t.title + '”');
+    t.state = 'working'; t.stopReason = ''; var c = curStep(t); if (c) c.s = 'doing'; else { var n = t.steps.filter(function(s){ return s.s === 'todo'; })[0]; if (n) n.s = 'doing'; }
+    t.queued = busy() >= limit(); say(t, 'ag', 'Resumed in the same session.'); toast('Resumed.');
+  },
+  stop:function(id){
+    var t = D.tasks[id]; if (!t) return;
+    t.state = 'stopped'; t.queued = false; t.stopReason = 'You stopped it. Partial work is saved.';
+    var c = curStep(t); if (c) c.s = 'halt';
+    feedPush(t.ch, { k:'ev', id:t.id, kind:'stop' }); toast('Stopped.'); pump();
+  },
+  close:function(id){
+    var t = D.tasks[id]; if (!t) return;
+    t.closed = true; t.ask = null; settle(t, 'Closed'); logIt(t, 'Closed “' + t.title + '”'); toast('Closed. It moves to the channel’s history.'); pump();
+  },
+  reopen:function(id){ var t = D.tasks[id]; if (!t) return; t.closed = false; toast('Open again.'); },
+  archiveTask:function(id){ var t = D.tasks[id]; if (!t) return; t.archived = true; closePage({ k:'task', id:id }); toast('Archived.', function(){ t.archived = false; }); pump(); },
+  renameTask:function(id, v){ var t = D.tasks[id]; if (t && v.trim()) t.title = v.trim(); },
+  reply:function(id, text, files){
+    var t = D.tasks[id]; if (!t) return;
+    say(t, 'you', text, files); (files || []).forEach(function(f){ if (t.files.indexOf(f) < 0) t.files.push(f); });
+    if (t.ask && t.ask.kind === 'question'){ settle(t, 'You answered'); logIt(t, 'Answered “' + t.ask.text + '”'); t.ask = null; t.state = 'working'; stepTask(t); say(t, 'ag', 'Thanks. I will go with that.'); return; }
+    if (t.state === 'done' || t.state === 'stopped'){ settle(t, 'You replied'); t.state = 'working'; t.closed = false; t.steps.push({ t:'Follow up on your reply', s:'doing', note:'' }); t.queued = busy() > limit(); }
+    later(function(){ say(t, 'ag', 'Got it. I will take that into the next step.'); });
+  },
+  send:function(c, text, files){
+    var you = { k:'you', text:text, files:files && files.length ? files : undefined };
+    feedPush(c, you); UI.lastCh = c;
+    var isQ = /\?\s*$/.test(text) && !/^\/task/i.test(text);
+    if (isQ){
+      later(function(){ feedPush(c, { k:'ag', text:'Here is what I know from this channel.\n\n- ' + D.channels[c].desc + '\n- Ask with /task to start work on it' }); });
+      return null;
+    }
+    var id = newId('t');
+    var t = { id:id, ch:c, title:titleFrom(text), state:'working', queued:false, session:Math.random().toString(16).slice(2, 8), created:Date.now(), updated:Date.now(),
+      steps:[ { t:'Understand what you asked', s:'doing', note:'' }, { t:'Do the work', s:'todo', note:'' }, { t:'Write the result', s:'todo', note:'' } ],
+      thread:[ { who:'you', text:text, files:files && files.length ? files : undefined, at:Date.now() } ], files:(files || []).slice(), ask:null, closed:false, plans:[],
+      end:{ summary:'Done. The result is in the file below.', doc:[slug(titleFrom(text)) + '.md', null] } };
+    if (RISKY.test(text)) t.needsOk = true;
+    (files || []).forEach(function(f){ if (D.docs[f]){ D.docs[f].task = id; } });
+    D.tasks[id] = t; t.queued = busy() > limit();
+    feedPush(c, { k:'task', id:id });
+    later(function(){ if (t.state === 'working' && !t.queued){ stepTask(t); } }, 1600);
+    return t;
+  },
+  addFiles:function(list, c, key){
+    var ids = [];
+    [].forEach.call(list, function(file){
+      var id = newId('f');
+      var d = { id:id, name:file.name, io:'in', pic:/^image\//.test(file.type), text:'', ch:c || UI.lastCh, task:null, at:Date.now(), pending:!!key };
+      if (d.pic){ try { d.url = URL.createObjectURL(file); } catch (e) {} }
+      D.docs[id] = d; ids.push(id);
+      if (/\.(md|markdown|txt|html?)$/i.test(file.name) && file.size < 400000){
+        var r = new FileReader(); r.onload = function(){ d.text = String(r.result); if (!d.pending) fixAll(); render(); }; r.readAsText(file);
+      }
+    });
+    if (key){ UI.att[key] = (UI.att[key] || []).concat(ids); }
+    else { var n = fixAll(); toast(ids.length + (ids.length === 1 ? ' file added' : ' files added') + (n ? '. ' + n + (n === 1 ? ' link' : ' links') + ' fixed.' : '.')); }
+    render();
+  },
+  renameFile:function(id, v){
+    var f = D.docs[id]; v = (v || '').trim(); if (!f || !v || v === f.name) return;
+    var ext = (f.name.match(/\.[a-z0-9]+$/i) || [''])[0];
+    if (!/\.[a-z0-9]+$/i.test(v)) v += ext;
+    if (fileByName(v) && fileByName(v) !== f){ toast('A file called ' + v + ' is already there.'); return; }
+    var old = f.name; f.name = v;
+    Object.keys(D.renames).forEach(function(k){ if (D.renames[k] === old) D.renames[k] = v; });
+    D.renames[old] = v; delete D.renames[v];
+    var n = fixAll();
+    toast('Renamed to ' + v + (n ? '. ' + n + (n === 1 ? ' link' : ' links') + ' updated.' : '.'));
+  },
+  removeFile:function(id){
+    var f = D.docs[id]; if (!f) return;
+    var refs = linkCount(f.name);
+    f.removed = true; closePage({ k:'file', id:id });
+    toast('Removed ' + f.name + (refs ? '. ' + refs + (refs === 1 ? ' link shows' : ' links show') + ' it as gone.' : '.'), function(){ f.removed = false; });
+  },
+  newChannel:function(name, emoji, gid, desc){
+    var id = slug(name) + '-' + (D.seq++); D.channels[id] = { id:id, name:name, emoji:emoji || '📁', desc:desc || '', folder:'~/hoomate/' + slug(name), instructions:'' };
+    D.groups[gid].channels.push(id); D.feeds[id] = []; return id;
+  },
+  newGroup:function(name){ var id = 'g' + (D.seq++); D.groups[id] = { id:id, name:name, channels:[] }; D.groupOrder.push(id); return id; },
+  renameChannel:function(id, v){ if (D.channels[id] && v.trim()) D.channels[id].name = v.trim(); },
+  renameGroup:function(id, v){ if (D.groups[id] && v.trim()) D.groups[id].name = v.trim(); },
+  archiveChannel:function(id){ var c = D.channels[id]; c.archived = true; closePage({ k:'ch', id:id }); toast('Archived ' + c.name + '.', function(){ c.archived = false; }); },
+  archiveGroup:function(id){ var g = D.groups[id]; g.archived = true; g.channels.forEach(function(c){ closePage({ k:'ch', id:c }); }); toast('Archived ' + g.name + '.', function(){ g.archived = false; }); },
+  moveChannel:function(id, gid){ D.groupOrder.forEach(function(g){ var a = D.groups[g].channels, i = a.indexOf(id); if (i >= 0) a.splice(i, 1); }); D.groups[gid].channels.push(id); toast('Moved to ' + D.groups[gid].name + '.'); }
+};
+function slug(s){ return String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'result'; }
+function linkCount(name){
+  var n = 0, re = new RegExp('\\]\\(' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\)', 'g');
+  Object.keys(D.docs).forEach(function(k){ var f = D.docs[k]; if (f.text && !f.removed) n += (f.text.match(re) || []).length; });
+  return n;
+}
+function later(fn, ms){ setTimeout(function(){ fn(); render(); }, ms || 900); }
+
+/* one step of work: the current step finishes, the next starts, an approval or the result comes when due */
+function stepTask(t){
+  if (t.state !== 'working' || t.closed || t.queued) return;
+  var i = -1; t.steps.forEach(function(s, k){ if (i < 0 && (s.s === 'doing' || s.s === 'halt')) i = k; });
+  if (i < 0){ var n = t.steps.findIndex(function(s){ return s.s === 'todo'; }); if (n < 0){ finish(t); return; } t.steps[n].s = 'doing'; t.updated = Date.now(); return; }
+  var nx = i + 1 < t.steps.length ? i + 1 : -1;
+  if (nx >= 0 && t.needsOk && !t.approved){
+    t.steps[i].s = 'done';
+    t.steps[nx].s = 'doing'; t.state = 'needs';
+    t.ask = { kind:'approval', text:'Go ahead with “' + t.title + '”?', sub:'This step changes things outside this laptop. Nothing happens until you say so.', detail:t.thread[0].text, at:Date.now() };
+    feedPush(t.ch, { k:'ev', id:t.id, kind:'ask' }); t.updated = Date.now(); return;
+  }
+  t.steps[i].s = 'done'; t.updated = Date.now();
+  if (nx >= 0) t.steps[nx].s = 'doing'; else finish(t);
+}
+function finish(t){
+  t.state = 'done'; t.updated = Date.now(); t.steps.forEach(function(s){ s.s = 'done'; });
+  t.result = (t.end && t.end.summary) || 'Done.';
+  var e = t.end && t.end.doc;
+  if (e && e[0] && !fileByName(e[0])){
+    var id = newId('d'); D.docs[id] = { id:id, name:e[0], io:'out', text:e[1] ? docText(e[1]) : '# ' + t.title + '\n\n' + t.result + '\n', task:t.id, ch:t.ch, at:Date.now() };
+    t.files.push(id); say(t, 'ag', t.result, [id]); fixAll();
+  } else say(t, 'ag', t.result);
+  feedPush(t.ch, { k:'ev', id:t.id, kind:'done' }); pump();
+}
+function advanceAll(){
+  var n = 0; allTasks().forEach(function(t){ if (t.state === 'working' && !t.queued && !t.closed){ stepTask(t); n++; } });
+  pump(); toast(n ? 'The agents moved ' + n + (n === 1 ? ' task' : ' tasks') + ' on.' : 'Nothing is running.'); render();
+}
+
+/* ================= 6. pages: names, parents, existence ================= */
+function pk(p){ return p.k + (p.id ? ':' + p.id : ''); }
+function same(a, b){ return a && b && a.k === b.k && (a.id || '') === (b.id || ''); }
+function alive(p){
+  if (p.k === 'ch') return liveCh(p.id);
+  if (p.k === 'task'){ var t = D.tasks[p.id]; return !!t && !t.archived && liveCh(t.ch); }
+  if (p.k === 'file'){ var f = D.docs[p.id]; return !!f && !f.removed && !f.pending; }
+  return true;
+}
+var PLACE = { home:['Home','home'], channels:['Channels','chat'], files:['Files','files'], search:['Search','search'], settings:['Settings','gear'] };
+function pageTitle(p){
+  if (PLACE[p.k]) return PLACE[p.k][0];
+  if (p.k === 'ch') return chName(p.id);
+  if (p.k === 'task') return D.tasks[p.id] ? D.tasks[p.id].title : '';
+  if (p.k === 'file') return D.docs[p.id] ? D.docs[p.id].name : '';
+  return '';
+}
+function pageIcon(p){
+  if (PLACE[p.k]) return I(PLACE[p.k][1]);
+  if (p.k === 'ch') return E(D.channels[p.id].emoji);
+  if (p.k === 'task') return '<span class="dot ' + stateOf(D.tasks[p.id]) + '"></span>';
+  if (p.k === 'file') return '<span class="ficon mini ' + fileKind(D.docs[p.id]) + '">' + esc(fileTag(D.docs[p.id])) + '</span>';
+  return '';
+}
+/* the parent shown before the page name, and what its menu lists */
+function pageParent(p){
+  if (p.k === 'ch'){ var g = groupOf(p.id); return { label:g ? g.name : 'Channels', page:{ k:'channels' }, sib:(g ? liveChannelsOf(g) : []).map(function(c){ return { k:'ch', id:c }; }) }; }
+  if (p.k === 'task'){ var t = D.tasks[p.id]; return { label:chName(t.ch), page:{ k:'ch', id:t.ch }, sib:chTasks(t.ch).filter(function(x){ return !x.closed || x.id === t.id; }).map(function(x){ return { k:'task', id:x.id }; }) }; }
+  if (p.k === 'file'){ var f = D.docs[p.id], tk = f.task && D.tasks[f.task] && !D.tasks[f.task].archived ? D.tasks[f.task] : null;
+    if (tk) return { label:tk.title, page:{ k:'task', id:tk.id }, sib:tk.files.filter(function(id){ return alive({ k:'file', id:id }); }).map(function(id){ return { k:'file', id:id }; }) };
+    return { label:'Files', page:{ k:'files' }, sib:[] }; }
+  if (p.k === 'settings') return { label:'Home', page:{ k:'home' }, sib:[] };
+  return null;
+}
+
+/* ================= 7. shared view pieces ================= */
+function stepText(t){
+  var n = t.steps.length, d = doneSteps(t), c = curStep(t);
+  if (t.closed) return 'Closed';
+  if (t.queued && t.state === 'working') return 'In line · starts when a slot frees up';
+  if (t.state === 'done') return 'Ready · ' + n + ' of ' + n + ' steps';
+  if (t.state === 'stopped') return 'Stopped at step ' + (d + 1) + ' of ' + n;
+  if (t.state === 'needs') return 'Waiting for you · step ' + (d + 1) + ' of ' + n;
+  return (c ? c.t : 'Starting') + ' · ' + (d + 1) + ' of ' + n;
+}
+function pbar(t){ var n = t.steps.length || 1; return '<span class="bar"><i style="width:' + Math.round(100 * doneSteps(t) / n) + '%"></i></span>'; }
+function fileChip(id){
+  var f = D.docs[id]; if (!f) return '';
+  if (f.removed) return '<span class="chip gone"><span class="ficon ' + fileKind(f) + '">' + esc(fileTag(f)) + '</span><span>' + esc(f.name) + '</span></span>';
+  return '<button class="chip" data-act="go" data-k="file" data-id="' + f.id + '">' + ficon(f) + '<span>' + esc(f.name) + '</span></button>';
+}
+function chips(ids){ return ids && ids.length ? '<div class="chips">' + ids.map(fileChip).join('') + '</div>' : ''; }
+function bubble(m, key, who){
+  var mine = who === 'you', body;
+  if (mine) body = '<div class="bub">' + esc(m.text).replace(/\n/g, '<br>') + '</div>';
+  else {
+    var open = UI.fold[key], s = shortLines(m.text);
+    if (open || (!s.cut && s.lines.length <= 4)) body = '<div class="bub md0">' + mdRender(m.text) + (s.cut || s.lines.length > 4 ? '<button class="morebtn" data-act="fold" data-key="' + key + '">Show less</button>' : '') + '</div>';
+    else body = '<div class="bub">' + s.lines.slice(0, 4).map(function(l){ return '<p>' + mdInline(l) + '</p>'; }).join('') + '<button class="morebtn" data-act="fold" data-key="' + key + '">Show all</button></div>';
+  }
+  return '<div class="msg ' + (mine ? 'you' : 'ag') + '">' + body + chips(m.files) + '<div class="btime">' + rel(m.at) + '</div></div>';
+}
+var KIND_WORD = { question:'Question', approval:'Approval', stop:'Stopped', done:'Ready' };
+/* one card for every decision: a question, an approval, a stop, a result */
+function decCard(t, ctx){
+  var k = decKind(t), kind = k === 'ask' ? t.ask.kind : k, h = '';
+  var where = ctx === 'home' ? '<span class="where" data-act="go" data-k="task" data-id="' + t.id + '">' + chLabel(t.ch) + (k === 'ask' ? ' · ' + esc(t.title) : '') + '</span>' : '';
+  h += '<div class="dec k-' + k + '" data-task="' + t.id + '"><div class="dec-h"><span class="kind">' + KIND_WORD[kind] + '</span>' + where + '<span class="ago">' + rel(decAt(t)) + '</span></div>';
+  var open = '<button class="btn ghost sm" data-act="go" data-k="task" data-id="' + t.id + '">Open task</button>';
+  if (ctx === 'task') open = '';
+  if (kind === 'question'){
+    h += '<div class="dec-q">' + esc(t.ask.text) + '</div><div class="opts">' + t.ask.options.map(function(o, i){
+      return '<button class="opt" data-act="answer" data-id="' + t.id + '" data-opt="' + o.id + '"><span class="k">' + (i + 1) + '</span><span><b>' + esc(o.label) + '</b>' + (o.desc ? '<small>' + esc(o.desc) + '</small>' : '') + '</span>' + (o.rec ? '<span class="rec">Suggested</span>' : '') + '</button>';
+    }).join('') + '</div><div class="acts"><span class="muted" style="font-size:12.5px">Or reply in your own words.</span>' + open + '</div>';
+  } else if (kind === 'approval'){
+    var fk = 'det:' + t.id;
+    h += '<div class="dec-q">' + esc(t.ask.text) + '</div>' + (t.ask.sub ? '<div class="dec-s">' + esc(t.ask.sub) + '</div>' : '');
+    if (t.ask.detail) h += '<button class="fold" data-act="fold" data-key="' + fk + '" aria-expanded="' + !!UI.fold[fk] + '">' + I('right') + 'What changes</button>' + (UI.fold[fk] ? '<pre class="detail">' + esc(t.ask.detail) + '</pre>' : '');
+    h += '<div class="acts"><button class="btn pri sm" data-act="approve" data-id="' + t.id + '">' + I('check') + 'Approve</button><button class="btn sm" data-act="deny" data-id="' + t.id + '">Not now</button>' + open + '</div>';
+  } else if (kind === 'stop'){
+    h += '<div class="dec-q">' + esc(t.title) + '</div><div class="dec-s">' + esc(t.stopReason || 'Stopped.') + '</div>';
+    h += '<div class="acts"><button class="btn pri sm" data-act="resume" data-id="' + t.id + '">' + I('play') + 'Resume</button><button class="btn sm" data-act="close" data-id="' + t.id + '">Close it</button>' + open + '</div>';
+  } else {
+    var outs = t.files.filter(function(id){ return D.docs[id] && D.docs[id].io === 'out'; });
+    h += '<div class="dec-q">' + esc(t.title) + '</div><div class="dec-s">' + esc(t.result || 'Done.') + '</div>' + chips(outs);
+    h += '<div class="acts"><button class="btn pri sm" data-act="close" data-id="' + t.id + '">' + I('check') + 'Done, close it</button>' + open + '</div>';
+  }
+  return h + '</div>';
+}
+function taskRow(t, sub){
+  return '<div class="trow" data-act="go" data-k="task" data-id="' + t.id + '"><span class="dot ' + stateOf(t) + '"></span><span class="t"><b>' + esc(t.title) + '</b><small>' + (sub || chLabel(t.ch) + ' · ' + esc(stepText(t))) + '</small></span>' + pbar(t) + '</div>';
+}
+function greet(){ var h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'; }
+
+/* ================= 8. views ================= */
+var V = {};
+V.home = function(sh){
+  var ds = decisions(), run = runningTasks(), log = D.log.filter(function(l){ return Date.now() - l.at < 20 * 60 * MIN; });
+  var h = '<div class="page home">' + (sh === 'ip' ? '<div class="topact"><button class="ib" data-act="go" data-k="settings" title="Settings">' + I('gear') + '</button><button class="ib" data-act="quick" title="New task">' + I('compose') + '</button></div>' : '');
+  h += '<div class="eyebrow">' + esc(today()) + '</div><h1 class="h1">' + greet() + '</h1>';
+  var nAsk = ds.filter(function(t){ return decKind(t) !== 'done'; }).length, nDone = ds.length - nAsk;
+  var parts = [];
+  if (nAsk) parts.push('<b>' + nAsk + (nAsk === 1 ? ' decision waits' : ' decisions wait') + '</b> for you');
+  if (nDone) parts.push('<b>' + nDone + (nDone === 1 ? ' result is' : ' results are') + '</b> ready to close');
+  h += '<div class="summary">' + (parts.length ? parts.join(', and ') + '.' : 'Nothing needs you right now.') + (run.length ? ' ' + run.length + ' running.' : '') + '</div>';
+  if (ds.length){
+    h += '<div class="sec">Decisions <span class="n">' + ds.length + '</span></div>' + ds.map(function(t){ return decCard(t, 'home'); }).join('');
+  } else h += '<div class="quiet">' + I('check') + 'All clear. New questions and results show up here.</div>';
+  if (run.length){
+    var o = UI.fold.running;
+    h += '<button class="sec foldsec" data-act="fold" data-key="running" aria-expanded="' + !!o + '">' + I('right') + 'Running <span class="n">' + run.length + '</span><span class="r muted">' + esc(run.slice(0, 2).map(function(t){ return t.title; }).join(' · ')) + '</span></button>';
+    if (o) h += '<div class="list">' + run.map(function(t){ return taskRow(t); }).join('') + '</div>';
+  }
+  if (log.length){
+    var o2 = UI.fold.log;
+    h += '<button class="sec foldsec" data-act="fold" data-key="log" aria-expanded="' + !!o2 + '">' + I('right') + 'Decided today <span class="n">' + log.length + '</span></button>';
+    if (o2) h += '<div class="list">' + log.map(function(l){ return '<div class="trow" data-act="go" data-k="task" data-id="' + l.task + '">' + I('check', 'ok') + '<span class="t"><b>' + esc(l.text) + '</b><small>' + chLabel(D.tasks[l.task] ? D.tasks[l.task].ch : '') + '</small></span><span class="n">' + rel(l.at) + '</span></div>'; }).join('') + '</div>';
+  }
+  return h + '</div>';
+};
+V.channels = function(sh){
+  var h = '<div class="page">' + (sh === 'ip' ? '<div class="topact"><button class="ib" data-act="form" data-form="newch" title="New channel">' + I('plus') + '</button></div>' : '');
+  h += '<h1 class="h1">Channels</h1><div class="sub">One channel per part of your life. Ask in a channel and a task starts there.</div>';
+  liveGroups().forEach(function(g){
+    var cs = liveChannelsOf(g);
+    h += '<div class="sec">' + esc(g.name) + ' <span class="n">' + cs.length + '</span><span class="r"><button class="ib" data-act="menu" data-menu="group" data-id="' + g.id + '" title="Group options">' + I('more') + '</button></span></div>';
+    h += '<div class="list">' + (cs.length ? cs.map(function(c){
+      var o = D.channels[c], n = chNeeds(c), r = chRunning(c);
+      var sub = n ? n + (n === 1 ? ' needs you' : ' need you') : r ? r + ' running' : o.desc;
+      return '<div class="row" data-act="go" data-k="ch" data-id="' + c + '">' + E(o.emoji) + '<span class="t"><b>' + esc(o.name) + '</b><small>' + esc(sub) + '</small></span>' + (n ? '<span class="badge">' + n + '</span>' : r ? '<span class="dot working"></span>' : '') + '<button class="ib more" data-act="menu" data-menu="ch" data-id="' + c + '" title="Channel options">' + I('more') + '</button></div>';
+    }).join('') : '<div class="empty">No channels in this group.</div>') + '</div>';
+  });
+  h += '<div class="acts" style="margin-top:14px"><button class="btn sm" data-act="form" data-form="newch">' + I('plus') + 'New channel</button><button class="btn ghost sm" data-act="form" data-form="newgroup">New group</button></div>';
+  return h + '</div>';
+};
+V.files = function(sh){
+  var f = UI.mode.files || 'all', list = fileList().filter(function(x){ return f === 'all' || (f === 'out' ? x.io === 'out' : x.io === 'in'); });
+  var h = '<div class="page files">' + (sh === 'ip' ? '<div class="topact"><label class="ib" title="Add files">' + I('plus') + '<input type="file" multiple hidden data-add="files"></label></div>' : '');
+  h += '<h1 class="h1">Files</h1><div class="sub">Everything tasks made and everything you added. Rename a file and links to it follow.</div>';
+  h += '<div class="fbar"><span class="seg">' + [['all','All'],['out','From tasks'],['in','Added by you']].map(function(x){ return '<button data-act="mode" data-key="files" data-v="' + x[0] + '" aria-pressed="' + (f === x[0]) + '">' + x[1] + '</button>'; }).join('') + '</span>' + (sh === 'dk' ? '<label class="btn sm pri" style="margin-left:auto">' + I('plus') + 'Add files<input type="file" multiple hidden data-add="files"></label>' : '') + '</div>';
+  h += '<div class="list" style="margin-top:12px" data-drop="files">' + (list.length ? list.map(fileRow).join('') : '<div class="empty"><b>No files yet</b>Add one, or drop it here.</div>') + '</div>';
+  if (sh === 'dk') h += '<div class="chint">Drop files anywhere on this list to add them.</div>';
+  return h + '</div>';
+};
+function fileRow(f){
+  var t = f.task && D.tasks[f.task], where = chLabel(f.ch) + (t ? ' · ' + esc(t.title) : '') + (f.fixed ? ' · <span class="okt">links fixed</span>' : '');
+  var name = UI.ren === f.id ? '<input class="ren" data-ren="' + f.id + '" value="' + esc(f.name) + '" spellcheck="false">' : '<b>' + esc(f.name) + '</b>';
+  return '<div class="row" ' + (UI.ren === f.id ? '' : 'data-act="go" data-k="file" data-id="' + f.id + '"') + '>' + ficon(f) + '<span class="t">' + name + '<small>' + where + '</small></span><span class="ago">' + rel(f.at) + '</span><button class="ib more" data-act="menu" data-menu="file" data-id="' + f.id + '" title="File options">' + I('more') + '</button></div>';
+}
+V.settings = function(sh){
+  var s = SET(), h = '<div class="page">' + (sh === 'ip' ? crumbHtml({ k:'settings' }) : '') + '<h1 class="h1">Settings</h1>';
+  function sel(key, label, sub, opts){ return '<div class="row static"><span class="t"><b>' + label + '</b><small>' + sub + '</small></span><select data-set="' + key + '">' + opts.map(function(o){ return '<option' + (s[key] === o ? ' selected' : '') + '>' + o + '</option>'; }).join('') + '</select></div>'; }
+  function tog(key, label){ return '<div class="row static"><span class="t"><b>' + label + '</b></span><button class="sw" role="switch" aria-checked="' + !!s[key] + '" data-act="toggle" data-key="' + key + '"><i></i></button></div>'; }
+  h += '<div class="sec">Look</div><div class="list"><div class="row static"><span class="t"><b>Theme</b></span><span class="seg">' + [['system','System'],['light','Light'],['dark','Dark']].map(function(x){ return '<button data-act="theme" data-v="' + x[0] + '" aria-pressed="' + (UI.theme === x[0]) + '">' + x[1] + '</button>'; }).join('') + '</span></div>' +
+    sel('show', 'In a task, show', 'Steps are always one tap away', ['Final answer','Every step']) + '</div>';
+  h += '<div class="sec">Work</div><div class="list">' + sel('approvals', 'Ask me before', 'Risky means it sends, pays, pushes or deletes', ['Ask only for risky steps','Ask for every change','Never ask']) +
+    sel('parallel', 'Tasks at once', 'More wait in line', ['1','2','4','8']) + '</div>';
+  h += '<div class="sec">Notify me when</div><div class="list">' + tog('nNeeds', 'A task needs me') + tog('nDone', 'A result is ready') + tog('nStop', 'A task stops') + tog('nStart', 'A task starts') + '</div>';
+  h += '<div class="sec">This Mac</div><div class="list"><div class="row static"><span class="dot done"></span><span class="t"><b>' + esc(D.host.name) + '</b><small>Online · ' + esc(D.host.detail) + '</small></span></div></div>';
+  return h + '</div>';
+};
+V.search = function(sh){
+  var q = UI.ip.q || '', h = '<div class="page"><h1 class="h1">Search</h1><input class="sf" id="ipq" data-q="ip" placeholder="Channels, tasks, files" value="' + esc(q) + '" autocomplete="off" style="margin-top:10px">';
+  if (!q.trim()){
+    h += '<div class="sec">Recent</div><div class="list">' + UI.ip.recent.filter(alive).slice(0, 6).map(function(p){ return resRow(p, sh); }).join('') + '</div>';
+  } else {
+    var g = searchAll(q);
+    h += g.length ? g.map(function(x){ return '<div class="sec">' + x.h + '</div><div class="list">' + x.items.map(function(p){ return resRow(p, sh); }).join('') + '</div>'; }).join('') : '<div class="empty">Nothing matches “' + esc(q) + '”.</div>';
+  }
+  return h + '</div>';
+};
+function resRow(p, sh){ return '<div class="row" data-act="go" data-k="' + p.k + '" data-id="' + (p.id || '') + '">' + pageIcon(p) + '<span class="t"><b>' + esc(pageTitle(p)) + '</b><small>' + esc(resSub(p)) + '</small></span></div>'; }
+function resSub(p){
+  if (p.k === 'ch') return D.channels[p.id].desc;
+  if (p.k === 'task'){ var t = D.tasks[p.id]; return chName(t.ch) + ' · ' + STATE_WORD[stateOf(t)]; }
+  if (p.k === 'file'){ var f = D.docs[p.id]; return chName(f.ch) + ' · ' + relLong(f.at); }
+  return '';
+}
+function searchAll(q){
+  q = q.trim().toLowerCase(); if (!q) return [];
+  function m(s){ return String(s || '').toLowerCase().indexOf(q) >= 0; }
+  var out = [];
+  var cs = allChannels().filter(function(c){ return m(chName(c)) || m(D.channels[c].desc); }).map(function(c){ return { k:'ch', id:c }; });
+  var ts = allTasks().filter(function(t){ return m(t.title) || t.thread.some(function(x){ return m(x.text); }); }).slice(0, 8).map(function(t){ return { k:'task', id:t.id }; });
+  var fs = fileList().filter(function(f){ return m(f.name) || m(f.text); }).slice(0, 8).map(function(f){ return { k:'file', id:f.id }; });
+  var ps = ['home','channels','files','settings'].filter(function(k){ return m(PLACE[k][0]); }).map(function(k){ return { k:k }; });
+  if (ps.length) out.push({ h:'Go to', items:ps });
+  if (cs.length) out.push({ h:'Channels', items:cs });
+  if (ts.length) out.push({ h:'Tasks', items:ts });
+  if (fs.length) out.push({ h:'Files', items:fs });
+  return out;
+}
+function crumbHtml(p){
+  var par = pageParent(p); if (!par) return '';
+  return '<button class="crumb" data-act="menu" data-menu="path" data-k="' + p.k + '" data-id="' + (p.id || '') + '">' + I('back') + esc(par.label) + I('down') + '</button>';
+}
+function feedItem(c, it, i, last){
+  var key = 'f:' + c + ':' + i;
+  if (it.k === 'you') return bubble(it, key, 'you');
+  if (it.k === 'ag') return bubble(it, key, 'ag');
+  var t = D.tasks[it.id]; if (!t || t.archived) return '';
+  if (it.k === 'task'){
+    return '<div class="tcard" data-act="go" data-k="task" data-id="' + t.id + '"><span class="dot ' + stateOf(t) + '"></span><span class="t"><b>' + esc(t.title) + '</b><small>' + esc(stepText(t)) + '</small></span>' + pbar(t) + '</div>';
+  }
+  if (it.k === 'ev'){
+    if (!it.res && last[t.id] === i && decKind(t) === it.kind) return decCard(t, 'feed');
+    var word = it.res || (it.kind === 'ask' ? 'Answered' : it.kind === 'stop' ? 'Resumed' : 'Ready');
+    return '<div class="decided">' + I(it.kind === 'stop' && !it.res ? 'play' : 'check') + '<span><b>' + esc(t.title) + '</b> · ' + esc(word) + '</span><span class="muted">' + rel(it.at) + '</span></div>';
+  }
+  return '';
+}
+V.ch = function(sh, id){
+  var o = D.channels[id], f = D.feeds[id] || [], last = {};
+  f.forEach(function(it, i){ if (it.k === 'ev') last[it.id] = i; });
+  var h = '<div class="page ch">' + (sh === 'ip' ? crumbHtml({ k:'ch', id:id }) : '');
+  h += '<div class="chhead"><span class="em big">' + esc(o.emoji) + '</span><div class="grow"><h1 class="h1">' + esc(o.name) + '</h1><div class="sub">' + esc(o.desc) + (o.instructions ? ' · <button class="link" data-act="form" data-form="instr" data-id="' + id + '">Instructions</button>' : '') + '</div></div><button class="ib" data-act="menu" data-menu="ch" data-id="' + id + '" title="Channel options">' + I('more') + '</button></div>';
+  var older = UI.fold['old:' + id], cut = 0;
+  if (!older && f.length > 8) cut = f.length - 8;
+  h += '<div class="feed">' + (cut ? '<button class="daysep link" data-act="fold" data-key="old:' + id + '">Show ' + cut + ' earlier</button>' : '') + f.map(function(it, i){ return i < cut ? '' : feedItem(id, it, i, last); }).join('') + (f.length ? '' : '<div class="empty"><b>Say what you need</b>Ask a question, or say what to do. Anything to do becomes a task.</div>') + '</div>';
+  return h + '</div>';
+};
+V.task = function(sh, id){
+  var t = D.tasks[id], st = stateOf(t), h = '<div class="page task">' + (sh === 'ip' ? crumbHtml({ k:'task', id:id }) : '<button class="eyebrow linkish" data-act="go" data-k="ch" data-id="' + t.ch + '">' + E(D.channels[t.ch].emoji) + ' ' + esc(chName(t.ch)) + '</button>');
+  h += '<div class="chhead"><div class="grow"><h1 class="h1 tt">' + esc(t.title) + '</h1></div><button class="ib" data-act="menu" data-menu="task" data-id="' + id + '" title="Task options">' + I('more') + '</button></div>';
+  h += '<div class="meta"><span class="pill ' + (st === 'queued' ? 'working' : st) + '">' + STATE_WORD[st] + '</span><span>Started ' + relLong(t.created) + '</span>' + (t.state === 'working' && !t.queued ? '<button class="link" data-act="stop" data-id="' + id + '">Stop</button>' : '') + '</div>';
+  if (decKind(t)) h += '<div style="margin-top:16px">' + decCard(t, 'task') + '</div>';
+  var c = curStep(t), d = doneSteps(t), n = t.steps.length, so = UI.fold['steps:' + id] || SET().show === 'Every step';
+  h += '<div class="sec">Steps <span class="n">' + d + ' of ' + n + '</span></div><div class="card steps"><button class="stepnow" data-act="fold" data-key="steps:' + id + '" aria-expanded="' + !!so + '" style="width:100%;text-align:left"><span class="t"><b>' + esc(t.state === 'done' || t.closed ? 'All steps done' : c ? c.t : t.queued ? 'Waiting for a free slot' : 'Starting') + '</b><small>' + (so ? 'Hide steps' : 'Show all ' + n + ' steps') + '</small></span>' + pbar(t) + '</button>';
+  if (so){
+    h += '<ul class="slist">' + t.steps.map(function(s){ return '<li class="' + s.s + '"><span class="m">' + (s.s === 'done' ? I('check') : '') + '</span><span>' + esc(s.t) + (s.note ? '<small>' + esc(s.note) + '</small>' : '') + '</span></li>'; }).join('') + '</ul>';
+    if (t.plans.length) h += '<div class="slist plans"><button class="fold" data-act="fold" data-key="plans:' + id + '" aria-expanded="' + !!UI.fold['plans:' + id] + '">' + I('right') + 'Earlier plans (' + t.plans.length + ')</button>' + (UI.fold['plans:' + id] ? t.plans.map(function(p){ return '<div class="oldplan"><small>' + relLong(p.at) + '</small>' + p.steps.map(function(s){ return '<div>' + (s.s === 'done' ? '✓ ' : '○ ') + esc(s.t) + '</div>'; }).join('') + '</div>'; }).join('') : '') + '</div>';
+  }
+  h += '</div>';
+  var fs = t.files.filter(function(x){ return D.docs[x]; });
+  if (fs.length) h += '<div class="sec">Files <span class="n">' + fs.length + '</span></div>' + chips(fs);
+  h += '<div class="sec">Conversation</div><div class="feed">' + t.thread.map(function(m, i){ return bubble(m, 't:' + id + ':' + i, m.who); }).join('') + '</div>';
+  return h + '</div>';
+};
+V.file = function(sh, id){
+  var f = D.docs[id], k = fileKind(f), t = f.task && D.tasks[f.task], mode = UI.mode['file:' + id] || 'read';
+  var h = '<div class="page file">' + (sh === 'ip' ? crumbHtml({ k:'file', id:id }) : (t ? '<button class="eyebrow linkish" data-act="go" data-k="task" data-id="' + t.id + '">' + esc(t.title) + '</button>' : '<button class="eyebrow linkish" data-act="go" data-k="files">Files</button>'));
+  if (UI.ren === id) h += '<input class="ren h1in" data-ren="' + id + '" value="' + esc(f.name) + '" spellcheck="false">';
+  else h += '<h1 class="h1 fn">' + esc(f.name) + '</h1>';
+  h += '<div class="meta">' + chLabel(f.ch) + '<span class="sepd">·</span><span>' + (f.io === 'out' ? 'Made by a task' : 'Added by you') + ' ' + relLong(f.at) + '</span></div>';
+  h += '<div class="fbar">' + (k === 'md' || k === 'html' ? '<span class="seg"><button data-act="mode" data-key="file:' + id + '" data-v="read" aria-pressed="' + (mode === 'read') + '">Read</button><button data-act="mode" data-key="file:' + id + '" data-v="src" aria-pressed="' + (mode === 'src') + '">Source</button></span>' : '') +
+    '<span style="margin-left:auto"></span><button class="btn ghost sm" data-act="rename" data-id="' + id + '">' + I('edit') + 'Rename</button><button class="btn ghost sm" data-act="remove" data-id="' + id + '">' + I('trash') + 'Remove</button></div>';
+  if (f.fixed && f.fixed.length){ var fk = 'fix:' + id;
+    h += '<div class="fixnote">' + I('link') + '<span>' + f.fixed.length + (f.fixed.length === 1 ? ' link was' : ' links were') + ' fixed to point at the right file.</span><button class="link" data-act="fold" data-key="' + fk + '">' + (UI.fold[fk] ? 'Hide' : 'Show') + '</button></div>' +
+      (UI.fold[fk] ? '<div class="fixlist">' + f.fixed.map(function(x){ return '<div><s>' + esc(x[0]) + '</s> → ' + esc(x[1]) + '</div>'; }).join('') + '</div>' : ''); }
+  var gone = (f.text || '').match(/\]\(([^)\s]+)\)/g) || [], ng = gone.filter(function(m){ var r = resolveLink(m.slice(2, -1)); return r && r.gone; }).length;
+  if (ng) h += '<div class="fixnote warn">' + I('link') + '<span>' + ng + (ng === 1 ? ' link points' : ' links point') + ' at a file that is not here. It is crossed out below and fixes itself when the file comes back.</span></div>';
+  if (k === 'pic') h += f.url ? '<img class="picimg" src="' + f.url + '" alt="">' : '<div class="pic">' + I('image') + '<span>' + esc(f.name) + '</span></div>';
+  else if (!f.text) h += '<div class="empty">No preview for this file.</div>';
+  else if (mode === 'src') h += '<pre class="src">' + esc(f.text) + '</pre>';
+  else h += '<div class="md">' + mdRender(k === 'html' ? htmlToText(f.text) : f.text) + '</div>';
+  return h + '</div>';
+};
+function viewOf(sh, p){
+  if (!alive(p)) return '<div class="page"><div class="empty"><b>This page is gone</b>It was removed or archived.</div></div>';
+  return V[p.k](sh, p.id);
+}
+
+/* a web page is read the same way as Markdown: real HTML is turned into plain text blocks */
+function htmlToText(t){
+  if (!/^\s*</.test(t)) return t;
+  return t.replace(/<(script|style)[\s\S]*?<\/\1>/gi, '').replace(/<h([1-3])[^>]*>/gi, function(m, n){ return '\n\n' + '###'.slice(0, +n) + ' '; }).replace(/<li[^>]*>/gi, '\n- ').replace(/<(br|\/p|\/div|\/h[1-6]|\/li|\/tr)[^>]*>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/* ================= 9. menus and forms (one list, drawn as a popover on desktop and a sheet on iPhone) ================= */
+function mi(label, act, data, o){ o = o || {}; return { label:label, act:act, data:data || {}, icon:o.icon, em:o.em, danger:o.danger, cur:o.cur }; }
+function menuItems(kind, id, k){
+  if (kind === 'file'){ var f = D.docs[id]; if (!f) return [];
+    var r = [ mi('Open', 'go', { k:'file', id:id }, { icon:'open' }), mi('Rename', 'rename', { id:id }, { icon:'edit' }) ];
+    if (f.task && D.tasks[f.task]) r.push(mi('Open its task', 'go', { k:'task', id:f.task }, { icon:'right' }));
+    return r.concat(['-', mi('Remove', 'remove', { id:id }, { icon:'trash', danger:true })]); }
+  if (kind === 'task'){ var t = D.tasks[id]; if (!t) return [];
+    var r2 = [ mi('Rename', 'form', { form:'rename', what:'task', id:id }, { icon:'edit' }) ];
+    if (t.state === 'working' && !t.closed) r2.push(mi('Stop', 'stop', { id:id }, { icon:'stop' }));
+    if (t.state === 'stopped' && !t.closed) r2.push(mi('Resume', 'resume', { id:id }, { icon:'play' }));
+    r2.push(t.closed ? mi('Open it again', 'reopen', { id:id }, { icon:'play' }) : mi('Close', 'close', { id:id }, { icon:'check' }));
+    return r2.concat(['-', mi('Archive', 'archive-task', { id:id }, { icon:'archive', danger:true })]); }
+  if (kind === 'ch') return [ mi('New task here', 'quick', { ch:id }, { icon:'compose' }), mi('Rename', 'form', { form:'rename', what:'ch', id:id }, { icon:'edit' }),
+    mi('Instructions', 'form', { form:'instr', id:id }, { icon:'files' }), mi('Move to group', 'menu', { menu:'move', id:id }, { icon:'move' }), '-', mi('Archive channel', 'archive-ch', { id:id }, { icon:'archive', danger:true }) ];
+  if (kind === 'move'){ var g0 = groupOf(id); return liveGroups().map(function(g){ return mi(g.name, 'move-ch', { id:id, g:g.id }, { cur:g0 && g0.id === g.id }); }); }
+  if (kind === 'group') return [ mi('New channel here', 'form', { form:'newch', g:id }, { icon:'plus' }), mi('Rename', 'form', { form:'rename', what:'group', id:id }, { icon:'edit' }), '-', mi('Archive group', 'archive-group', { id:id }, { icon:'archive', danger:true }) ];
+  if (kind === 'path'){ var p = { k:k, id:id || undefined }, par = pageParent(p); if (!par) return [];
+    var r3 = [ mi('Open ' + par.label, 'go', { k:par.page.k, id:par.page.id || '' }, { icon:'back' }) ];
+    if (par.sib.length > 1) r3 = r3.concat(['-']).concat(par.sib.map(function(s){ return mi(pageTitle(s), 'go', { k:s.k, id:s.id }, { em:s.k === 'ch' ? D.channels[s.id].emoji : null, cur:same(s, p) }); }));
+    return r3; }
+  return [];
+}
+function menuHtml(items){
+  return '<div class="menu">' + items.map(function(x){
+    if (x === '-') return '<hr>';
+    var d = Object.keys(x.data).map(function(k){ return ' data-' + k + '="' + esc(x.data[k] == null ? '' : x.data[k]) + '"'; }).join('');
+    return '<button class="mi' + (x.danger ? ' danger' : '') + (x.cur ? ' cur' : '') + '" data-act="' + x.act + '"' + d + '>' + (x.em ? E(x.em) : x.icon ? I(x.icon) : '<span style="width:16px"></span>') + '<span>' + esc(x.label) + '</span></button>';
+  }).join('') + '</div>';
+}
+function formDef(f){
+  var opts = function(list, cur){ return list.map(function(x){ return '<option value="' + x[0] + '"' + (x[0] === cur ? ' selected' : '') + '>' + esc(x[1]) + '</option>'; }).join(''); };
+  if (f.kind === 'quick'){ var c = f.ch || UI.lastCh; if (!liveCh(c)) c = allChannels()[0];
+    return { title:'New task', ok:'Start', body:'<label>Channel</label><select name="ch">' + opts(allChannels().map(function(x){ return [x, D.channels[x].emoji + '  ' + D.channels[x].name]; }), c) + '</select><label>What should it do?</label><textarea name="text" rows="4" placeholder="Say what you want done. Attach files in the channel."></textarea>' }; }
+  if (f.kind === 'newch') return { title:'New channel', ok:'Create', body:'<label>Name</label><input name="name" placeholder="Home renovation"><label>Emoji</label><input name="emoji" value="📁" maxlength="4"><label>Group</label><select name="g">' + opts(liveGroups().map(function(g){ return [g.id, g.name]; }), f.g || liveGroups()[0].id) + '</select><label>What it is for</label><input name="desc" placeholder="One line">' };
+  if (f.kind === 'newgroup') return { title:'New group', ok:'Create', body:'<label>Name</label><input name="name" placeholder="Side projects">' };
+  if (f.kind === 'rename'){ var v = f.what === 'task' ? D.tasks[f.id].title : f.what === 'ch' ? D.channels[f.id].name : D.groups[f.id].name;
+    return { title:'Rename', ok:'Save', body:'<label>Name</label><input name="name" value="' + esc(v) + '">' }; }
+  if (f.kind === 'instr') return { title:'Instructions for ' + chName(f.id), ok:'Save', body:'<label>Every task in this channel follows these</label><textarea name="text" rows="5">' + esc(D.channels[f.id].instructions) + '</textarea>' };
+  return { title:'', ok:'OK', body:'' };
+}
+function submitForm(f, el, sh){
+  function v(n){ var x = el.querySelector('[name="' + n + '"]'); return x ? x.value.trim() : ''; }
+  if (f.kind === 'quick'){ var text = v('text'); if (!text) return false; var t = Act.send(v('ch'), text); closeForms(); if (t) go(sh, { k:'task', id:t.id }); return true; }
+  if (f.kind === 'newch'){ if (!v('name')) return false; var id = Act.newChannel(v('name'), v('emoji'), v('g'), v('desc')); closeForms(); go(sh, { k:'ch', id:id }); toast('Channel created.'); return true; }
+  if (f.kind === 'newgroup'){ if (!v('name')) return false; Act.newGroup(v('name')); toast('Group created.'); }
+  if (f.kind === 'rename'){ if (!v('name')) return false; if (f.what === 'task') Act.renameTask(f.id, v('name')); else if (f.what === 'ch') Act.renameChannel(f.id, v('name')); else Act.renameGroup(f.id, v('name')); }
+  if (f.kind === 'instr'){ D.channels[f.id].instructions = v('text'); toast('Instructions saved.'); }
+  closeForms(); return true;
+}
+function closeForms(){ UI.dk.modal = null; UI.dk.menu = null; UI.ip.sheet = null; }
+
+/* ================= 10. toasts, closing pages ================= */
+var toastTimer = null;
+function toast(msg, undo){ UI.toast = { msg:msg, undo:undo || null, id:Date.now() }; clearTimeout(toastTimer); toastTimer = setTimeout(function(){ UI.toast = null; render(); }, undo ? 6000 : 3200); }
+function toastHtml(){ var t = UI.toast; return '<div class="toast' + (t ? ' on' : '') + '">' + (t ? '<span>' + esc(t.msg) + '</span>' + (t.undo ? '<button data-act="undo">Undo</button>' : '') : '') + '</div>'; }
+function closePage(p){
+  UI.dk.tabs.forEach(function(tab){ tab.h = tab.h.filter(function(x){ return !same(x, p); }); tab.i = Math.min(tab.i, tab.h.length - 1); });
+  var keep = UI.dk.tabs[UI.dk.cur];
+  UI.dk.tabs = UI.dk.tabs.filter(function(tab, i){ return i === 0 || tab.h.length; });
+  UI.dk.cur = Math.max(0, UI.dk.tabs.indexOf(keep)); if (UI.dk.cur < 0) UI.dk.cur = 0;
+  Object.keys(UI.ip.st).forEach(function(k){ var s = UI.ip.st[k], i = s.findIndex(function(x){ return same(x, p); }); if (i > 0) s.length = i; });
+  UI.ip.recent = UI.ip.recent.filter(function(x){ return !same(x, p); });
+}
+function cleanPages(){ [].concat(Object.keys(D.docs).map(function(k){ return { k:'file', id:k }; }), Object.keys(D.tasks).map(function(k){ return { k:'task', id:k }; }), Object.keys(D.channels).map(function(k){ return { k:'ch', id:k }; })).forEach(function(p){ if (!alive(p)) closePage(p); }); }
+
+/* ================= 11. navigation ================= */
+function go(sh, p, newTab){ if (sh === 'ip') ipGo(p); else dkGo(p, newTab); }
+function dkPage(){ var t = UI.dk.tabs[UI.dk.cur]; return t.h[t.i]; }
+function dkGo(p, newTab){
+  var u = UI.dk; u.menu = null; u.qopen = false; u.q = '';
+  if (p.k === 'home'){ u.cur = 0; return; }
+  if (p.k === 'search'){ u.cur = 0; u.qopen = true; setTimeout(function(){ var q = $('dkq'); if (q) q.focus(); }, 0); return; }
+  var at = -1; u.tabs.forEach(function(t, i){ if (same(t.h[t.i], p)) at = i; });
+  if (at >= 0 && !newTab){ u.cur = at; return; }
+  if (u.cur === 0 || newTab){ u.tabs.push({ h:[p], i:0 }); u.cur = u.tabs.length - 1; }
+  else { var t = u.tabs[u.cur]; t.h = t.h.slice(0, t.i + 1).concat([p]); t.i++; }
+  if (p.k === 'ch') UI.lastCh = p.id;
+}
+function dkBack(d){ var t = UI.dk.tabs[UI.dk.cur], n = t.i + d; if (n >= 0 && n < t.h.length) t.i = n; }
+function dkClose(i){ if (i === 0) return; UI.dk.tabs.splice(i, 1); if (UI.dk.cur >= i) UI.dk.cur = Math.max(0, UI.dk.cur - 1); }
+function ipPage(){ var s = UI.ip.st[UI.ip.tab]; return s[s.length - 1]; }
+function ipGo(p){
+  var u = UI.ip; u.sheet = null; u.hide = false;
+  if (PLACE[p.k] && p.k !== 'settings'){ if (u.tab === p.k) u.st[p.k] = [p]; u.tab = p.k; if (!u.st[p.k]) u.st[p.k] = [p]; return; }
+  var s = u.st[u.tab]; if (!same(s[s.length - 1], p)) s.push(p);
+  u.recent = [p].concat(u.recent.filter(function(x){ return !same(x, p); })).slice(0, 12);
+  if (p.k === 'ch') UI.lastCh = p.id;
+}
+function ipBack(){ var s = UI.ip.st[UI.ip.tab]; if (s.length > 1) s.pop(); UI.ip.hide = false; }
+
+/* ================= 12. composer ================= */
+function attHtml(key){ var a = (UI.att[key] || []).filter(function(id){ return D.docs[id]; }); return a.length ? '<div class="att">' + a.map(function(id){ var f = D.docs[id]; return '<span class="chip">' + ficon(f) + '<span>' + esc(f.name) + '</span><button class="x0" data-act="unatt" data-key="' + key + '" data-id="' + id + '" title="Remove">' + I('x') + '</button></span>'; }).join('') + '</div>' : ''; }
+function compKey(p){ return p.k + ':' + p.id; }
+function compPlace(p){ if (p.k === 'ch') return 'Ask or say what to do in ' + chName(p.id); var t = D.tasks[p.id]; return t.ask && t.ask.kind === 'question' ? 'Answer in your own words' : 'Reply to this task'; }
+function canSend(key){ return !!((UI.drafts[key] || '').trim() || (UI.att[key] || []).length); }
+function compDk(p){
+  var key = compKey(p);
+  return '<div class="compw"><div class="comp" data-drop="' + key + '">' + '<div style="flex:1;min-width:0">' + attHtml(key) + '<textarea rows="1" data-draft="' + key + '" placeholder="' + esc(compPlace(p)) + '">' + esc(UI.drafts[key] || '') + '</textarea></div>' +
+    '<label class="ib" title="Attach files">' + I('clip') + '<input type="file" multiple hidden data-att="' + key + '"></label><button class="send" data-act="send" data-key="' + key + '"' + (canSend(key) ? '' : ' disabled') + ' title="Send (Enter)">' + I('send') + '</button></div>' +
+    '<div class="chint">' + (p.k === 'ch' ? 'A question gets an answer. Anything to do becomes a task here.' : 'Enter to send · Shift+Enter for a new line') + '</div></div>';
+}
+function doSend(key, sh){
+  var text = (UI.drafts[key] || '').trim(), files = (UI.att[key] || []).filter(function(id){ return D.docs[id]; });
+  if (!text && !files.length) return;
+  if (!text) text = files.length === 1 ? 'Here is a file.' : 'Here are some files.';
+  files.forEach(function(id){ D.docs[id].pending = false; });
+  UI.drafts[key] = ''; UI.att[key] = [];
+  var p = key.split(':');
+  if (p[0] === 'ch'){ Act.send(p[1], text, files); UI.stick['ch:' + p[1]] = true; }
+  else Act.reply(p[1], text, files);
+  if (files.length) fixAll();
+}
+
+/* ================= 13. desktop shell ================= */
+function renderDk(){
+  var u = UI.dk, p = dkPage(), ds = decisions().length, h = '';
+  h += '<nav class="sb"><div class="sbtop"><span class="lights"><i></i><i></i><i></i></span><button class="ib" data-act="sidebar" title="Hide sidebar (⌘\\)">' + I('sidebar') + '</button></div><div class="sbscroll">';
+  [['home','Home'],['channels','Channels'],['files','Files'],['search','Search']].forEach(function(x){
+    var cur = x[0] === 'home' ? u.cur === 0 : same(p, { k:x[0] });
+    h += '<button class="nv' + (cur ? ' cur' : '') + '" data-act="go" data-k="' + x[0] + '">' + I(PLACE[x[0]][1]) + '<span class="lab">' + x[1] + '</span>' + (x[0] === 'home' && ds ? '<span class="badge">' + ds + '</span>' : x[0] === 'search' ? '<kbd>⌘K</kbd>' : '') + '</button>';
+  });
+  liveGroups().forEach(function(g){
+    var shut = u.gshut[g.id];
+    h += '<button class="grp" data-act="gshut" data-id="' + g.id + '" aria-expanded="' + !shut + '">' + I('down') + '<span>' + esc(g.name) + '</span><span class="r ib" data-act="menu" data-menu="group" data-id="' + g.id + '" title="Group options">' + I('more') + '</span></button>';
+    if (!shut) liveChannelsOf(g).forEach(function(c){
+      var n = chNeeds(c), r = chRunning(c), cur = (p.k === 'ch' && p.id === c) || (p.k === 'task' && D.tasks[p.id] && D.tasks[p.id].ch === c);
+      h += '<button class="nv ch' + (cur ? ' cur' : '') + '" data-act="go" data-k="ch" data-id="' + c + '">' + E(D.channels[c].emoji) + '<span class="lab">' + esc(chName(c)) + '</span>' + (n ? '<span class="badge">' + n + '</span>' : r ? '<span class="dot working"></span>' : '') + '</button>';
+    });
+  });
+  h += '<button class="nv add" data-act="form" data-form="newch">' + I('plus') + '<span class="lab muted">New channel</span></button>';
+  h += '</div><div class="sbfoot"><button class="host" data-act="go" data-k="settings" title="This Mac"><span class="dot"></span><span>' + esc(D.host.name) + ' · online</span></button><button class="ib' + (p.k === 'settings' ? ' on' : '') + '" data-act="go" data-k="settings" title="Settings">' + I('gear') + '</button></div></nav>';
+  var tab = u.tabs[u.cur];
+  h += '<div class="main"><div class="peek" data-act="peek"></div><div class="tline">' + (u.sb ? '' : '<button class="ib" data-act="sidebar" title="Show sidebar (⌘\\)">' + I('sidebar') + '</button>') +
+    '<button class="ib" data-act="back" title="Back (⌘[)"' + (tab.i > 0 ? '' : ' disabled') + '>' + I('back') + '</button><button class="ib" data-act="fwd" title="Forward (⌘])"' + (tab.i < tab.h.length - 1 ? '' : ' disabled') + '>' + I('fwd') + '</button><div class="tabs">';
+  u.tabs.forEach(function(t, i){
+    var tp = t.h[t.i], cur = i === u.cur;
+    if (i === 0){
+      if (cur) h += '<div class="tab home cur search">' + I('search') + '<input id="dkq" data-q="dk" placeholder="Search or go to…" value="' + esc(u.q) + '" autocomplete="off" spellcheck="false"><kbd>⌘K</kbd></div>';
+      else h += '<div class="tab home" data-act="tab" data-i="0" title="Home">' + I('home') + (ds ? '<span class="badge">' + ds + '</span>' : '') + '</div>';
+      return;
+    }
+    if (!alive(tp)) return;
+    if (cur){ var par = pageParent(tp);
+      h += '<div class="tab cur"><span class="ti">' + pageIcon(tp) + '</span><span class="addr">' + (par ? '<button class="par" data-act="menu" data-menu="path" data-k="' + tp.k + '" data-id="' + (tp.id || '') + '" title="Go up or across">' + esc(par.label) + I('down') + '</button><span class="sl">›</span>' : '') + '<span class="here">' + esc(pageTitle(tp)) + '</span></span><button class="x" data-act="tabx" data-i="' + i + '" title="Close tab (⌘W)">' + I('x') + '</button></div>';
+    } else h += '<div class="tab" data-act="tab" data-i="' + i + '" title="' + esc(pageTitle(tp)) + '"><span class="ti">' + pageIcon(tp) + '</span><span class="tl">' + esc(pageTitle(tp)) + '</span><button class="x" data-act="tabx" data-i="' + i + '" title="Close tab">' + I('x') + '</button></div>';
+  });
+  h += '</div><button class="ib" data-act="quick" title="New task (⌘N)">' + I('compose') + '</button><button class="ib" data-act="focus" title="Focus (⌘.)">' + I('expand') + '</button></div>';
+  h += '<button class="ib focusx" data-act="focus" title="Leave focus (Esc)">' + I('x') + '</button>';
+  if (p.k === 'ch' || p.k === 'task') h += '<div class="body chwrap"><div class="scroll" data-scroll="' + pk(p) + '">' + viewOf('dk', p) + '</div>' + (alive(p) ? compDk(p) : '') + '</div>';
+  else h += '<div class="body" data-scroll="' + pk(p) + '">' + viewOf('dk', p) + '</div>';
+  h += '</div>';
+  if (u.cur === 0 && u.qopen) h += '<div class="results res" id="dkres">' + dkResults() + '</div>';
+  if (u.menu) h += '<div class="mscrim" data-act="unmenu"></div>' + menuHtml(menuItems(u.menu.kind, u.menu.id, u.menu.k)).replace('class="menu"', 'class="menu" id="dkmenu" style="left:' + u.menu.x + 'px;top:' + u.menu.y + 'px"');
+  if (u.modal){ var f = formDef(u.modal); h += '<div class="scrim" data-act="unmodal"><form class="modal" data-form-el="dk" onsubmit="return false"><h3>' + esc(f.title) + '</h3>' + f.body + '<div class="acts"><button type="button" class="btn ghost" data-act="unmodal">Cancel</button><button type="button" class="btn pri" data-act="submit" data-sh="dk">' + esc(f.ok) + '</button></div></form></div>'; }
+  h += toastHtml();
+  var el = $('dk'); el.className = 'app dk' + (u.sb ? '' : ' nosb') + (u.focus ? ' focus' : '') + (u.peek ? ' peekon' : '');
+  el.innerHTML = h;
+}
+function dkResultList(){
+  var q = UI.dk.q, out = [];
+  if (!q.trim()){
+    var recent = []; UI.dk.tabs.forEach(function(t, i){ if (i) recent.push(t.h[t.i]); });
+    UI.ip.recent.forEach(function(p){ if (!recent.some(function(x){ return same(x, p); })) recent.push(p); });
+    out.push({ h:'Go to', items:[{ k:'channels' }, { k:'files' }, { k:'settings' }] });
+    recent = recent.filter(alive).slice(0, 5); if (recent.length) out.push({ h:'Recent', items:recent });
+    return out;
+  }
+  return searchAll(q);
+}
+function dkResults(){
+  var g = dkResultList(), n = 0, sel = UI.dk.qsel;
+  if (!g.length) return '<div class="none">Nothing matches “' + esc(UI.dk.q) + '”. Press Enter to start a task with it.</div>';
+  return g.map(function(x){ return '<div class="mh">' + x.h + '</div>' + x.items.map(function(p){ var i = n++; return '<button class="ri' + (i === sel ? ' sel' : '') + '" data-act="go" data-k="' + p.k + '" data-id="' + (p.id || '') + '">' + pageIcon(p) + '<b>' + esc(pageTitle(p)) + '</b><small>' + esc(resSub(p)) + '</small></button>'; }).join(''); }).join('');
+}
+
+/* ================= 14. iPhone shell ================= */
+var SBAR = '<div class="sbar"><span>9:41</span><span class="isl"></span><span style="display:flex;gap:6px;align-items:center"><svg viewBox="0 0 17 12"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="4.5" y="5.5" width="3" height="6.5" rx="1"/><rect x="9" y="3" width="3" height="9" rx="1"/><rect x="13.5" y="0" width="3" height="12" rx="1"/></svg><svg viewBox="0 0 25 12" style="width:25px"><rect x=".5" y=".5" width="21" height="11" rx="3.5" fill="none" stroke="currentColor" opacity=".4"/><rect x="2" y="2" width="16" height="8" rx="2"/><rect x="22.5" y="4" width="1.5" height="4" rx=".7" opacity=".4"/></svg></span></div>';
+function renderIp(){
+  var u = UI.ip, p = ipPage(), root = UI.ip.st[u.tab].length === 1, ds = decisions().length, h = SBAR;
+  h += '<div class="scr" data-scroll="ip:' + pk(p) + '">' + viewOf('ip', p) + '</div>';
+  if (root){
+    h += '<div class="tabbar"><div class="tabpill" role="tablist">' + [['home','Home'],['channels','Channels'],['files','Files'],['search','Search']].map(function(x){
+      return '<button role="tab" aria-selected="' + (u.tab === x[0]) + '" data-act="go" data-k="' + x[0] + '">' + I(PLACE[x[0]][1]) + '<span>' + x[1] + '</span>' + (x[0] === 'home' && ds ? '<span class="badge">' + ds + '</span>' : '') + '</button>'; }).join('') +
+      '</div><button class="tabsbtn" data-act="pages" title="Open pages">' + I('tabs') + '<span class="cnt">' + Math.min(99, u.recent.filter(alive).length) + '</span></button></div>';
+  } else if (alive(p) && (p.k === 'ch' || p.k === 'task')){
+    var key = compKey(p);
+    h += '<div class="pbarb">' + attHtml(key) + '<div class="in"><button class="ib" data-act="ipback" title="Back">' + I('back') + '</button><div class="field"><textarea rows="1" data-draft="' + key + '" placeholder="' + esc(p.k === 'ch' ? 'Ask or say what to do' : compPlace(p)) + '">' + esc(UI.drafts[key] || '') + '</textarea><label class="ib" title="Attach">' + I('clip') + '<input type="file" multiple hidden data-att="' + key + '"></label><button class="send" data-act="send" data-key="' + key + '"' + (canSend(key) ? '' : ' disabled') + '>' + I('send') + '</button></div><button class="ib" data-act="pages" title="Open pages">' + I('tabs') + '</button></div></div>';
+  } else {
+    var par = pageParent(p);
+    h += '<div class="pbarb"><div class="in"><button class="ib" data-act="ipback" title="Back">' + I('back') + '</button><button class="mid" data-act="menu" data-menu="path" data-k="' + p.k + '" data-id="' + (p.id || '') + '">' + esc(par ? par.label : '') + I('down') + '</button>' + (p.k === 'file' && alive(p) ? '<button class="ib" data-act="menu" data-menu="file" data-id="' + p.id + '" title="Options">' + I('more') + '</button>' : '') + '<button class="ib" data-act="pages" title="Open pages">' + I('tabs') + '</button></div></div>';
+  }
+  if (u.sheet) h += '<div class="sheetw" data-act="unsheet"><div class="sheet"><div class="grab"></div>' + sheetHtml(u.sheet) + '</div></div>';
+  h += toastHtml();
+  var el = $('ip'); el.className = 'app ip' + (u.hide ? ' hidebars' : '');
+  el.innerHTML = h;
+}
+function sheetHtml(s){
+  if (s.type === 'menu'){ var items = menuItems(s.kind, s.id, s.k); return '<div class="sh"><span style="min-width:60px"></span><b>' + esc(s.title || '') + '</b><button class="r" data-act="unsheet">Done</button></div>' + menuHtml(items); }
+  if (s.type === 'form'){ var f = formDef(s); return '<div class="sh"><button data-act="unsheet">Cancel</button><b>' + esc(f.title) + '</b><button class="r" data-act="submit" data-sh="ip">' + esc(f.ok) + '</button></div><form class="modal" data-form-el="ip" onsubmit="return false">' + f.body + '</form>'; }
+  if (s.type === 'pages'){
+    var list = UI.ip.recent.filter(alive), cur = ipPage();
+    return '<div class="sh"><button data-act="clearpages">Close all</button><b>' + list.length + ' open pages</b><button class="r" data-act="unsheet">Done</button></div>' + (list.length ? '<div class="tabsgrid">' + list.map(function(p, i){
+      return '<div class="tcardp' + (same(p, cur) ? ' cur' : '') + '" data-act="go" data-k="' + p.k + '" data-id="' + (p.id || '') + '"><button class="x" data-act="unpage" data-i="' + i + '" title="Close">' + I('x') + '</button>' + pageIcon(p) + '<b>' + esc(pageTitle(p)) + '</b><small>' + esc(resSub(p)) + '</small></div>'; }).join('') + '</div>' : '<div class="empty">No open pages. Channels, tasks and files you open show up here.</div>');
+  }
+  return '';
+}
+
+/* ================= 15. render ================= */
+function visible(id){ var e = $(id); return e && e.offsetParent !== null; }
+function render(){
+  cleanPages();
+  var ae = document.activeElement, keep = null;
+  if (ae && ae.closest && ae.closest('#dk,#ip')){
+    var a = ['data-draft','data-ren','data-q'].filter(function(x){ return ae.hasAttribute(x); })[0];
+    if (a) keep = { sel:(ae.closest('#dk') ? '#dk ' : '#ip ') + '[' + a + '="' + ae.getAttribute(a) + '"]', s:ae.selectionStart, e:ae.selectionEnd };
+  }
+  var sc = {}; document.querySelectorAll('[data-scroll]').forEach(function(e){ sc[e.getAttribute('data-scroll')] = e.scrollTop; });
+  Object.keys(sc).forEach(function(k){ UI.scroll[k] = sc[k]; });
+  renderDk(); renderIp();
+  document.querySelectorAll('[data-scroll]').forEach(function(e){
+    var k = e.getAttribute('data-scroll'), base = k.replace(/^ip:/, '');
+    if (UI.stick[base] || UI.scroll[k] == null && /^(ch):/.test(base)) e.scrollTop = e.scrollHeight;
+    else if (UI.scroll[k] != null) e.scrollTop = UI.scroll[k];
+    if (/^ip:/.test(k)) e.onscroll = ipScroll;
+  });
+  Object.keys(UI.stick).forEach(function(k){ delete UI.stick[k]; });
+  document.querySelectorAll('textarea[data-draft]').forEach(grow);
+  if (keep){ var n = document.querySelector(keep.sel); if (n){ n.focus(); try { n.setSelectionRange(keep.s, keep.e); } catch (x) {} } }
+  placeFloat();
+}
+function placeFloat(){
+  var dk = $('dk'), r0 = dk.getBoundingClientRect();
+  var res = $('dkres'), q = $('dkq');
+  if (res && q){ var r = q.closest('.tab').getBoundingClientRect(); res.style.left = (r.left - r0.left) + 'px'; res.style.top = (r.bottom - r0.top + 6) + 'px'; res.style.width = Math.max(360, r.width) + 'px'; }
+  var m = $('dkmenu'); if (m){ var w = m.offsetWidth, hh = m.offsetHeight; if (m.offsetLeft + w > dk.clientWidth - 8) m.style.left = Math.max(8, dk.clientWidth - w - 8) + 'px'; if (m.offsetTop + hh > dk.clientHeight - 8) m.style.top = Math.max(8, UI.dk.menu.y - hh - 36) + 'px'; }
+}
+function grow(t){ t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 140) + 'px'; }
+var lastTop = 0;
+function ipScroll(e){
+  var t = e.target.scrollTop, d = t - lastTop; lastTop = t;
+  var hide = d > 6 && t > 60 ? true : d < -6 || t < 30 ? false : UI.ip.hide;
+  if (document.activeElement && document.activeElement.closest && document.activeElement.closest('.pbarb')) hide = false;
+  if (hide !== UI.ip.hide){ UI.ip.hide = hide; $('ip').classList.toggle('hidebars', hide); }
+}
+
+/* ================= 16. events ================= */
+function shOf(el){ return el.closest('#ip') ? 'ip' : 'dk'; }
+function openMenu(sh, el, kind, id, k){
+  if (sh === 'ip'){ var titles = { file:'File', task:'Task', ch:'Channel', group:'Group', move:'Move to group', path:'Go to' }; UI.ip.sheet = { type:'menu', kind:kind, id:id, k:k, title:titles[kind] }; return; }
+  var r = el.getBoundingClientRect(), r0 = $('dk').getBoundingClientRect();
+  UI.dk.menu = { kind:kind, id:id, k:k, x:Math.round(r.left - r0.left), y:Math.round(r.bottom - r0.top + 4) };
+}
+function openForm(sh, f){ UI.dk.menu = null; if (sh === 'ip') UI.ip.sheet = Object.assign({ type:'form' }, f); else UI.dk.modal = f; setTimeout(function(){ var x = document.querySelector('[data-form-el] input, [data-form-el] textarea'); if (x){ x.focus(); if (x.select && x.tagName === 'INPUT') x.select(); } }, 30); }
+function startRename(id){ UI.ren = id; UI.dk.menu = null; UI.ip.sheet = null; render(); var x = document.querySelector('[data-ren="' + id + '"]'); if (x){ x.focus(); var dot = x.value.lastIndexOf('.'); x.setSelectionRange(0, dot > 0 ? dot : x.value.length); } }
+function commitRename(el, ok){ var id = el.getAttribute('data-ren'); if (UI.ren !== id) return; UI.ren = null; if (ok) Act.renameFile(id, el.value); render(); }
+
+document.addEventListener('click', function(e){
+  var el = e.target.closest('[data-act]'); if (!el) return;
+  if (el.tagName === 'LABEL') return;
+  var a = el.getAttribute('data-act'), d = el.dataset, sh = shOf(el);
+  if (el.closest('.scrim,.sheetw') && (a === 'unmodal' || a === 'unsheet') && el !== e.target && !e.target.closest('[data-act="unmodal"],[data-act="unsheet"]') ) return;
+  e.preventDefault(); e.stopPropagation();
+  if (a !== 'menu' && a !== 'unmenu') UI.dk.menu = UI.dk.menu && a === 'move' ? UI.dk.menu : null;
+  switch (a){
+    case 'go': { var p = { k:d.k }; if (d.id) p.id = d.id; closeForms(); go(sh, p, e.metaKey || e.ctrlKey); break; }
+    case 'open-file': go(sh, { k:'file', id:d.id }); break;
+    case 'tab': UI.dk.cur = +d.i; break;
+    case 'tabx': dkClose(+d.i); break;
+    case 'back': dkBack(-1); break;
+    case 'fwd': dkBack(1); break;
+    case 'sidebar': UI.dk.sb = !UI.dk.sb; break;
+    case 'focus': UI.dk.focus = !UI.dk.focus; UI.dk.peek = false; break;
+    case 'gshut': if (e.target.closest('[data-act="menu"]')) break; UI.dk.gshut[d.id] = !UI.dk.gshut[d.id]; break;
+    case 'menu': if (d.menu === 'move' && sh === 'dk' && UI.dk.menu){ UI.dk.menu = Object.assign({}, UI.dk.menu, { kind:'move', id:d.id }); break; } openMenu(sh, el, d.menu, d.id, d.k); break;
+    case 'unmenu': UI.dk.menu = null; break;
+    case 'unmodal': if (e.target === el || el.tagName === 'BUTTON') UI.dk.modal = null; break;
+    case 'unsheet': if (e.target === el || el.tagName === 'BUTTON') UI.ip.sheet = null; break;
+    case 'form': openForm(sh, { kind:d.form, id:d.id, what:d.what, g:d.g }); break;
+    case 'quick': openForm(sh, { kind:'quick', ch:d.ch }); break;
+    case 'submit': { var fe = document.querySelector('[data-form-el="' + d.sh + '"]'), f = d.sh === 'ip' ? UI.ip.sheet : UI.dk.modal; if (fe && f) submitForm(f, fe, d.sh); break; }
+    case 'fold': UI.fold[d.key] = !UI.fold[d.key]; break;
+    case 'mode': UI.mode[d.key] = d.v; break;
+    case 'theme': setTheme(d.v); break;
+    case 'toggle': D.settings[d.key] = !D.settings[d.key]; break;
+    case 'answer': Act.answer(d.id, d.opt); break;
+    case 'approve': Act.approve(d.id); break;
+    case 'deny': Act.deny(d.id); break;
+    case 'resume': Act.resume(d.id); break;
+    case 'stop': Act.stop(d.id); break;
+    case 'close': Act.close(d.id); break;
+    case 'reopen': Act.reopen(d.id); break;
+    case 'archive-task': Act.archiveTask(d.id); break;
+    case 'archive-ch': Act.archiveChannel(d.id); break;
+    case 'archive-group': Act.archiveGroup(d.id); break;
+    case 'move-ch': Act.moveChannel(d.id, d.g); UI.ip.sheet = null; break;
+    case 'rename': startRename(d.id); return;
+    case 'remove': UI.ip.sheet = null; Act.removeFile(d.id); break;
+    case 'send': doSend(d.key, sh); break;
+    case 'unatt': UI.att[d.key] = (UI.att[d.key] || []).filter(function(x){ return x !== d.id; }); delete D.docs[d.id]; break;
+    case 'undo': if (UI.toast && UI.toast.undo){ UI.toast.undo(); fixAll(); } UI.toast = null; break;
+    case 'ipback': ipBack(); break;
+    case 'pages': UI.ip.sheet = { type:'pages' }; break;
+    case 'unpage': { var l = UI.ip.recent.filter(alive); var pg = l[+d.i]; UI.ip.recent = UI.ip.recent.filter(function(x){ return !same(x, pg); }); break; }
+    case 'clearpages': UI.ip.recent = []; UI.ip.sheet = null; break;
+    case 'peek': break;
+  }
+  render();
+}, true);
+document.addEventListener('input', function(e){
+  var t = e.target;
+  if (t.hasAttribute('data-draft')){ var k = t.getAttribute('data-draft'); UI.drafts[k] = t.value; grow(t); var b = t.closest('.comp,.pbarb').querySelector('.send'); if (b) b.disabled = !canSend(k); return; }
+  if (t.getAttribute('data-q') === 'dk'){ UI.dk.q = t.value; UI.dk.qopen = true; UI.dk.qsel = 0; render(); return; }
+  if (t.getAttribute('data-q') === 'ip'){ UI.ip.q = t.value; render(); return; }
+});
+document.addEventListener('change', function(e){
+  var t = e.target;
+  if (t.hasAttribute('data-set')){ D.settings[t.getAttribute('data-set')] = t.value; if (t.getAttribute('data-set') === 'parallel') pump(); render(); return; }
+  if (t.type === 'file' && t.files && t.files.length){
+    var key = t.getAttribute('data-att');
+    if (key){ var c = key.split(':'); Act.addFiles(t.files, c[0] === 'ch' ? c[1] : D.tasks[c[1]].ch, key); }
+    else Act.addFiles(t.files, null, null);
+    t.value = '';
+  }
+});
+document.addEventListener('focusin', function(e){ if (e.target.id === 'dkq' && !UI.dk.qopen){ UI.dk.qopen = true; render(); } });
+document.addEventListener('focusout', function(e){
+  if (e.target.hasAttribute && e.target.hasAttribute('data-ren')) commitRename(e.target, true);
+  if (e.target.id === 'dkq') setTimeout(function(){ if (document.activeElement && document.activeElement.id === 'dkq') return; if (UI.dk.qopen && !document.querySelector('#dkres:hover')){ UI.dk.qopen = false; render(); } }, 150);
+});
+document.addEventListener('keydown', function(e){
+  var t = e.target, mod = e.metaKey || e.ctrlKey;
+  if (t.hasAttribute && t.hasAttribute('data-ren')){ if (e.key === 'Enter'){ e.preventDefault(); commitRename(t, true); } else if (e.key === 'Escape'){ e.preventDefault(); commitRename(t, false); } return; }
+  if (t.hasAttribute && t.hasAttribute('data-draft') && e.key === 'Enter' && !e.shiftKey && !e.isComposing){ e.preventDefault(); doSend(t.getAttribute('data-draft'), shOf(t)); render(); return; }
+  if (t.id === 'dkq'){
+    var all = []; dkResultList().forEach(function(g){ all = all.concat(g.items); });
+    if (e.key === 'ArrowDown'){ e.preventDefault(); UI.dk.qsel = Math.min(all.length - 1, UI.dk.qsel + 1); render(); return; }
+    if (e.key === 'ArrowUp'){ e.preventDefault(); UI.dk.qsel = Math.max(0, UI.dk.qsel - 1); render(); return; }
+    if (e.key === 'Enter'){ e.preventDefault(); var p = all[UI.dk.qsel]; if (p){ dkGo(p); } else if (UI.dk.q.trim()){ var q0 = UI.dk.q; UI.dk.q = ''; openForm('dk', { kind:'quick' }); setTimeout(function(){ var x = document.querySelector('[data-form-el] textarea'); if (x){ x.value = q0; x.focus(); } }, 40); } render(); return; }
+    if (e.key === 'Escape'){ UI.dk.q = ''; UI.dk.qopen = false; t.blur(); render(); return; }
+  }
+  if (t.closest && t.closest('[data-form-el]') && e.key === 'Enter' && (t.tagName === 'INPUT' || mod)){ e.preventDefault(); var fe = t.closest('[data-form-el]'), s = fe.getAttribute('data-form-el'); submitForm(s === 'ip' ? UI.ip.sheet : UI.dk.modal, fe, s); render(); return; }
+  if (!visible('dk')){ if (e.key === 'Escape' && UI.ip.sheet){ UI.ip.sheet = null; render(); } return; }
+  if (e.key === 'Escape'){ if (UI.dk.menu || UI.dk.modal){ UI.dk.menu = null; UI.dk.modal = null; } else if (UI.dk.focus) UI.dk.focus = false; else return; render(); return; }
+  if (!mod) return;
+  var k = e.key.toLowerCase();
+  if (k === 'k' || k === 'l'){ e.preventDefault(); UI.dk.cur = 0; UI.dk.qopen = true; render(); var q = $('dkq'); if (q){ q.focus(); q.select(); } return; }
+  if (k === 'w'){ e.preventDefault(); dkClose(UI.dk.cur); render(); return; }
+  if (k === '['){ e.preventDefault(); dkBack(-1); render(); return; }
+  if (k === ']'){ e.preventDefault(); dkBack(1); render(); return; }
+  if (k === '\\'){ e.preventDefault(); UI.dk.sb = !UI.dk.sb; render(); return; }
+  if (k === '.'){ e.preventDefault(); UI.dk.focus = !UI.dk.focus; render(); return; }
+  if (k === 'n'){ e.preventDefault(); openForm('dk', { kind:'quick' }); render(); return; }
+});
+document.addEventListener('mousemove', function(e){
+  if (!UI.dk.focus) return; var r = $('dk').getBoundingClientRect(), on = e.clientY - r.top < 14 && e.clientY >= r.top && e.clientX >= r.left && e.clientX <= r.right;
+  if (UI.dk.peek && e.clientY - r.top < 54) return;
+  if (on !== UI.dk.peek){ UI.dk.peek = on; $('dk').classList.toggle('peekon', on); }
+});
+['dragover','drop'].forEach(function(ev){
+  document.addEventListener(ev, function(e){
+    var z = e.target.closest && e.target.closest('[data-drop]'); if (!z) return;
+    e.preventDefault();
+    if (ev === 'dragover'){ z.classList.add('drag'); return; }
+    z.classList.remove('drag');
+    var key = z.getAttribute('data-drop'), fl = e.dataTransfer && e.dataTransfer.files; if (!fl || !fl.length) return;
+    if (key === 'files') Act.addFiles(fl, null, null);
+    else { var c = key.split(':'); Act.addFiles(fl, c[0] === 'ch' ? c[1] : D.tasks[c[1]].ch, key); }
+  });
+});
+document.addEventListener('dragleave', function(e){ var z = e.target.closest && e.target.closest('[data-drop]'); if (z) z.classList.remove('drag'); });
+
+/* ================= 17. prototype bar, theme, layout ================= */
+var mq = window.matchMedia('(prefers-color-scheme: dark)');
+function setTheme(v){ UI.theme = v; applyTheme(); }
+function applyTheme(){ var dark = UI.theme === 'dark' || (UI.theme === 'system' && mq.matches); document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light'); document.querySelectorAll('#pTheme button').forEach(function(b){ b.setAttribute('aria-pressed', b.getAttribute('data-theme') === UI.theme); }); }
+if (mq.addEventListener) mq.addEventListener('change', applyTheme);
+function layout(){
+  var w = window.innerWidth, v = UI.view, eff = v;
+  if (v === 'auto') eff = w >= 1360 ? 'both' : w >= 760 ? 'desktop' : 'iphone';
+  var solo = eff === 'iphone' && w < 760;
+  document.body.className = 'v-' + eff + (solo ? ' solo' : '');
+  document.querySelectorAll('#pViews button').forEach(function(b){ b.setAttribute('aria-pressed', b.getAttribute('data-view') === v); });
+  var st = $('stage'), avail = st.clientHeight - 40, aw = eff === 'iphone' ? st.clientWidth - 40 : 9999;
+  document.documentElement.style.setProperty('--ps', Math.max(.5, Math.min(1, avail / 866, aw / 412)).toFixed(3));
+  render();
+}
+document.getElementById('pViews').addEventListener('click', function(e){ var b = e.target.closest('button'); if (b){ UI.view = b.getAttribute('data-view'); layout(); } });
+document.getElementById('pTheme').addEventListener('click', function(e){ var b = e.target.closest('button'); if (b){ setTheme(b.getAttribute('data-theme')); render(); } });
+document.getElementById('pAdvance').addEventListener('click', advanceAll);
+document.getElementById('pReset').addEventListener('click', function(){ var v = UI.view, th = UI.theme; boot(); UI.view = v; UI.theme = th; start(); toast('Reset to the start.'); render(); });
+document.getElementById('pSpec').addEventListener('click', function(){ $('spec').classList.toggle('on'); });
+document.getElementById('pSpecX').addEventListener('click', function(){ $('spec').classList.remove('on'); });
+window.addEventListener('resize', layout);
+
+function start(){ pump(); fixAll(); applyTheme(); layout(); }
+$('specBody').innerHTML = mdRender(docText('spec-v7'));
+$('specOld').innerHTML = mdRender(docText('spec-md'));
+boot(); start();
+
+</script>
+</body>
+</html>
