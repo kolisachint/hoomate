@@ -282,7 +282,7 @@ pre.detail{margin:8px 0 0;padding:8px 10px;background:var(--soft);border-radius:
 .modal input,.modal select,.modal textarea{width:100%;border:1px solid var(--line2);border-radius:8px;padding:7px 10px;background:var(--paper);outline:0}
 .modal input:focus,.modal select:focus,.modal textarea:focus{border-color:var(--acc);box-shadow:0 0 0 3px var(--acc2)}
 .modal .acts{justify-content:flex-end;margin-top:16px}
-.toast{position:absolute;left:50%;bottom:22px;transform:translate(-50%,20px);opacity:0;pointer-events:none;z-index:70;background:var(--ink);color:var(--paper);padding:8px 10px 8px 14px;border-radius:10px;font-size:13px;display:flex;align-items:center;gap:12px;transition:.2s;max-width:calc(100% - 32px)}
+.toast{position:absolute;left:50%;bottom:22px;transform:translate(-50%,20px);opacity:0;pointer-events:none;z-index:70;background:var(--ink);color:var(--paper);padding:8px 10px 8px 14px;border-radius:10px;font-size:13px;display:flex;align-items:center;gap:12px;transition:.2s;width:max-content;max-width:calc(100% - 32px)}
 .toast.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}
 .toast button{color:var(--acc2);font-weight:600;padding:2px 6px}
 [data-theme="dark"] .toast button{color:var(--acc)}
@@ -420,7 +420,7 @@ pre.detail{margin:8px 0 0;padding:8px 10px;background:var(--soft);border-radius:
 .tabsgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .tcardp{border-radius:14px;border:1px solid var(--line);background:var(--paper);padding:10px;height:120px;display:flex;flex-direction:column;gap:4px;position:relative;text-align:left;overflow:hidden}
 .tcardp.cur{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc2)}
-.tcardp b{font-size:13.5px;font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.tcardp b{font-size:13.5px;font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;padding-right:22px}
 .tcardp small{color:var(--ink3);font-size:12px}
 .tcardp .x{position:absolute;top:6px;right:6px;width:22px;height:22px;border-radius:11px;background:var(--soft);display:flex;align-items:center;justify-content:center}
 .tcardp .x svg{width:11px;height:11px}
@@ -1353,7 +1353,7 @@ function SET(){ return D.settings; }
 function liveCh(c){ return !!D.channels[c] && !D.channels[c].archived; }
 function allTasks(){ return Object.keys(D.tasks).map(function(k){ return D.tasks[k]; }).filter(function(t){ return !t.archived && liveCh(t.ch); }); }
 function stateOf(t){ if (t.closed) return 'closed'; if (t.state === 'working' && t.queued) return 'queued'; return t.state; }
-var STATE_WORD = { working:'Working', queued:'In line', needs:'Needs you', stopped:'Stopped', done:'Ready', closed:'Closed' };
+var STATE_WORD = { working:'Working', queued:'In line', needs:'Waiting for you', stopped:'Stopped', done:'Ready', closed:'Closed' };
 function decKind(t){ if (t.closed || t.archived) return null; if (t.state === 'needs' && t.ask) return 'ask'; if (t.state === 'stopped') return 'stop'; if (t.state === 'done') return 'done'; return null; }
 function decisions(){
   var order = { ask:0, stop:1, done:2 };
