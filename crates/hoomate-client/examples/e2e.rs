@@ -18,11 +18,12 @@ use std::time::{Duration, Instant};
 
 use hoomate_client::{Client, Event, Pairing, Status};
 use hoomate_core::Workspace;
-use hoomate_core::feed::{self, Block};
-use hoomate_core::sidebar::state_emoji;
+use hoomate_core::board;
+use hoomate_core::feed::{self, LineKind};
+use hoomate_core::when::Zone;
 use hoomate_protocol::{
-    AskKind, AskMode, AskWhen, Author, Channel, ClientMessage, Group, ItemKind, Place, Task,
-    TaskState,
+    AskKind, AskMode, AskWhen, Author, Channel, ClientMessage, ContextKind, Group, Place, Rule,
+    Task, TaskState,
 };
 
 const PROMPT: &str = "Write a short packing list for a weekend trip to the hills into packing.md";
@@ -143,13 +144,17 @@ impl Run {
                     if let Some(ask) = &t.ask {
                         // The person sees it in the channel, with the ask's buttons.
                         let posted = self.client.with_workspace(|ws| {
-                            feed::channel(ws, &t.channel_id).iter().any(|e| {
-                                e.message.task_id.as_deref() == Some(task_id)
-                                    && e.item.as_ref().is_some_and(|i| {
-                                        i.kind == ItemKind::Ask
-                                            && i.ask.is_some_and(|a| a.id == ask.id)
-                                    })
-                            })
+                            feed::lines(ws, &t.channel_id, now(), &Zone::utc())
+                                .iter()
+                                .any(|l| match &l.kind {
+                                    LineKind::Task { card } => {
+                                        card.task_id == task_id
+                                            && card.turn.as_ref().is_some_and(|x| {
+                                                x.ask_id.as_deref() == Some(ask.id.as_str())
+                                            })
+                                    }
+                                    _ => false,
+                                })
                         });
                         if !posted {
                             return Err(format!(
@@ -205,117 +210,105 @@ fn leaks(text: &str, secrets: &[String]) -> Option<String> {
         .map(|s| format!("session id {s}"))
 }
 
-/// The channel's feed as the person reads it.
-fn feed_text(ws: &Workspace, channel_id: &str) -> String {
-    let mut out = String::new();
-    let mut activity = 0;
-    let flush = |out: &mut String, n: &mut usize| {
-        if *n > 0 {
-            out.push_str(&format!("  ▸ Activity · {}\n", feed::activity_summary(*n)));
-            *n = 0;
-        }
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_default()
+}
+
+fn turn_text(out: &mut String, t: &board::Turn) {
+    let labels: Vec<&str> = if t.stopped {
+        vec!["Resume", "Start again"]
+    } else {
+        t.choices.iter().map(|c| c.label.as_str()).collect()
     };
-    for e in feed::channel(ws, channel_id) {
-        let m = e.message;
-        if m.author == Author::Activity {
-            activity += 1;
-            continue;
-        }
-        flush(&mut out, &mut activity);
-        match m.author {
-            Author::You => {
-                if let Some(t) = e.task {
-                    out.push_str(&format!(
-                        "  You: ↳ to {} {}\n",
-                        state_emoji(t.state),
-                        t.title
-                    ));
-                    out.push_str(&format!("       {}\n", m.text));
-                } else {
-                    out.push_str(&format!("  You: {}\n", m.text));
+    out.push_str(&format!(
+        "       {}\n       [{}]\n",
+        t.question,
+        labels.join("] [")
+    ));
+}
+
+/// Lines as the person reads them.
+fn lines_text(lines: &[feed::Line]) -> String {
+    let mut out = String::new();
+    for l in lines {
+        match &l.kind {
+            LineKind::Time { text } => out.push_str(&format!("  ---- {text}\n")),
+            LineKind::You { text, to, .. } => {
+                if !to.is_empty() {
+                    out.push_str(&format!("  {to}\n"));
+                }
+                out.push_str(&format!("  You: {text}\n"));
+            }
+            LineKind::Say {
+                text,
+                artefacts,
+                turn,
+                ..
+            } => {
+                out.push_str(&format!("  Agent: {text}\n"));
+                for a in artefacts {
+                    out.push_str(&format!("       [{}] {}\n", a.tag, a.name));
+                }
+                if let Some(t) = turn {
+                    turn_text(&mut out, t);
                 }
             }
-            _ => match &e.item {
-                Some(item) => {
-                    let mark = match item.kind {
-                        ItemKind::Ask => "🙋",
-                        ItemKind::Result => "✅",
-                        ItemKind::Stop => "⏸️",
-                    };
-                    out.push_str(&format!("  {mark} {}\n", m.text));
-                    for d in item.documents {
-                        out.push_str(&format!("       📄 {} ({})\n", d.title, d.path));
-                    }
-                    if let Some(ask) = item.ask {
-                        let labels: Vec<&str> =
-                            ask.options.iter().map(|o| o.label.as_str()).collect();
-                        out.push_str(&format!("       [{}]\n", labels.join("] [")));
-                    }
-                    match (&item.settled, item.live, item.kind) {
-                        (Some(s), _, _) => out.push_str(&format!("       {s}\n")),
-                        (None, true, ItemKind::Result) => out.push_str("       [Close] [Reply]\n"),
-                        (None, true, ItemKind::Stop) => out.push_str("       [Resume] [Restart]\n"),
-                        _ => {}
-                    }
+            LineKind::Thinking => out.push_str("  …\n"),
+            LineKind::Task { card } => {
+                out.push_str(&format!(
+                    "  {} {} {}\n       {}\n",
+                    board::mark_emoji(card.mark),
+                    card.title,
+                    card.progress.short(),
+                    card.line
+                ));
+                for a in &card.artefacts {
+                    out.push_str(&format!("       [{}] {}\n", a.tag, a.name));
                 }
-                None => {
-                    out.push_str(&format!("  Agent: {}\n", m.text));
-                    if let Some(t) = e.task {
-                        let done = t.steps.iter().filter(|s| s.done).count();
-                        let progress = if t.steps.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" · {done} of {}", t.steps.len())
-                        };
-                        out.push_str(&format!(
-                            "       [{} {}{progress}]\n",
-                            state_emoji(t.state),
-                            t.title
-                        ));
-                    }
+                if let Some(t) = &card.turn {
+                    turn_text(&mut out, t);
                 }
-            },
+            }
+            LineKind::Schedule { title, detail, .. } => {
+                out.push_str(&format!("  Schedule: {title} ({detail})\n"));
+            }
+            LineKind::Offer {
+                text, channel_name, ..
+            } => out.push_str(&format!("  {text} [Do it in {channel_name}]\n")),
+            LineKind::Fresh { text, .. } | LineKind::Quiet { text, .. } => {
+                out.push_str(&format!("  -- {text}\n"));
+            }
         }
     }
-    flush(&mut out, &mut activity);
     out
 }
 
-/// The task's thread as the task view draws it, activity folded.
+fn feed_text(ws: &Workspace, channel_id: &str) -> String {
+    lines_text(&feed::lines(ws, channel_id, now(), &Zone::utc()))
+}
+
+/// The task's page as the task view draws it.
 fn thread_text(ws: &Workspace, task_id: &str) -> String {
-    let mut out = String::new();
-    for b in feed::thread(ws.messages(&Place::Task(task_id.into())), true, false) {
-        match b {
-            Block::Message(m) => {
-                let who = match m.author {
-                    Author::You => "You",
-                    Author::Coordinator => "Channel agent",
-                    Author::Worker => "Worker",
-                    Author::Activity => "·",
-                };
-                out.push_str(&format!("  {who}: {}\n", m.text));
-            }
-            Block::Activity { lines, .. } => {
-                out.push_str(&format!(
-                    "  ▸ Activity · {}\n",
-                    feed::activity_summary(lines.len())
-                ));
-                for l in lines {
-                    out.push_str(&format!("      · {}\n", l.text));
-                }
-            }
-        }
+    let Some(p) = feed::task_page(ws, task_id, now(), &Zone::utc()) else {
+        return String::new();
+    };
+    let mut out = format!("  {} in {}: {}\n  {}\n", p.title, p.channel, p.word, p.line);
+    for d in &p.decisions {
+        out.push_str(&format!("  {}: {}\n", d.answer, d.question));
     }
-    out
+    out + &lines_text(&p.messages)
 }
 
 fn checklist_text(t: &Task) -> String {
     if t.steps.is_empty() {
         return "  (no checklist shown)\n".into();
     }
-    let mut out = format!("  {}\n", feed::progress_label(t));
-    for (mark, text) in feed::checklist(t) {
-        out.push_str(&format!("  {} {text}\n", mark.glyph()));
+    let mut out = format!("  {}\n", board::Progress::of(t).short());
+    for s in feed::checklist(t) {
+        out.push_str(&format!("  {} {}\n", s.mark.glyph(), s.text));
     }
     out
 }
@@ -570,8 +563,7 @@ fn scenario(run: &mut Run) {
         // Show what the channel agent said and did instead, so a failure can be read.
         run.client.with_workspace(|ws| {
             println!("--- the channel's messages ---");
-            for e in feed::channel(ws, &ch.id) {
-                let m = e.message;
+            for m in ws.messages(&Place::Channel(ch.id.clone())) {
                 let text: String = m.text.chars().take(400).collect();
                 println!(
                     "{:?}{}: {}",
@@ -965,10 +957,7 @@ fn scenario(run: &mut Run) {
             })
         });
     run.record("archive and restore an empty group", r, |()| String::new());
-    println!(
-        "NOTE  delete: protocol v3 has no delete message for a group, channel or task \
-         (archive is the only way to put one away)"
-    );
+    context_and_chats(run, &ch.id, &tid);
 
     // ---- no session ids where the person reads ----------------------------------------------
     let r = run.client.with_workspace(|ws| {
@@ -1043,7 +1032,7 @@ fn scenario(run: &mut Run) {
         if let Some(t) = ws.task(&tid) {
             println!(
                 "\n=== Task: {} {} ({}) — checklist ===",
-                state_emoji(t.state),
+                board::mark_emoji(board::mark(t)),
                 t.title,
                 t.state.label()
             );
@@ -1062,4 +1051,134 @@ fn scenario(run: &mut Run) {
 fn short(id: &str) -> String {
     let n = id.chars().count();
     id.chars().skip(n.saturating_sub(8)).collect()
+}
+
+/// What v9.2 adds: the agent's memory, chats and schedules.
+fn context_and_chats(run: &mut Run, channel: &str, task: &str) {
+    let r = run
+        .send(ClientMessage::Pin {
+            channel_id: channel.into(),
+            kind: ContextKind::Task,
+            id: task.into(),
+            on: true,
+        })
+        .and_then(|()| {
+            run.wait("the pin", |ws| {
+                let c = &ws.channel(channel)?.context;
+                c.items
+                    .iter()
+                    .any(|i| i.pinned && i.id == task)
+                    .then_some(())
+            })
+        });
+    run.record("pin a task in the channel's context", r, |()| String::new());
+
+    let r = run
+        .send(ClientMessage::StartFresh {
+            channel_id: channel.into(),
+        })
+        .and_then(|()| {
+            run.wait("a fresh start", |ws| {
+                let c = &ws.channel(channel)?.context;
+                let kept = c.items.iter().all(|i| i.pinned) && !c.items.is_empty();
+                (kept && !c.checkpoints.is_empty()).then(|| c.checkpoints[0].id.clone())
+            })
+        });
+    let saved = run.record(
+        "start fresh: the pin stays and a checkpoint is saved first",
+        r,
+        |_| String::new(),
+    );
+    if let Some(checkpoint_id) = saved {
+        let r = run
+            .send(ClientMessage::GoBack {
+                channel_id: channel.into(),
+                checkpoint_id,
+            })
+            .and_then(|()| {
+                run.wait("the context of before", |ws| {
+                    let n = ws.channel(channel)?.context.items.len();
+                    (n > 1).then_some(n)
+                })
+            });
+        run.record("go back to the checkpoint", r, |n| {
+            format!("{n} things in the context")
+        });
+    }
+
+    let chat = "qe2e1".to_string();
+    let r = run
+        .send(ClientMessage::NewChat {
+            chat_id: chat.clone(),
+            text: "In one line: what goes in a day bag?".into(),
+            attachments: Vec::new(),
+        })
+        .and_then(|()| {
+            run.wait("the chat's answer", |ws| {
+                ws.messages(&Place::Channel(chat.clone()))
+                    .iter()
+                    .find(|m| m.author == Author::Coordinator && !m.step && !m.text.is_empty())
+                    .map(|m| m.text.clone())
+            })
+        })
+        .and_then(|t| {
+            let tasks = run
+                .client
+                .with_workspace(|ws| ws.tasks_in(&chat).count() + board::turns(ws, now()).len());
+            if tasks == 0 {
+                Ok(t)
+            } else {
+                Err("a chat made a task or a question".into())
+            }
+        });
+    run.record("a chat answers, with no task", r, |t| {
+        t.chars().take(80).collect()
+    });
+
+    let r = run
+        .send(ClientMessage::Delete {
+            channel_id: chat.clone(),
+        })
+        .and_then(|()| {
+            run.wait("the chat to go", |ws| {
+                (!ws.chats().iter().any(|c| c.id == chat)).then_some(())
+            })
+        })
+        .and_then(|()| {
+            run.send(ClientMessage::Undelete {
+                channel_id: chat.clone(),
+            })
+        })
+        .and_then(|()| {
+            run.wait("the chat to be back", |ws| {
+                ws.chats().iter().any(|c| c.id == chat).then_some(())
+            })
+        });
+    run.record("delete a chat and undo it", r, |()| String::new());
+
+    let r = run
+        .send(ClientMessage::SetSchedule {
+            schedule_id: None,
+            channel_id: channel.into(),
+            text: "Check the weather for the hills".into(),
+            rule: Rule::Weekdays { minute: 7 * 60 },
+            post: false,
+        })
+        .and_then(|()| {
+            run.wait("the schedule", |ws| {
+                ws.schedules
+                    .iter()
+                    .find(|s| s.channel_id == channel && s.on)
+                    .map(|s| s.id.clone())
+            })
+        })
+        .and_then(|id| {
+            run.send(ClientMessage::DeleteSchedule {
+                schedule_id: id.clone(),
+            })?;
+            run.wait("the schedule to go", |ws| {
+                ws.schedule(&id).is_none().then_some(())
+            })
+        });
+    run.record("make a schedule and remove it", r, |()| String::new());
 }

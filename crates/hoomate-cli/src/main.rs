@@ -5,8 +5,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use hoomate_client::{Client, Pairing, Status};
-use hoomate_core::Workspace;
-use hoomate_core::sidebar::{self, Badge, NodeId, RowKind, SidebarState};
+use hoomate_core::sidebar::{self, NodeId, RowKind, SidebarState};
+use hoomate_core::{Workspace, board};
 use hoomate_engine::Engine;
 use hoomate_engine::hoocode::HoocodeEngine;
 use hoomate_engine::scripted::ScriptedEngine;

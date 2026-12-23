@@ -17,6 +17,7 @@
 //! - [`nav`]: where the apps open, and Back and Forward.
 //! - [`panes`]: how wide the desktop's sidebar and side pane may be dragged.
 //! - [`shown`]: what the person sees of the agents' work: final answers only, or every step.
+//! - [`rich`]: an agent's words in a bubble: lists, bold, code and links.
 //! - [`document`]: a document open in the viewer: its title and where its text stands.
 //! - [`time`], [`words`]: short times, and the words both apps show for the same thing.
 //!
@@ -26,7 +27,6 @@ pub mod artefacts;
 pub mod ask;
 pub mod attach;
 pub mod board;
-pub mod bubble;
 pub mod choices;
 pub mod context;
 pub mod document;
@@ -35,6 +35,7 @@ pub mod nav;
 pub mod panes;
 pub mod places;
 pub mod reorganise;
+pub mod rich;
 pub mod shown;
 pub mod sidebar;
 pub mod time;
