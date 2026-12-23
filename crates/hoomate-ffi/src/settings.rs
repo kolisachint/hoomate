@@ -122,7 +122,7 @@ pub struct SettingsPage {
     pub name: String,
 }
 
-/// The Settings pages the phone shows, in order (the Mac also has General and Keyboard).
+/// The Settings pages the phone shows, in order (the Mac also has Keyboard).
 #[uniffi::export]
 pub fn phone_settings_pages() -> Vec<SettingsPage> {
     choices::SECTIONS

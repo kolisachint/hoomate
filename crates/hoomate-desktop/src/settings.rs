@@ -1457,7 +1457,7 @@ impl SettingsView {
         let d = cx.global::<DeviceSettings>().clone();
         div().child(self.group_box().child(self.row(
             "On open, show",
-            Some("Last channel opens the channel you had open, else Home."),
+            Some("Where you were opens the last channel or chat you had open, else Home."),
             self.segments(
                 "open-to",
                 OPEN_TO.iter().map(|o| o.to_string()).collect(),

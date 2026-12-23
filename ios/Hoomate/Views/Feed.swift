@@ -66,6 +66,14 @@ struct ChannelView: View {
             .onChange(of: nav.typing) { _, typing in
                 if typing, atEnd { reader.scrollTo("end", anchor: .bottom) }
             }
+            // The box grows with a found time, files or more lines: the last line stays above it.
+            .background {
+                GeometryReader { space in
+                    Color.clear.onChange(of: space.safeAreaInsets.bottom) { old, new in
+                        if new > old, atEnd { reader.scrollTo("end", anchor: .bottom) }
+                    }
+                }
+            }
         }
     }
 
