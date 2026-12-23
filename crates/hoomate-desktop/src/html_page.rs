@@ -10,9 +10,9 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{
-    Bounds, Context, EventEmitter, IntoElement, Pixels, Render, Window, canvas, div, prelude::*,
-};
+use gpui::{Context, EventEmitter, IntoElement, Render, Window, div, prelude::*};
+#[cfg(target_os = "macos")]
+use gpui::{Bounds, Pixels, canvas};
 
 /// What an HTML page tells the document viewer.
 #[derive(Clone, Debug, PartialEq, Eq)]
