@@ -29,7 +29,8 @@ use std::sync::mpsc::Sender;
 use hoomate_core::when::Zone;
 use hoomate_core::{attach, context};
 use hoomate_engine::{
-    ANSWER_ONLY, ASK_FIRST, DECLINE, EngineEvent, Role, TaskBrief, channel_key, channel_of, tools,
+    ANSWER_ONLY, APPROVE_TASK, ASK_FIRST, DECLINE, EngineEvent, Role, TaskBrief, channel_key,
+    channel_of, tools,
 };
 use hoomate_protocol::{
     Ask, AskKind, AskMode, Attachment, Author, Change, Channel, ClientMessage, ContextKind,
@@ -628,6 +629,22 @@ impl Host {
             }
             self.store.commit(Change::Message { place, message: m });
         }
+    }
+
+    /// Drops a channel's open ask and settles its item: the session behind it is going
+    /// (forgotten, archived, deleted…), so the ask can no longer be answered and must not
+    /// stay open, locking the person's typing behind a dead question.
+    pub(crate) fn drop_channel_ask(&mut self, channel_id: &str, settled: &str) {
+        if !self
+            .store
+            .ws
+            .channel(channel_id)
+            .is_some_and(|c| c.ask.is_some())
+        {
+            return;
+        }
+        self.change_channel(channel_id, |c| c.ask = None);
+        self.settle(&Place::Channel(channel_id.into()), None, settled);
     }
 
     /// Settles the newest open item in `place` that belongs to `task_id` (or to no task: the
@@ -1315,7 +1332,7 @@ impl Host {
         let Some(option) = ask.options.iter().find(|o| o.id == option_id) else {
             return;
         };
-        let chose = chose(&ask, option);
+        let chose = chose(&ask, option, false);
         self.activity(task_id, &chose);
         self.settle_task_item(&t, &chose);
         t.ask = None;
@@ -1338,7 +1355,7 @@ impl Host {
         let Some(option) = ask.options.iter().find(|o| o.id == option_id) else {
             return;
         };
-        let chose = chose(&ask, option);
+        let chose = chose(&ask, option, channel.chat);
         let id = channel.id.clone();
         self.change_channel(&id, |c| c.ask = None);
         self.settle(&Place::Channel(id.clone()), None, &chose);
@@ -1785,6 +1802,48 @@ impl Host {
                     let _ = place;
                     return;
                 }
+                // A channel holds one ask at a time. In a chat a second approval must not
+                // overwrite the open ask (hoocode would block for ever on the lost
+                // request): decline the new one and say so. A question replacing an open
+                // approval declines the old one first, so no engine request is left
+                // unanswered.
+                if channel.chat
+                    && let Some(open) = channel.ask.as_ref()
+                {
+                    if ask.kind == AskKind::Approval {
+                        self.engine(EngineCmd::Answer {
+                            task_id: task_id.clone(),
+                            ask_id: ask.id.clone(),
+                            option_id: DECLINE.into(),
+                        });
+                        self.say(
+                            place.clone(),
+                            Author::Activity,
+                            &format!(
+                                "Declined because another question is waiting: {}",
+                                ask.question
+                            ),
+                            None,
+                        );
+                        return;
+                    }
+                    if ask.kind == AskKind::Input && open.kind == AskKind::Approval {
+                        self.engine(EngineCmd::Answer {
+                            task_id: task_id.clone(),
+                            ask_id: open.id.clone(),
+                            option_id: DECLINE.into(),
+                        });
+                    }
+                }
+                let mut ask = ask;
+                if channel.chat {
+                    // "Approve for this task" is wrong in a chat; the id stays the same.
+                    for option in &mut ask.options {
+                        if option.id == APPROVE_TASK {
+                            option.label = "Approve for this chat".into();
+                        }
+                    }
+                }
                 self.alerts
                     .needs_you(&self.store.ws.settings.alerts, &channel.name, &ask.question);
                 self.settle(&place, None, "Moved on.");
@@ -1995,6 +2054,12 @@ impl Host {
                 self.change_channel(channel, |c| {
                     c.context.hand_over = c.session.is_none() && !c.context.items.is_empty();
                 });
+                // A failed engine call for the channel with an ask open means that ask can
+                // no longer be answered: an answer that fails has already taken the ask
+                // off the engine's book (or hoocode itself is unreachable), and a turn
+                // cannot be started while an ask is open (words go to the answer, or are
+                // refused), so the failure is never a fresh turn leaving the ask intact.
+                self.drop_channel_ask(channel, "The question ended.");
                 self.say(
                     Place::Channel(channel.to_string()),
                     Author::Activity,
@@ -2082,13 +2147,19 @@ fn task_folder_arg(arg: &str, home: Option<std::ffi::OsString>) -> Result<String
     Ok(shown.trim_end_matches('/').to_string())
 }
 
-/// The line an answered ask settles to: "You approved for this task." for an approval,
-/// "You chose Start a task." for a question.
-fn chose(ask: &hoomate_protocol::Ask, option: &hoomate_protocol::AskOption) -> String {
+/// The line an answered ask settles to: "You approved for this task." (or "…for this
+/// chat." in a chat) for an approval, "You chose Start a task." for a question.
+fn chose(ask: &hoomate_protocol::Ask, option: &hoomate_protocol::AskOption, chat: bool) -> String {
     if ask.kind == AskKind::Approval {
         match option.id.as_str() {
             hoomate_engine::APPROVE => return "You approved.".into(),
-            hoomate_engine::APPROVE_TASK => return "You approved for this task.".into(),
+            hoomate_engine::APPROVE_TASK => {
+                return if chat {
+                    "You approved for this chat.".into()
+                } else {
+                    "You approved for this task.".into()
+                };
+            }
             hoomate_engine::DECLINE => return "You declined.".into(),
             _ => {}
         }

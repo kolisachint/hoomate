@@ -940,6 +940,37 @@ impl Engine for HoocodeEngine {
     }
 
     fn forget(&mut self, task_id: &str) {
+        // A turn blocked on an open ask never ends on its own: hoocode is waiting for the
+        // answer. Interrupt it first, on a side thread: `Connection::request` waits up to
+        // its 60s timeout for hoocode's reply, and a notification would be ignored by
+        // hoocode, so the interrupt must be a request but must not block the engine. A
+        // failed or slow interrupt changes nothing: the drop below happens either way.
+        // Only a server already running is used; forgetting never starts one.
+        let interrupt = {
+            let b = lock(&self.book);
+            let waiting = b.asks.values().any(|o| o.task == task_id);
+            match (
+                waiting,
+                b.turns.get(task_id).cloned(),
+                b.threads.get(task_id).cloned(),
+            ) {
+                (true, Some(turn), Some((thread, folder))) => self
+                    .servers
+                    .get(&folder)
+                    .map(|s| (s.conn.clone(), thread, turn)),
+                _ => None,
+            }
+        };
+        if let Some((conn, thread, turn)) = interrupt {
+            let _ = std::thread::Builder::new()
+                .name("hoomate-interrupt-forgotten".into())
+                .spawn(move || {
+                    let _ = conn.request(
+                        "turn/interrupt",
+                        json!({"threadId": thread, "turnId": turn}),
+                    );
+                });
+        }
         lock(&self.book).drop_task(task_id);
     }
 
@@ -1257,17 +1288,7 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                         .unwrap_or("a command");
                     command_approval(&params, cmd)
                 }
-                "item/fileChange/requestApproval" => {
-                    let detail = match params.get("grantRoot").and_then(Value::as_str) {
-                        Some(root) => format!("Files under {root}"),
-                        None => format!("Files in {folder}"),
-                    };
-                    let question = match reason_of(&params) {
-                        Some(r) => format!("{r}: OK to change these files?"),
-                        None => "OK to change files in this channel's folder?".to_string(),
-                    };
-                    (question, detail)
-                }
+                "item/fileChange/requestApproval" => file_change_approval(&params, folder),
                 _ => return, // Unknown server requests are left unanswered by design: hoocode times them out.
             };
             let ask_id = {
@@ -1414,20 +1435,93 @@ fn command_approval(params: &Value, cmd: &str) -> (String, String) {
     (question, detail)
 }
 
+/// A file-change approval's question and detail. hoocode's own reason for a Write or Edit
+/// ("Allow: Write <path>") names the file: the question stays plain but names it, and the
+/// path itself is the detail. Any other reason keeps the agent's words as the question and
+/// the folder (or grant root) as the detail, as before.
+fn file_change_approval(params: &Value, folder: &str) -> (String, String) {
+    if let Some(path) = allow_path(params) {
+        return (format!("OK to change {}?", base_name(&path)), path);
+    }
+    let detail = match params.get("grantRoot").and_then(Value::as_str) {
+        Some(root) => format!("Files under {root}"),
+        None => format!("Files in {folder}"),
+    };
+    let question = match reason_of(params) {
+        Some(r) => format!("{r}: OK to change these files?"),
+        None => "OK to change files in this channel's folder?".to_string(),
+    };
+    (question, detail)
+}
+
+/// The path in an "Allow: Write <path>" / "Allow: Edit <path>" reason, if that is the
+/// reason and the path is a real one.
+fn allow_path(params: &Value) -> Option<String> {
+    let reason = params.get("reason").and_then(Value::as_str)?.trim();
+    let path = reason
+        .strip_prefix("Allow: Write ")
+        .or_else(|| reason.strip_prefix("Allow: Edit "))?
+        .trim();
+    (!path.is_empty() && path != "(unknown)").then(|| path.to_string())
+}
+
+/// A path's file name: what follows its last `/`.
+fn base_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
 /// The Image tool's approval: the command text is the detail, without the "$ " a shell
 /// command gets and without an "in <cwd>" line; the question names making or editing and
-/// shows the prompt, shortened to one line.
+/// shows the prompt, shortened to one line. An edit's source image is uploaded to a
+/// provider, and the question says so: the detail alone would hide it.
 fn image_approval(cmd: &str) -> (String, String) {
-    let base = if cmd.starts_with("Image edit") {
-        "OK to edit an image?"
-    } else {
-        "OK to make an image?"
-    };
-    let question = match image_prompt(cmd) {
-        Some(prompt) if !prompt.is_empty() => format!("{base} \"{prompt}\""),
-        _ => base.to_string(),
+    let prompt = image_prompt(cmd).filter(|p| !p.is_empty());
+    if cmd.starts_with("Image edit") {
+        let mut question = match image_source(cmd) {
+            Some((source, provider)) => {
+                let mut q = format!("OK to edit {}?", base_name(&source));
+                if let Some(provider) = provider {
+                    q.push_str(&format!(" It is uploaded to {provider}."));
+                }
+                q
+            }
+            None => "OK to edit an image?".to_string(),
+        };
+        if let Some(prompt) = prompt {
+            question.push_str(&format!(" \"{prompt}\""));
+        }
+        return (question, cmd.to_string());
+    }
+    let question = match prompt {
+        Some(prompt) => format!("OK to make an image? \"{prompt}\""),
+        None => "OK to make an image?".to_string(),
     };
     (question, cmd.to_string())
+}
+
+/// The source of an Image edit ("Source  <path>  (uploaded to <provider>)"), as the file
+/// and, when the line names one, the provider it is uploaded to.
+fn image_source(cmd: &str) -> Option<(String, Option<String>)> {
+    for line in cmd.lines() {
+        let Some(rest) = line.strip_prefix("Source") else {
+            continue;
+        };
+        if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let rest = rest.trim();
+        if rest.is_empty() {
+            return None;
+        }
+        return Some(match rest.rsplit_once("  (uploaded to ") {
+            Some((path, provider)) => (
+                path.trim().to_string(),
+                Some(provider.trim_end_matches(')').trim().to_string()),
+            ),
+            None => (rest.to_string(), None),
+        });
+    }
+    None
 }
 
 /// The prompt in an Image command ("Image create\nPrompt  a red kite\nModel ..."), as one
@@ -1584,11 +1678,22 @@ mod tests {
         assert_eq!(question, "OK to make an image? \"a red kite\"");
         assert_eq!(detail, create);
 
-        let edit = "Image edit\nSource  /w/old.png\nPrompt  a blue kite\nModel   x/y\nShape   1:1";
+        // hoocode's real order for an edit: Prompt, Source, Model, Shape; the source
+        // line names the provider it is uploaded to.
+        let edit = "Image edit\nPrompt  a blue kite\nSource  /w/photo.png  (uploaded to openai)\nModel   openai/x/y\nShape   1:1";
         let (question, detail) =
             super::command_approval(&json!({"reason": "hoocode tool `Image`"}), edit);
-        assert_eq!(question, "OK to edit an image? \"a blue kite\"");
+        assert_eq!(
+            question,
+            "OK to edit photo.png? It is uploaded to openai. \"a blue kite\""
+        );
         assert_eq!(detail, edit);
+
+        // An edit whose source names no provider just names the file.
+        let edit = "Image edit\nPrompt  a blue kite\nSource  /w/photo.png\nModel   x\nShape   1:1";
+        let (question, _) =
+            super::command_approval(&json!({"reason": "hoocode tool `Image`"}), edit);
+        assert_eq!(question, "OK to edit photo.png? \"a blue kite\"");
 
         // No prompt line: the plain question, and no cwd line in the detail.
         let (question, detail) = super::command_approval(
@@ -1636,6 +1741,33 @@ mod tests {
             "Image create\nPrompt  a red kite",
         );
         assert_eq!(question, "Make an image: OK to run a command for this?");
+    }
+
+    #[test]
+    fn a_file_change_approval_names_the_file() {
+        // hoocode's reason for a Write or an Edit is "Allow: Write <path>".
+        let (question, detail) = super::file_change_approval(
+            &json!({"reason": "Allow: Write /w/garden/hoo-config.json"}),
+            "/w/garden",
+        );
+        assert_eq!(question, "OK to change hoo-config.json?");
+        assert_eq!(detail, "/w/garden/hoo-config.json");
+        let (question, detail) = super::file_change_approval(
+            &json!({"reason": "Allow: Edit /w/garden/beds.md"}),
+            "/w/garden",
+        );
+        assert_eq!(question, "OK to change beds.md?");
+        assert_eq!(detail, "/w/garden/beds.md");
+
+        // Any other reason keeps today's wording, with the folder or grant root.
+        let (question, detail) =
+            super::file_change_approval(&json!({"reason": "Write seed-kits.md"}), "/w/garden");
+        assert_eq!(question, "Write seed-kits.md: OK to change these files?");
+        assert_eq!(detail, "Files in /w/garden");
+        let (question, detail) =
+            super::file_change_approval(&json!({"grantRoot": "/w"}), "/w/garden");
+        assert_eq!(question, "OK to change files in this channel's folder?");
+        assert_eq!(detail, "Files under /w");
     }
 
     #[test]
@@ -1953,6 +2085,45 @@ mod tests {
         assert_eq!(req["method"], "turn/steer");
         server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{"turnId":"u1"}}));
         replier.join().unwrap().1.unwrap();
+    }
+
+    #[test]
+    fn forgetting_a_turn_blocked_on_an_ask_interrupts_it() {
+        let (eng, events, servers) = engine();
+        let (mut eng, mut server) = running(eng, &events, &servers);
+        server.send(json!({"jsonrpc":"2.0","id":7,"method":"item/fileChange/requestApproval",
+            "params":{"threadId":"th1","turnId":"u1","itemId":"i2","startedAtMs":1,"reason":"Write a.md"}}));
+        let EngineEvent::Asks { ask, .. } = events.recv().unwrap() else {
+            panic!("expected an ask")
+        };
+        // Forgetting returns at once (the interrupt runs on a side thread) and asks
+        // hoocode to interrupt the blocked turn, without starting a new server.
+        eng.forget("t1");
+        assert!(servers.try_recv().is_err(), "forget started a server");
+        let req = server.next();
+        assert_eq!(req["method"], "turn/interrupt");
+        assert_eq!(req["params"]["threadId"], "th1");
+        assert_eq!(req["params"]["turnId"], "u1");
+        server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{}}));
+        // The turn's late end belongs to a forgotten thread: no event, and the ask is gone.
+        turn_ended(&mut server, "u1", "interrupted");
+        assert!(events.try_recv().is_err());
+        assert!(eng.answer("t1", &ask.id, APPROVE).is_err());
+    }
+
+    #[test]
+    fn forgetting_without_an_open_ask_sends_no_interrupt() {
+        let (eng, events, servers) = engine();
+        let (mut eng, mut server) = running(eng, &events, &servers);
+        eng.forget("t1");
+        // Nothing is written to the server: read on a side thread so the test can time out.
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let req = server.next();
+            let _ = tx.send(req);
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(400)).is_err());
+        assert!(servers.try_recv().is_err(), "forget started a server");
     }
 
     #[test]

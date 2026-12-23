@@ -117,23 +117,11 @@ impl Host {
         // Its turn went with it, and never says that it finished.
         self.offered.remove(channel_id);
         self.written.remove(&channel_key(channel_id));
-        let dropped = self
-            .store
-            .ws
-            .channel(channel_id)
-            .is_some_and(|c| c.ask.is_some());
+        self.drop_channel_ask(channel_id, "Dropped for a fresh start.");
         self.change_channel(channel_id, |c| {
             c.session = None;
-            c.ask = None;
             c.context.hand_over = !c.context.items.is_empty();
         });
-        if dropped {
-            self.settle(
-                &Place::Channel(channel_id.into()),
-                None,
-                "Dropped for a fresh start.",
-            );
-        }
     }
 
     /// Clears everything that is not pinned. A checkpoint is kept first, so Go back can undo it.
@@ -319,6 +307,9 @@ impl Host {
                 task_id: channel_key(channel_id),
             });
         }
+        // The forgotten session's ask can no longer be answered; a restored one (no
+        // Forget) keeps its ask.
+        let forgotten = since;
         self.change_channel(channel_id, |c| {
             let now = std::mem::replace(&mut c.context, b.context);
             let new: Vec<ContextItem> = now
@@ -335,6 +326,9 @@ impl Host {
                 c.session = b.session;
             }
         });
+        if forgotten {
+            self.drop_channel_ask(channel_id, "Dropped for a fresh start.");
+        }
         if let Some(id) = b.line {
             self.store.commit(Change::Gone {
                 channels: vec![],

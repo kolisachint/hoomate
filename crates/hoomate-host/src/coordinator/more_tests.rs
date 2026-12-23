@@ -566,6 +566,33 @@ fn a_task_takes_the_place_of_the_words_that_started_it() {
 // ---- artefacts --------------------------------------------------------------------------------
 
 #[test]
+fn asking_about_a_chat_artefact_during_its_approval_is_refused() {
+    let mut d = Desk::new("artefact-chat-approval");
+    let _ = d.chat("q1", "Draw a kite");
+    d.writes("q1", &channel_key("q1"), "kite.md", "# Kite", false);
+    d.answer("q1", "Here it is.");
+    let a = d.h.store.ws.artefacts[0].clone();
+    assert_eq!(a.task_id, None);
+    // The chat's agent is now waiting on an approval.
+    d.h.engine_event(EngineEvent::Asks {
+        task_id: channel_key("q1"),
+        ask: approval("a1"),
+    });
+    let before = feed(&d.h, "q1").len();
+    let reason = d.refused(ClientMessage::AskArtefact {
+        artefact_id: a.id.clone(),
+        text: "make it blue".into(),
+    });
+    assert_eq!(
+        reason,
+        "This chat is waiting for your approval. Answer it first, then reply."
+    );
+    assert_eq!(feed(&d.h, "q1").len(), before);
+    assert!(d.ch("q1").ask.is_some());
+    assert!(d.eng.try_recv().is_err());
+}
+
+#[test]
 fn a_result_is_new_until_it_is_seen() {
     let mut d = Desk::new("seen");
     let c = d.channel("Garden");

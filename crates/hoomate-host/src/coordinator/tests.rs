@@ -403,6 +403,17 @@ fn a_chats_approval_goes_to_the_person() {
             .map(|a| a.id.as_str()),
         Some("a1")
     );
+    // "Approve for this task" is relabelled for a chat, keeping its id.
+    let stored = h.store.ws.channel("q1").unwrap().ask.clone().unwrap();
+    assert_eq!(
+        stored
+            .options
+            .iter()
+            .find(|o| o.id == hoomate_engine::APPROVE_TASK)
+            .unwrap()
+            .label,
+        "Approve for this chat"
+    );
     let item = feed(&h, "q1").last().unwrap().clone();
     assert_eq!(item.id, item_id);
     assert_eq!(item.text, "Change these files?");
@@ -499,6 +510,226 @@ fn words_typed_during_a_chats_approval_are_refused_and_nothing_is_posted() {
     );
     assert!(h.store.ws.channel("q1").unwrap().ask.is_none());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_second_chat_approval_is_declined_because_one_is_waiting() {
+    let (mut h, eng) = host();
+    let _item_id = chat_waiting_on_approval(&mut h, &eng);
+    let before = feed(&h, "q1").len();
+    let mut second = approval("a2");
+    second.question = "OK to make an image?".into();
+    h.engine_event(EngineEvent::Asks {
+        task_id: channel_key("q1"),
+        ask: second,
+    });
+    // The new approval is declined at once; the open ask is untouched.
+    assert_eq!(
+        eng.try_recv().unwrap(),
+        EngineCmd::Answer {
+            task_id: channel_key("q1"),
+            ask_id: "a2".into(),
+            option_id: DECLINE.into()
+        }
+    );
+    assert_eq!(
+        h.store.ws.channel("q1").unwrap().ask.as_ref().unwrap().id,
+        "a1"
+    );
+    let f = feed(&h, "q1");
+    assert_eq!(f.len(), before + 1);
+    let line = f.last().unwrap();
+    assert_eq!(line.author, Author::Activity);
+    assert!(
+        line.text.contains("another question is waiting"),
+        "{}",
+        line.text
+    );
+    assert!(line.text.contains("OK to make an image?"), "{}", line.text);
+}
+
+#[test]
+fn a_chat_question_declines_the_approval_it_replaces() {
+    let (mut h, eng) = host();
+    let _item_id = chat_waiting_on_approval(&mut h, &eng);
+    h.engine_event(EngineEvent::Asks {
+        task_id: channel_key("q1"),
+        ask: Ask {
+            id: "q2".into(),
+            kind: AskKind::Input,
+            question: "Which kite?".into(),
+            detail: String::new(),
+            options: vec![choice("o0", "Red", OptionStyle::Primary)],
+        },
+    });
+    // The old approval is declined before the question takes its place.
+    assert_eq!(
+        eng.try_recv().unwrap(),
+        EngineCmd::Answer {
+            task_id: channel_key("q1"),
+            ask_id: "a1".into(),
+            option_id: DECLINE.into()
+        }
+    );
+    assert_eq!(
+        h.store.ws.channel("q1").unwrap().ask.as_ref().unwrap().id,
+        "q2"
+    );
+    let fi = feed(&h, "q1").last().unwrap().item.clone().unwrap();
+    assert_eq!(fi.ask_id.as_deref(), Some("q2"));
+}
+
+#[test]
+fn approve_for_this_chat_settles_as_for_this_chat() {
+    let (mut h, eng) = host();
+    let item_id = chat_waiting_on_approval(&mut h, &eng);
+    h.client(ClientMessage::AnswerChannel {
+        channel_id: "q1".into(),
+        ask_id: "a1".into(),
+        option_id: hoomate_engine::APPROVE_TASK.into(),
+    });
+    assert_eq!(
+        eng.try_recv().unwrap(),
+        EngineCmd::Answer {
+            task_id: channel_key("q1"),
+            ask_id: "a1".into(),
+            option_id: hoomate_engine::APPROVE_TASK.into()
+        }
+    );
+    let settled = feed(&h, "q1")
+        .into_iter()
+        .find(|m| m.id == item_id)
+        .unwrap();
+    assert_eq!(
+        settled.item.unwrap().settled.as_deref(),
+        Some("You approved for this chat.")
+    );
+}
+
+#[test]
+fn a_reply_during_a_task_approval_is_refused_and_nothing_is_posted() {
+    let (mut h, eng, dir) = host_on_disk("reply-approval-refused");
+    let c = home(&h);
+    ask(&mut h, &c, "/task Plan the trip");
+    let id = h.store.ws.tasks()[0].id.clone();
+    let _ = turn(&eng);
+    h.engine_event(EngineEvent::Asks {
+        task_id: id.clone(),
+        ask: approval("ask1"),
+    });
+    let folder = h.store.ws.channel(&c).unwrap().folder.clone();
+    let feed_before = feed(&h, &c).len();
+    let thread_before = h.store.ws.messages(&Place::Task(id.clone())).len();
+    let reason = refusal(h.client(ClientMessage::Reply {
+        task_id: id.clone(),
+        text: "make it blue".into(),
+        attachments: vec![file("kite.png", b"png")],
+    }));
+    assert_eq!(
+        reason,
+        "Plan the trip is waiting for your approval. Answer it first, then reply."
+    );
+    assert_eq!(feed(&h, &c).len(), feed_before);
+    assert_eq!(
+        h.store.ws.messages(&Place::Task(id.clone())).len(),
+        thread_before
+    );
+    assert!(h.store.ws.task(&id).unwrap().ask.is_some());
+    assert!(eng.try_recv().is_err());
+    assert!(
+        !std::path::Path::new(&folder)
+            .join("attachments/kite.png")
+            .exists()
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_forgotten_chats_ask_is_dropped_not_left_locking_typing() {
+    // Deleting a chat forgets its session: its ask goes with it, settled.
+    let (mut h, eng) = host();
+    let item_id = chat_waiting_on_approval(&mut h, &eng);
+    h.client(ClientMessage::Delete {
+        channel_id: "q1".into(),
+    });
+    assert_eq!(
+        eng.try_recv().unwrap(),
+        EngineCmd::Forget {
+            task_id: channel_key("q1")
+        }
+    );
+    assert!(h.store.ws.channel("q1").unwrap().ask.is_none());
+    let settled = feed(&h, "q1")
+        .into_iter()
+        .find(|m| m.id == item_id)
+        .unwrap();
+    assert_eq!(
+        settled.item.unwrap().settled.as_deref(),
+        Some("This channel was deleted.")
+    );
+    // Brought back (Undo), the chat takes words again instead of refusing them.
+    h.client(ClientMessage::Undelete {
+        channel_id: "q1".into(),
+    });
+    ask(&mut h, "q1", "hello again");
+    assert_eq!(turn(&eng).task_id, channel_key("q1"));
+}
+
+#[test]
+fn an_engine_failure_drops_a_chats_unanswerable_ask() {
+    let (mut h, eng) = host();
+    let item_id = chat_waiting_on_approval(&mut h, &eng);
+    h.engine_failed(&channel_key("q1"), "hoocode is not installed");
+    assert!(eng.try_recv().is_err());
+    assert!(h.store.ws.channel("q1").unwrap().ask.is_none());
+    let settled = feed(&h, "q1")
+        .into_iter()
+        .find(|m| m.id == item_id)
+        .unwrap();
+    assert_eq!(
+        settled.item.unwrap().settled.as_deref(),
+        Some("The question ended.")
+    );
+    // Typing is not locked behind the dead ask.
+    ask(&mut h, "q1", "hello again");
+    assert_eq!(turn(&eng).task_id, channel_key("q1"));
+}
+
+#[test]
+fn archiving_a_channel_drops_its_ask() {
+    let (mut h, eng) = host();
+    add(&mut h, "Personal", "Garden plan");
+    let c = h.store.ws.channels.last().unwrap().id.clone();
+    h.engine_event(EngineEvent::Asks {
+        task_id: channel_key(&c),
+        ask: Ask {
+            id: "q1".into(),
+            kind: AskKind::Input,
+            question: "Which city?".into(),
+            detail: String::new(),
+            options: vec![choice("o0", "Goa", OptionStyle::Primary)],
+        },
+    });
+    let item_id = feed(&h, &c).last().unwrap().id.clone();
+    let mut edit = h.store.ws.channel(&c).unwrap().clone();
+    edit.archived = true;
+    assert_eq!(
+        h.client(ClientMessage::EditChannel {
+            channel: Box::new(edit)
+        }),
+        None
+    );
+    assert!(eng.try_iter().any(|cmd| cmd
+        == EngineCmd::Forget {
+            task_id: channel_key(&c)
+        }));
+    let archived = h.store.ws.channel(&c).unwrap();
+    assert!(archived.archived && archived.ask.is_none());
+    let settled = feed(&h, &c).into_iter().find(|m| m.id == item_id).unwrap();
+    assert_eq!(
+        settled.item.unwrap().settled.as_deref(),
+        Some("The session was closed.")
+    );
 }
 
 fn choice(id: &str, label: &str, style: OptionStyle) -> AskOption {
