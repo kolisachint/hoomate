@@ -1142,9 +1142,10 @@ fn context_and_chats(run: &mut Run, channel: &str, task: &str) {
             })
         })
         .and_then(|t| {
-            let tasks = run
-                .client
-                .with_workspace(|ws| ws.tasks_in(&chat).count() + board::turns(ws, now()).len());
+            let tasks = run.client.with_workspace(|ws| {
+                let turns = board::turns(ws, now());
+                ws.tasks_in(&chat).count() + turns.iter().filter(|t| t.channel_id == chat).count()
+            });
             if tasks == 0 {
                 Ok(t)
             } else {
