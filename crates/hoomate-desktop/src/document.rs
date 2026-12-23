@@ -14,6 +14,7 @@ use hoomate_core::document::{DocState, OpenDocument};
 use inkuno_markdown::picture::{Picture, PictureSource};
 use inkuno_markdown::reader::{Mode, Reader};
 
+use crate::html_page::{HtmlPage, HtmlPageEvent, PageKey};
 use crate::theme::Theme;
 
 gpui::actions!(
@@ -93,6 +94,14 @@ pub struct DocumentView {
     /// The open picture, drawn by Inkuno's picture viewer (fit, zoom, pan, caption), made once
     /// from its bytes (a picture the person sent, say). None when the bytes are no picture.
     picture: Option<Entity<Picture>>,
+    /// The folder the open file is served from (its channel folder, or the folder its artefact
+    /// is kept in): an HTML page's webview reads only inside it. Empty when unknown.
+    root: String,
+    /// An HTML page shown as it is, in Inkuno's webview, over the reader's area. Built when
+    /// the page's text arrives; `page_failed` once building it failed (then: its text instead).
+    page: Option<Entity<HtmlPage>>,
+    page_failed: bool,
+    _page_sub: Option<gpui::Subscription>,
     theme: Theme,
     /// The ⌘+ / ⌘− scale the reader was last drawn at.
     zoom: f32,
@@ -108,7 +117,7 @@ impl Focusable for DocumentView {
 }
 
 impl DocumentView {
-    pub fn new(doc: OpenDocument, theme: Theme, cx: &mut Context<Self>) -> Self {
+    pub fn new(doc: OpenDocument, theme: Theme, root: String, cx: &mut Context<Self>) -> Self {
         let zoom = zoom_of(cx);
         let reader = cx.new(|cx| Reader::new(inkuno_theme(theme, zoom), cx));
         let mut this = DocumentView {
@@ -117,19 +126,38 @@ impl DocumentView {
             outline: true,
             forced_source: false,
             picture: None,
+            root: String::new(),
+            page: None,
+            page_failed: false,
+            _page_sub: None,
             theme,
             zoom,
             focus: cx.focus_handle(),
         };
-        this.open(doc, cx);
+        this.open(doc, root, cx);
         this
     }
 
-    /// Shows another document (or the same one again, read afresh).
-    pub fn open(&mut self, doc: OpenDocument, cx: &mut Context<Self>) {
+    /// Shows another document (or the same one again, read afresh). `root` is the folder it is
+    /// served from, for an HTML page's webview.
+    pub fn open(&mut self, doc: OpenDocument, root: String, cx: &mut Context<Self>) {
+        self.root = root;
         self.doc = doc;
         let state = self.doc.state.clone();
         self.answer(state, cx);
+    }
+
+    /// Hides the open page's webview. The app calls this before each frame; a page whose area
+    /// is drawn is placed and shown again at its paint.
+    pub fn hide_page(&self, cx: &gpui::App) {
+        if let Some(page) = &self.page {
+            page.read(cx).hide();
+        }
+    }
+
+    /// Whether an HTML page is shown as it is (not as its text).
+    pub fn shows_page(&self, cx: &gpui::App) -> bool {
+        !self.page_failed && self.page.as_ref().is_some_and(|p| !p.read(cx).failed())
     }
 
     /// The host's answer for the open document.
@@ -152,6 +180,7 @@ impl DocumentView {
                 }),
             _ => None,
         };
+        self.settle_page(&state, cx);
         if let DocState::Ready { text } = &state {
             // Markdown, or an HTML page turned into Markdown, reads as a page.
             let markdown = hoomate_core::document::reads_as_page(&self.doc.path);
@@ -171,6 +200,60 @@ impl DocumentView {
         }
         self.doc.state = state;
         cx.notify();
+    }
+
+    /// Shows an HTML page as it is when there is a webview for it: builds the page for the open
+    /// file (or drops the last one when this answer is no page). A page that cannot be built —
+    /// no webview here, or the file is not on this machine under `root` — is marked failed and
+    /// the text below is shown instead, as Markdown.
+    fn settle_page(&mut self, state: &DocState, cx: &mut Context<Self>) {
+        let html = matches!(state, DocState::Ready { .. })
+            && hoomate_core::document::is_html(&self.doc.path);
+        if !html || self.root.is_empty() {
+            self.page = None;
+            self._page_sub = None;
+            self.page_failed = false;
+            return;
+        }
+        let file = if std::path::Path::new(&self.doc.path).is_absolute() {
+            self.doc.path.clone()
+        } else {
+            format!("{}/{}", self.root.trim_end_matches('/'), self.doc.path)
+        };
+        if self
+            .page
+            .as_ref()
+            .is_some_and(|p| p.read(cx).path() == std::path::Path::new(&file))
+        {
+            return;
+        }
+        self.page_failed = false;
+        let page = cx.new(|_| {
+            HtmlPage::new(
+                std::path::Path::new(&file),
+                std::path::Path::new(&self.root),
+            )
+        });
+        self._page_sub = Some(
+            cx.subscribe(&page, |this, _, e: &HtmlPageEvent, cx| match e {
+                // No webview for this page: the reader below shows its text as Markdown instead.
+                HtmlPageEvent::Failed => {
+                    this.page_failed = true;
+                    cx.notify();
+                }
+                // The page handed the keys back (Escape): give the app's window the keyboard again.
+                HtmlPageEvent::Keys(PageKey::Focus) => {
+                    if let Some(page) = &this.page {
+                        page.update(cx, |p, _| p.focus_parent());
+                    }
+                }
+                HtmlPageEvent::Keys(PageKey::Key(_)) => {}
+            }),
+        );
+        if page.read(cx).failed() {
+            self.page_failed = true;
+        }
+        self.page = Some(page);
     }
 
     pub fn mode(&self, cx: &gpui::App) -> Mode {
@@ -232,6 +315,10 @@ impl DocumentView {
         let state = std::mem::replace(&mut self.doc.state, DocState::Loading);
         self.doc = OpenDocument::new(channel, path);
         self.doc.state = state;
+        // The page was the old file's; the re-read answer builds the new one's.
+        self.page = None;
+        self._page_sub = None;
+        self.page_failed = false;
     }
 
     /// The text's focus: with it, copy and the arrows work there.
@@ -331,6 +418,12 @@ impl Render for DocumentView {
                 )
                 .child(div().text_color(t.muted).child(reason.clone()))
                 .into_any_element(),
+            DocState::Ready { .. } if self.shows_page(cx) => div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(self.page.clone().unwrap())
+                .into_any_element(),
             DocState::Ready { .. } => div()
                 .flex()
                 .size_full()
@@ -376,7 +469,7 @@ mod tests {
     ) -> (Entity<DocumentView>, &'a mut VisualTestContext) {
         cx.update(inkuno_ui::assets::init_fonts);
         let doc = OpenDocument::new("c", path);
-        cx.add_window_view(|_, cx| DocumentView::new(doc, Theme::light(), cx))
+        cx.add_window_view(|_, cx| DocumentView::new(doc, Theme::light(), String::new(), cx))
     }
 
     fn draw(cx: &mut VisualTestContext) {
@@ -461,6 +554,58 @@ mod tests {
             assert!(v.picture.is_none());
         });
         draw(cx);
+    }
+
+    #[gpui::test]
+    fn an_html_page_with_no_webview_shows_its_text_as_a_page(cx: &mut TestAppContext) {
+        // No folder to serve it from (or the file is not on this machine): the reader draws
+        // the page's text as Markdown, as before.
+        let (view, cx) = view(cx, "report.html");
+        view.update(cx, |v, cx| {
+            v.answer(
+                DocState::Ready {
+                    text: "<h1>Kites</h1><p>Three <b>fit</b>.</p>".into(),
+                },
+                cx,
+            );
+            assert!(v.page.is_none());
+            assert!(!v.shows_page(cx));
+            assert_eq!(v.mode(cx), Mode::Read);
+        });
+        draw(cx);
+    }
+
+    #[gpui::test]
+    fn an_html_page_whose_file_is_not_here_falls_back_to_its_text(cx: &mut TestAppContext) {
+        cx.update(inkuno_ui::assets::init_fonts);
+        let missing = std::env::temp_dir().join(format!("hoomate-no-page-{}", std::process::id()));
+        let doc = OpenDocument::new("c", "report.html");
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            DocumentView::new(
+                doc,
+                Theme::light(),
+                missing.to_string_lossy().into_owned(),
+                cx,
+            )
+        });
+        view.update(cx, |v, cx| {
+            v.answer(
+                DocState::Ready {
+                    text: "<h1>Kites</h1>".into(),
+                },
+                cx,
+            );
+        });
+        draw(cx);
+        draw(cx);
+        view.read_with(cx, |v, cx| {
+            // In the test window the native webview cannot be built for a missing file (and
+            // on Linux there is none at all): the failure is noted and the text drawn instead.
+            assert!(v.page_failed, "the missing page must fall back");
+            assert!(!v.shows_page(cx));
+            assert_eq!(v.mode(cx), Mode::Read);
+            assert!(v.page.is_some());
+        });
     }
 
     /// A 1×1 PNG.

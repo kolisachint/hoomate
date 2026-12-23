@@ -507,13 +507,22 @@ impl Hoomate {
             this.connect(p);
         }
         window.focus(&this.focus, cx);
-        // The client runs on its own thread; the window looks at it ten times a second.
+        // The client runs on its own thread; the window looks at it ten times a second. A poll
+        // that found something new also refreshes the window: marking the view changed alone
+        // does not always schedule the next frame, and the feed would wait for the next key.
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(100))
                     .await;
-                if this.update(cx, |this, cx| this.poll(cx)).is_err() {
+                let done = this.update_in(cx, |this, window, cx| {
+                    let changed = this.poll(cx);
+                    if changed {
+                        window.refresh();
+                    }
+                    changed
+                });
+                if done.is_err() {
                     break;
                 }
             }
@@ -555,9 +564,14 @@ impl Hoomate {
             p,
             format!("hoomate-desktop {} ({os})", env!("CARGO_PKG_VERSION")),
             Box::new(move |e| {
-                // Answers to a document this window opened wait here for `poll`; the Settings
-                // window keeps what it needs of the rest.
-                if matches!(e, Event::Document { .. } | Event::DocumentRefused { .. }) {
+                // Answers to a document this window opened, and every workspace change, wait
+                // here for `poll`: a `Changed` makes the next poll repaint all open views even
+                // when nothing else noticed (see `answer_documents`). The Settings window keeps
+                // what it needs of the rest.
+                if matches!(
+                    e,
+                    Event::Document { .. } | Event::DocumentRefused { .. } | Event::Changed
+                ) {
                     if let Ok(mut inbox) = inbox.lock() {
                         inbox.push(e);
                     }
@@ -587,16 +601,18 @@ impl Hoomate {
         cx.notify();
     }
 
-    fn poll(&mut self, cx: &mut Context<Self>) {
-        self.answer_documents(cx);
-        let mut changed = self.org.drop_old_notices();
+    /// Looks at the client and the inbox; `true` when anything changed and the window should
+    /// be drawn again (the caller also refreshes it: see the spawn in `new`).
+    fn poll(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut changed = self.answer_documents(cx);
+        changed |= self.org.drop_old_notices();
         // "5m" and the time of the next schedule move on by themselves.
         changed |= self.drawn_at.elapsed() > Duration::from_secs(20);
         let Some(client) = &self.client else {
             if changed {
                 cx.notify();
             }
-            return;
+            return changed;
         };
         let status = client.status();
         changed |= status != self.status;
@@ -627,6 +643,7 @@ impl Hoomate {
         if changed {
             cx.notify();
         }
+        changed
     }
 
     /// Whether the open feed grew while its end was on screen: then it follows.
@@ -1030,14 +1047,28 @@ impl Hoomate {
                 reason: "hoomate is not connected to the host right now".into(),
             };
         }
+        // The folder an HTML page is served from: where its artefact is kept, else its
+        // channel's folder. The webview reads only inside it; without one the text is shown.
+        let root = match &what {
+            Full::Artefact(id) => self
+                .ws
+                .artefact(id)
+                .map(|a| hoomate_core::artefacts::folder_of(&self.ws, a))
+                .unwrap_or_default(),
+            _ => self
+                .ws
+                .channel(&channel)
+                .map(|c| c.folder.clone())
+                .unwrap_or_default(),
+        };
         let view = match &self.viewer {
             Some(v) => {
-                v.view.update(cx, |v, cx| v.open(doc, cx));
+                v.view.update(cx, |v, cx| v.open(doc, root, cx));
                 v.view.clone()
             }
             None => {
                 let theme = self.theme;
-                let view = cx.new(|cx| DocumentView::new(doc, theme, cx));
+                let view = cx.new(|cx| DocumentView::new(doc, theme, root, cx));
                 cx.subscribe_in(
                     &view,
                     window,
@@ -1090,13 +1121,19 @@ impl Hoomate {
         }
     }
 
-    /// Gives the open document the host's answer (its text, or why it could not be read).
-    fn answer_documents(&mut self, cx: &mut Context<Self>) {
+    /// Drains the client's inbox: answers for the open document, and `true` when the workspace
+    /// changed since the last look (the listener queues every `Event::Changed` here).
+    fn answer_documents(&mut self, cx: &mut Context<Self>) -> bool {
         let events = match self.inbox.lock() {
             Ok(mut inbox) => std::mem::take(&mut *inbox),
-            Err(_) => return,
+            Err(_) => return false,
         };
+        let mut changed = false;
         for e in events {
+            if matches!(e, Event::Changed) {
+                changed = true;
+                continue;
+            }
             let (channel_id, path, state) = match e {
                 Event::Document {
                     channel_id,
@@ -1137,6 +1174,7 @@ impl Hoomate {
                 }
             });
         }
+        changed
     }
 
     fn spot(&self) -> Spot {
@@ -1590,6 +1628,11 @@ impl Render for Hoomate {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         window.set_rem_size(cx.global::<DeviceSettings>().rem());
+        // A page's webview covers whatever is drawn under it: hide it before this frame; its
+        // own paint (when the viewer is drawn) places and shows it again.
+        if let Some(v) = &self.viewer {
+            v.view.read(cx).hide_page(cx);
+        }
         let needs_pairing = self.client.is_none()
             || (matches!(self.status, Status::Refused { .. }) && self.ws.workstation.is_none());
         self.settle(cx);

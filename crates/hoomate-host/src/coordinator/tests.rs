@@ -1637,6 +1637,52 @@ fn file(name: &str, bytes: &[u8]) -> Attachment {
 }
 
 #[test]
+fn a_picture_made_outside_the_folder_is_copied_in_and_kept() {
+    let (mut h, _eng, dir) = host_on_disk("made-pictures");
+    let c = home(&h);
+    let folder = h.store.ws.channel(&c).unwrap().folder.clone();
+    let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
+    // The Image tool's place: a session images folder outside the channel.
+    let outside = dir.join("images");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("img-3.png"), &png).unwrap();
+    std::fs::write(outside.join("fake.png"), b"just words").unwrap();
+    std::fs::write(format!("{folder}/kite.png"), &png).unwrap();
+    let doc = |path: &str| Document {
+        path: path.into(),
+        kind: "image".into(),
+        title: "img-3.png".into(),
+    };
+    let made = h.made(
+        &c,
+        None,
+        vec![
+            doc(outside.join("img-3.png").to_str().unwrap()),
+            doc("kite.png"),
+            doc(outside.join("fake.png").to_str().unwrap()),
+        ],
+        false,
+    );
+    let paths: Vec<&str> = made.iter().map(|d| d.path.as_str()).collect();
+    assert_eq!(paths, ["attachments/img-3.png", "kite.png"]);
+    assert_eq!(
+        std::fs::read(format!("{folder}/attachments/img-3.png")).unwrap(),
+        png
+    );
+    assert!(hoomate_core::artefacts::by_path(&h.store.ws, &c, "attachments/img-3.png").is_some());
+    assert!(hoomate_core::artefacts::by_path(&h.store.ws, &c, "kite.png").is_some());
+    // The same picture made again takes the next free name in attachments/.
+    let made = h.made(
+        &c,
+        None,
+        vec![doc(outside.join("img-3.png").to_str().unwrap())],
+        false,
+    );
+    assert_eq!(made[0].path, "attachments/img-3 2.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn files_sent_in_a_channel_are_saved_and_named_to_the_agent() {
     let (mut h, eng, dir) = host_on_disk("attach-channel");
     let c = home(&h);

@@ -28,6 +28,10 @@ serde_json.workspace = true
 inkuno-markdown.workspace = true
 inkuno-ui.workspace = true
 inkuno-logic.workspace = true
+# HTML pages as they are, in Inkuno's webview: only macOS can embed one in a GPUI window;
+# elsewhere the reader falls back to the page's text as Markdown (see `html_page`).
+[target.'cfg(target_os = "macos")'.dependencies]
+inkuno-view.workspace = true
 unicode-segmentation = "1.13.3"
 
 [dev-dependencies]

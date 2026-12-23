@@ -104,11 +104,64 @@ impl Host {
         let docs: Vec<Document> = docs
             .into_iter()
             .filter(|d| chosen || artefacts::worth_keeping(&d.path))
+            .filter_map(|d| self.copy_picture(channel_id, d))
             .collect();
         for d in &docs {
             self.keep(channel_id, &d.path, task_id, false, at);
         }
         docs
+    }
+
+    /// A picture made outside the channel folder (the Image tool saves in the session's images
+    /// folder) is copied into the folder, under `attachments/`, and named there, so it can be
+    /// opened and kept like every other artefact. A picture already in the folder is left as it
+    /// is; one that is no picture, or too big to keep, is left out altogether.
+    fn copy_picture(&self, channel_id: &str, doc: Document) -> Option<Document> {
+        if FileKind::of(&doc.path) != FileKind::Picture {
+            return Some(doc);
+        }
+        let folder = self
+            .store
+            .ws
+            .channel(channel_id)
+            .map(|c| c.folder.clone())
+            .unwrap_or_default();
+        if folder.is_empty() {
+            return Some(doc);
+        }
+        let root = Path::new(&folder);
+        let src = if Path::new(&doc.path).is_absolute() {
+            PathBuf::from(&doc.path)
+        } else {
+            root.join(&doc.path)
+        };
+        if let (Ok(inside_root), Ok(file)) =
+            (std::fs::canonicalize(root), std::fs::canonicalize(&src))
+            && file.starts_with(&inside_root)
+        {
+            return Some(doc);
+        }
+        if !Path::new(&doc.path).is_absolute() {
+            // A relative path the folder does not hold: keep the row as it was kept before.
+            return Some(doc);
+        }
+        let meta = std::fs::metadata(&src).ok()?;
+        if !meta.is_file() || meta.len() > attach::MAX_BYTES as u64 {
+            return None;
+        }
+        let bytes = std::fs::read(&src).ok()?;
+        if attach::is_picture(&doc.path) && attach::picture_kind(&bytes).is_none() {
+            return None;
+        }
+        let rel = attach::place(&document::file_name(&doc.path), |p| root.join(p).exists());
+        let dir = root.join(attach::FOLDER);
+        std::fs::create_dir_all(&dir).ok()?;
+        std::fs::write(root.join(&rel), &bytes).ok()?;
+        Some(Document {
+            path: rel.clone(),
+            title: document::file_name(&rel),
+            ..doc
+        })
     }
 
     pub(super) fn sent_by_you(&mut self, channel_id: &str, files: &[String]) {

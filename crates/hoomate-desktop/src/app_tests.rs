@@ -323,6 +323,22 @@ fn ask_or_find_finds_and_opens(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_changed_from_the_host_repaints_without_a_key(cx: &mut TestAppContext) {
+    let (app, cx) = window(cx);
+    // The client's thread queues every workspace change for the next poll.
+    app.update(cx, |a, _| {
+        a.inbox.lock().unwrap().push(hoomate_client::Event::Changed);
+    });
+    // That poll reports the change (so its caller refreshes the window), with no key pressed.
+    let changed = app.update(cx, |a, cx| a.poll(cx));
+    assert!(changed);
+    draw(cx);
+    // Drained: the next poll has nothing to say until the host speaks again (or 20 s pass).
+    let changed = app.update(cx, |a, cx| a.poll(cx));
+    assert!(!changed);
+}
+
+#[gpui::test]
 fn small_and_dark_windows_draw(cx: &mut TestAppContext) {
     let (app, cx) = window(cx);
     app.update(cx, |a, cx| a.set_theme(Theme::dark(), cx));

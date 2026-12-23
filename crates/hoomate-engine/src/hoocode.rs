@@ -1394,8 +1394,164 @@ fn written(item: &Value) -> Option<(Vec<Document>, bool)> {
                 .collect();
             (!files.is_empty()).then_some((files, false))
         }
+        // The Image tool's picture: hoocode saves it in the session's images folder and the
+        // finished call's text names where ("img-3 done. Saved to <path> (…)"). The host copies
+        // it into the channel folder and keeps it as a picture artefact.
+        "dynamicToolCall" if item.get("tool").and_then(Value::as_str) == Some("Image") => {
+            (item.get("status").and_then(Value::as_str) == Some("completed")
+                && item.get("success").and_then(Value::as_bool) != Some(false))
+            .then(|| {
+                let texts: Vec<&str> = item
+                    .get("contentItems")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|i| i.get("text").and_then(Value::as_str))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                texts
+                    .iter()
+                    .find_map(|t| saved_image_path(t))
+                    .map(|path| (vec![doc(path, "image".into(), String::new())], false))
+            })
+            .flatten()
+        }
+        "commandExecution" if item.get("status").and_then(Value::as_str) == Some("completed") => {
+            let cmd = str_of(item, "command");
+            let output = str_of(item, "aggregatedOutput");
+            if cmd.trim_start().starts_with("Image ")
+                && let Some(path) = saved_image_path(&output)
+            {
+                return Some((vec![doc(path, "image".into(), String::new())], false));
+            }
+            let cwd = str_of(item, "cwd");
+            let files: Vec<Document> = copied_pictures(&cmd, &cwd)
+                .into_iter()
+                .map(|p| doc(p, "image".into(), String::new()))
+                .collect();
+            (!files.is_empty()).then_some((files, false))
+        }
         _ => None,
     }
+}
+
+/// The path in an Image tool result's "Saved to <path> (…)", when it names a picture.
+fn saved_image_path(text: &str) -> Option<String> {
+    let rest = text.split("Saved to ").nth(1)?;
+    let path = rest.split(" (").next()?.trim();
+    (path.starts_with('/') && is_picture_name(path)).then(|| path.to_string())
+}
+
+/// Whether a file name ends like a picture the Image tool saves.
+fn is_picture_name(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif"]
+        .iter()
+        .any(|e| name.ends_with(e))
+}
+
+/// The pictures a shell `cp` or `mv` in `cmd` (run in `cwd`) copied: the destination of each
+/// plain copy of a picture, one such command per line and nothing chained onto it. A copy into a
+/// folder names each picture in it by the copied file's own name.
+fn copied_pictures(cmd: &str, cwd: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in cmd.lines() {
+        let line = line.trim();
+        let Some(rest) = line
+            .strip_prefix("cp ")
+            .or_else(|| line.strip_prefix("mv "))
+            .or_else(|| line.strip_prefix("/bin/cp "))
+            .or_else(|| line.strip_prefix("/bin/mv "))
+        else {
+            continue;
+        };
+        if rest.contains([';', '|', '&', '<', '>', '`']) || rest.contains("$(") {
+            continue;
+        }
+        let Some(tokens) = shell_tokens(rest) else {
+            continue;
+        };
+        // Flags take no separate argument here, except `-t <folder>` (the destination folder).
+        let mut operands: Vec<&str> = Vec::new();
+        let mut folder: Option<&str> = None;
+        let mut tokens = tokens.iter();
+        let mut bad = false;
+        while let Some(token) = tokens.next() {
+            if token == "-t" {
+                folder = tokens.next().map(String::as_str);
+            } else if token.starts_with('-') && token.len() > 1 {
+                if token.contains('t') && !token.starts_with("--") {
+                    bad = true;
+                }
+            } else {
+                operands.push(token);
+            }
+        }
+        if bad || operands.is_empty() {
+            continue;
+        }
+        let join = |dest: &str| {
+            if dest.starts_with('/') || cwd.is_empty() {
+                dest.to_string()
+            } else {
+                format!("{}/{}", cwd.trim_end_matches('/'), dest)
+            }
+        };
+        if let Some(folder) = folder {
+            for src in operands.iter().filter(|s| is_picture_name(s)) {
+                let base = src.rsplit('/').next().unwrap_or(src);
+                out.push(join(&format!("{}/{}", folder.trim_end_matches('/'), base)));
+            }
+            continue;
+        }
+        let (sources, dest) = operands.split_at(operands.len() - 1);
+        let dest = dest[0];
+        for src in sources {
+            if !is_picture_name(src) {
+                continue;
+            }
+            let placed = if is_picture_name(dest) && sources.len() == 1 {
+                join(dest)
+            } else {
+                let base = src.rsplit('/').next().unwrap_or(src);
+                join(&format!("{}/{}", dest.trim_end_matches('/'), base))
+            };
+            if is_picture_name(&placed) {
+                out.push(placed);
+            }
+        }
+    }
+    out
+}
+
+/// A shell line split on spaces, honouring single and double quotes (no escapes inside single
+/// quotes). `None` when a quote is left open.
+fn shell_tokens(line: &str) -> Option<Vec<String>> {
+    let mut tokens = Vec::new();
+    let mut token = String::new();
+    let mut quote: Option<char> = None;
+    for c in line.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => token.push(c),
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c.is_whitespace() => {
+                if !token.is_empty() {
+                    tokens.push(std::mem::take(&mut token));
+                }
+            }
+            None => token.push(c),
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    if !token.is_empty() {
+        tokens.push(token);
+    }
+    Some(tokens)
 }
 
 /// Whether hoocode refused a session because the model has no such reasoning effort.
@@ -2707,5 +2863,78 @@ mod tests {
             ("file", "notes.txt")
         );
         assert_eq!(d(json!({"type":"agentMessage","text":"  "})), None);
+    }
+
+    #[test]
+    fn a_picture_an_image_tool_made_is_written() {
+        let saved = "/home/u/.hoocode/sessions/s/images/img-3.png";
+        let item = |extra: Value| {
+            let mut v = json!({"type":"dynamicToolCall","tool":"Image","status":"completed",
+                "success":true,
+                "contentItems":[{"type":"inputText","text":format!(
+                    "img-3 done. Saved to {saved} (1024\u{d7}1024, m). Tell the user the path.")}] });
+            extra.as_object().unwrap().iter().for_each(|(k, val)| {
+                v[k] = val.clone();
+            });
+            v
+        };
+        let (files, chosen) = written(&item(json!({}))).unwrap();
+        assert!(!chosen);
+        assert_eq!(
+            files,
+            [Document {
+                path: saved.into(),
+                kind: "image".into(),
+                title: "img-3.png".into()
+            }]
+        );
+        // Another tool, a failed call and a result naming no picture are not kept.
+        assert_eq!(written(&item(json!({"tool":"WebFetch"}))), None);
+        assert_eq!(written(&item(json!({"status":"failed"}))), None);
+        assert_eq!(written(&item(json!({"success":false}))), None);
+        assert_eq!(
+            written(
+                &json!({"type":"dynamicToolCall","tool":"Image","status":"completed",
+                "contentItems":[{"type":"inputText","text":"no picture made"}]})
+            ),
+            None
+        );
+        // The same result as a command's output (an Image command line) counts too.
+        let (files, _) = written(&json!({"type":"commandExecution","status":"completed",
+            "command":"Image create\nPrompt  a kite",
+            "aggregatedOutput":format!("img-1 done. Saved to {saved} (1\u{d7}1, m)."), "cwd":"/w"}))
+        .unwrap();
+        assert_eq!(files[0].path, saved);
+    }
+
+    #[test]
+    fn a_picture_copied_in_the_shell_is_written() {
+        let paths = |v: Value| {
+            written(&v)
+                .map(|(f, chosen)| (f.into_iter().map(|d| d.path).collect::<Vec<_>>(), chosen))
+        };
+        let cmd = |command: &str, cwd: &str| json!({"type":"commandExecution","status":"completed","command":command,"cwd":cwd});
+        assert_eq!(
+            paths(cmd("cp /x/images/img-1.png kite.png", "/w/garden")),
+            Some((vec!["/w/garden/kite.png".to_string()], false))
+        );
+        assert_eq!(
+            paths(cmd("cp \"/x/my pic.png\" \"pics/\"", "/w")),
+            Some((vec!["/w/pics/my pic.png".to_string()], false))
+        );
+        assert_eq!(
+            paths(cmd("cp -t pics /x/img-1.png /x/notes.txt", "/w")),
+            Some((vec!["/w/pics/img-1.png".to_string()], false))
+        );
+        // Not a copy, chained, failed or of something that is no picture: nothing.
+        assert_eq!(paths(cmd("ls kite.png", "/w")), None);
+        assert_eq!(paths(cmd("cp a.png b.png && echo done", "/w")), None);
+        assert_eq!(paths(cmd("cp a.txt b.txt", "/w")), None);
+        assert_eq!(
+            paths(
+                json!({"type":"commandExecution","status":"failed","command":"cp a.png b.png","cwd":"/w"})
+            ),
+            None
+        );
     }
 }
