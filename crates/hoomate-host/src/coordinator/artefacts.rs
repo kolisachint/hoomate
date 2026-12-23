@@ -235,6 +235,33 @@ impl Host {
         Ok(())
     }
 
+    /// The channel gets another folder: what it has stays where it is, and says so.
+    pub(crate) fn keep_in_folder(&mut self, channel_id: &str) {
+        let Some(folder) = self.store.ws.channel(channel_id).map(|c| c.folder.clone()) else {
+            return;
+        };
+        let own: Vec<Artefact> = self
+            .store
+            .ws
+            .artefacts
+            .iter()
+            .filter(|a| a.channel_id == channel_id && a.folder.is_empty())
+            .filter(|a| !a.path.starts_with('/'))
+            .cloned()
+            .collect();
+        for a in own {
+            // The messages that name it find it by its full path.
+            let full = artefacts::full_path(&self.store.ws, &a);
+            self.repath(&a, &full);
+            self.store.commit(Change::Artefact {
+                artefact: Artefact {
+                    folder: folder.clone(),
+                    ..a
+                },
+            });
+        }
+    }
+
     fn removed_path(&self, a: &Artefact) -> PathBuf {
         Path::new(&artefacts::folder_of(&self.store.ws, a))
             .join(REMOVED)

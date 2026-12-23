@@ -753,9 +753,12 @@ impl Hoomate {
             return;
         }
         let rule = self.box_time(cx);
-        if let Some(rule) = rule
-            && self.picked.channel.is_empty()
-        {
+        if let Some(rule) = rule {
+            if !self.picked.channel.is_empty() {
+                self.org.say(hoomate_core::words::FILES_CANT_WAIT);
+                cx.notify();
+                return;
+            }
             let words = self
                 .time_in_words(cx)
                 .map(|f| f.rest)
@@ -981,7 +984,8 @@ impl Hoomate {
         let Some(a) = self.ws.artefact(&id).filter(|a| a.removed_at.is_none()) else {
             return;
         };
-        let (channel, path, version) = (a.channel_id.clone(), a.path.clone(), a.version);
+        let path = hoomate_core::artefacts::open_path(a);
+        let (channel, version) = (a.channel_id.clone(), a.version);
         let task = a.task_id.clone();
         self.note(Opened::Artefact(id.clone()));
         // A task that is not where it comes from is out of the way.
@@ -1072,13 +1076,14 @@ impl Hoomate {
             self.viewer = None;
             return;
         };
-        let renamed = a.path != v.path || a.channel_id != v.channel;
+        let path = hoomate_core::artefacts::open_path(a);
+        let renamed = path != v.path || a.channel_id != v.channel;
         if a.version == v.version && !renamed {
             return;
         }
-        (v.version, v.path, v.channel) = (a.version, a.path.clone(), a.channel_id.clone());
+        (v.version, v.path, v.channel) = (a.version, path, a.channel_id.clone());
         if renamed {
-            v.view.update(cx, |d, _| d.moved(&a.channel_id, &a.path));
+            v.view.update(cx, |d, _| d.moved(&v.channel, &v.path));
         }
         if let Some(c) = &self.client {
             let _ = c.open_document(&v.channel, &v.path);

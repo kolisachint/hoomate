@@ -77,10 +77,18 @@ mod tests {
     fn a_page_opened_outside_has_its_scripts_off() {
         let p =
             super::page_without_scripts("<!DOCTYPE html><html lang=\"en\"><HEAD><title>A</title>");
-        assert!(p.starts_with("<!DOCTYPE html><html lang=\"en\"><HEAD><meta http-equiv"));
+        assert!(p.starts_with("<!DOCTYPE html><meta http-equiv"), "{p}");
         assert!(p.ends_with("<title>A</title>"));
         assert!(super::page_without_scripts("<p>Hi</p>").starts_with("<meta"));
-        assert!(super::page_without_scripts("<header>Hi</header>").starts_with("<meta"));
+        // Nothing in the page comes before it, nor hides it.
+        for page in [
+            "<!-- <head> --><script>go()</script>",
+            "\n<script>go()</script><head></head>",
+            "<!--><script>go()</script><!doctype html>-->",
+        ] {
+            let p = super::page_without_scripts(page);
+            assert!(p.trim_start().starts_with("<meta"), "{p}");
+        }
         // On a phone, as wide as the screen; a page that says how wide it is keeps that.
         let phone = super::page_for_phone("<!doctype html><title>A</title>");
         assert!(
@@ -166,18 +174,20 @@ pub fn page_for_phone(html: &str) -> String {
     )
 }
 
-/// Puts a line first in a page's head, after its doctype.
+/// Puts a line before anything the page holds, right after its doctype. The browser makes the head
+/// around it. Further down, a script could run before a policy, or a comment could swallow it.
 fn in_head(html: &str, line: &str) -> String {
-    let low = html.to_ascii_lowercase();
-    let after = |tag: &str| {
-        let at = low.find(tag)?;
-        Some(at + low[at..].find('>')? + 1)
+    let start = html.len()
+        - html
+            .trim_start_matches([' ', '\t', '\r', '\n', '\u{feff}'])
+            .len();
+    let doctype = html[start..]
+        .get(..9)
+        .is_some_and(|d| d.eq_ignore_ascii_case("<!doctype"));
+    let at = match html[start..].find('>') {
+        Some(end) if doctype => start + end + 1,
+        _ => start,
     };
-    let at = after("<head>")
-        .or_else(|| after("<head "))
-        .or_else(|| after("<html"))
-        .or_else(|| after("<!doctype"))
-        .unwrap_or(0);
     format!("{}{line}{}", &html[..at], &html[at..])
 }
 

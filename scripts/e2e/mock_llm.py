@@ -2,10 +2,11 @@
 """The scripted model for `scripts/e2e/run.sh mock`.
 
 It serves hoocode's mock provider (hoocode's `scripts/eval/mock_provider.py`, which run.sh copies
-next to the run) with two scripts, picked per request:
+next to the run) with three scripts, picked per request:
 
 - the channel agent: any request whose user messages carry hoomate's `<context>` block. It
   starts one task with hoomate's `task_start` tool, then says one line.
+- a chat: a request that asks what goes in a day bag. It says one line.
 - the worker: every other request. It writes a three-step plan with `TodoWrite`, runs a shell
   command (which asks for approval), writes packing.md, marks the plan done and says a short
   final line. A reply gets one more line, and the restarted session's first turn waits long
@@ -62,6 +63,8 @@ CHANNEL = [
     {"text": "Done."},
 ]
 
+CHAT = [{"text": "Water, a map and a warm layer."}] * 3
+
 WORKER = [
     {"tool_calls": [{"id": "call_plan_1", "name": "TodoWrite", "arguments": todos(0, 0)}]},
     {"tool_calls": [{"id": "call_shell", "name": "Shell", "arguments": {"command": "touch packing.md"}}]},
@@ -93,11 +96,13 @@ def main() -> int:
                 text = c if isinstance(c, str) else str(c)
                 if "<context>" in text:
                     return "channel"
+                if "day bag" in text:
+                    return "chat"
             return "worker"
 
     log = sys.argv[3] if len(sys.argv) > 3 else None
     provider = Routed(
-        {"channel": Route("channel", CHANNEL), "worker": Route("worker", WORKER)},
+        {"channel": Route("channel", CHANNEL), "chat": Route("chat", CHAT), "worker": Route("worker", WORKER)},
         log_path=log,
         default="worker",
     )

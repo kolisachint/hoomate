@@ -297,11 +297,16 @@ fn open_document(host: &Host, channel_id: String, path: String, out: Sender<Host
         .ws
         .artefacts
         .iter()
-        .find(|a| a.channel_id == channel_id && a.path == path && !a.folder.is_empty())
-        .map(|a| a.folder.clone());
-    let Some(channel_folder) =
-        artefact.or_else(|| host.store.ws.channel(&channel_id).map(|c| c.folder.clone()))
-    else {
+        .find(|a| {
+            a.channel_id == channel_id
+                && !a.folder.is_empty()
+                && hoomate_core::artefacts::open_path(a) == path
+        })
+        .map(|a| (a.folder.clone(), a.path.clone()));
+    let Some((channel_folder, in_folder)) = artefact.or_else(|| {
+        let c = host.store.ws.channel(&channel_id)?;
+        Some((c.folder.clone(), path.clone()))
+    }) else {
         let _ = out.send(HostMessage::DocumentRefused {
             channel_id,
             path,
@@ -321,7 +326,7 @@ fn open_document(host: &Host, channel_id: String, path: String, out: Sender<Host
             let rest = rest.strip_prefix('/')?;
             Some((t.folder.clone(), rest.to_string()))
         })
-        .unwrap_or((channel_folder, path.clone()));
+        .unwrap_or((channel_folder, in_folder));
     let _ = thread::Builder::new()
         .name("hoomate-document".into())
         .spawn(move || {

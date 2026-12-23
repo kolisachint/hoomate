@@ -296,7 +296,11 @@ struct MessageBox: View {
                 try $0.write(channelId: id, text: words, taskId: nil, who: .auto, files: sent)
             }
         case .channel(let id):
-            if let rule, files.isEmpty {
+            if let rule {
+                guard files.isEmpty else {
+                    store.say(filesCantWait())
+                    return
+                }
                 let rest = timeInWords?.rest ?? ""
                 done = store.tell {
                     try $0.schedule(

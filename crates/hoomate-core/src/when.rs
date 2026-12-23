@@ -226,6 +226,8 @@ pub struct Found {
     pub rule: Rule,
     /// The words without the time, starting with a capital: what should run.
     pub rest: String,
+    /// The words start with the time, as when it is what the person asks for ("every morning, …").
+    pub leads: bool,
 }
 
 /// Reads a time out of `text`. `None` for a question, or when it names no time.
@@ -308,6 +310,7 @@ pub fn scan(text: &str, now: Millis, zone: &Zone) -> Option<Found> {
     Some(Found {
         rule,
         rest: tidy(&rest.join(" "), text),
+        leads: used.first() == Some(&true),
     })
 }
 

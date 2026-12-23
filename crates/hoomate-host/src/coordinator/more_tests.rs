@@ -228,6 +228,9 @@ fn a_chat_hands_what_it_cannot_do_to_a_channel() {
         (s.len(), s[0].title.as_str()),
         (1, "Water plan for the garden")
     );
+    // A time that is only part of a story is the agent's to read.
+    let b = d.chat("q3", "Write a story about a girl who runs every morning");
+    assert!(b.prompt.contains("every morning"));
     // The agent offers one with its tool, and its last words add nothing.
     let _ = d.chat("q2", "Fix the pump");
     let (said, ok) = call(
@@ -258,6 +261,56 @@ fn a_chat_hands_what_it_cannot_do_to_a_channel() {
         json!({"title": "x", "brief": "x"}),
     );
     assert!(!ok, "a chat starts no task");
+}
+
+#[test]
+fn an_offer_takes_its_files_along() {
+    let mut d = Desk::new("offer-files");
+    let garden = d.channel("Garden");
+    d.send(ClientMessage::NewChat {
+        chat_id: "q1".into(),
+        text: "Send this to the accountant".into(),
+        attachments: vec![file("invoice.pdf", b"12 pounds")],
+    });
+    let _ = turn(&d.eng);
+    let (_, ok) = call(
+        &mut d.h,
+        &d.eng,
+        "q1",
+        tools::OFFER_CHANNEL,
+        json!({"work": "send it"}),
+    );
+    assert!(ok);
+    let offer = feed(&d.h, "q1").pop().unwrap();
+    d.send(ClientMessage::TakeOffer {
+        chat_id: "q1".into(),
+        message_id: offer.id,
+        channel_id: garden.clone(),
+    });
+    assert_eq!(d.read(&garden, "attachments/invoice.pdf"), "12 pounds");
+    assert!(turn(&d.eng).prompt.contains("attachments/invoice.pdf"));
+}
+
+#[test]
+fn a_fresh_start_in_the_middle_of_an_offer_hears_the_next_answer() {
+    let mut d = Desk::new("offer-fresh");
+    d.channel("Garden");
+    let _ = d.chat("q1", "Fix the pump");
+    let (_, ok) = call(
+        &mut d.h,
+        &d.eng,
+        "q1",
+        tools::OFFER_CHANNEL,
+        json!({"work": "fix it"}),
+    );
+    assert!(ok);
+    d.send(ClientMessage::StartFresh {
+        channel_id: "q1".into(),
+    });
+    let _ = d.eng.try_iter().count();
+    ask(&mut d.h, "q1", "What is a pump?");
+    d.answer("q1", "It moves water.");
+    assert_eq!(feed(&d.h, "q1").pop().unwrap().text, "It moves water.");
 }
 
 #[test]
@@ -615,6 +668,66 @@ fn a_file_moves_between_folders_and_comes_back_when_removed() {
 }
 
 #[test]
+fn what_a_deleted_channel_leaves_is_kept_apart_and_opens() {
+    let mut d = Desk::new("left");
+    let (a, b) = (d.channel("Garden"), d.channel("Work"));
+    d.result(&a, "Plan it", "plan.md");
+    d.result(&b, "Plan work", "plan.md");
+    let folders = [&a, &b].map(|c| d.ch(c).folder.clone());
+    for c in [&a, &b] {
+        d.send(ClientMessage::Delete {
+            channel_id: c.clone(),
+        });
+    }
+    d.later(2 * MIN);
+    d.h.tick();
+    let paths: Vec<String> =
+        d.h.store
+            .ws
+            .artefacts
+            .iter()
+            .map(hoomate_core::artefacts::open_path)
+            .collect();
+    assert_eq!(paths, folders.clone().map(|f| format!("{f}/plan.md")));
+    // The next Garden gets a folder of its own.
+    let again = d.channel("Garden");
+    assert_ne!(d.ch(&again).folder, folders[0]);
+}
+
+#[test]
+fn a_channel_with_a_new_folder_still_finds_its_artefacts() {
+    let mut d = Desk::new("new-folder");
+    let c = d.channel("Garden");
+    d.result(&c, "Plan it", "plan.md");
+    let old = d.ch(&c).folder.clone();
+    let mut edit = d.ch(&c).clone();
+    edit.folder = d.dir.join("elsewhere").to_string_lossy().into_owned();
+    d.send(ClientMessage::EditChannel {
+        channel: Box::new(edit),
+    });
+    let ws = &d.h.store.ws;
+    let id = ws.artefacts[0].id.clone();
+    assert_eq!(
+        hoomate_core::artefacts::full_path(ws, &ws.artefacts[0]),
+        format!("{old}/plan.md")
+    );
+    let doc = feed(&d.h, &c)
+        .pop()
+        .unwrap()
+        .item
+        .unwrap()
+        .documents
+        .remove(0);
+    let found = hoomate_core::artefacts::of_document(ws, &c, &doc);
+    assert_eq!(found.map(|a| a.id.clone()), Some(id.clone()));
+    d.send(ClientMessage::RenameArtefact {
+        artefact_id: id,
+        name: "Beds".into(),
+    });
+    assert!(std::path::Path::new(&old).join("Beds.md").is_file());
+}
+
+#[test]
 fn files_you_add_are_yours() {
     let mut d = Desk::new("added");
     let c = d.channel("Garden");
@@ -635,24 +748,27 @@ fn a_schedule_runs_its_task_at_its_time() {
     d.send(ClientMessage::SetSchedule {
         schedule_id: None,
         channel_id: c.clone(),
-        text: "Every day at 9am, check the weather".into(),
+        text: "check the weather for tomorrow".into(),
         rule: Rule::Day { minute: 540 },
         post: true,
     });
     let s = d.h.store.ws.schedules[0].clone();
-    assert_eq!((s.title.as_str(), s.on), ("Check the weather", true));
+    assert_eq!(
+        (s.title.as_str(), s.on),
+        ("Check the weather for tomorrow", true)
+    );
     let lines = feed(&d.h, &c);
     assert_eq!(
         lines[lines.len() - 2].text,
-        "Every day at 9am, check the weather"
+        "check the weather for tomorrow"
     );
     d.h.tick();
     assert!(d.h.store.ws.tasks().is_empty());
     d.later(61 * MIN);
     d.h.tick();
     let b = turn(&d.eng);
-    assert_eq!(b.prompt, "Check the weather");
-    let t = d.task("Check the weather");
+    assert_eq!(b.prompt, "Check the weather for tomorrow");
+    let t = d.task("Check the weather for tomorrow");
     assert_eq!(t.schedule_id.as_deref(), Some(s.id.as_str()));
     let now = d.h.store.ws.schedules[0].clone();
     assert_eq!(now.last.unwrap().0, t.id);

@@ -181,11 +181,38 @@ impl Host {
 
     // ---- what a chat can't do -------------------------------------------------------------
 
-    /// Whether the words ask for something that repeats, which a chat can't do.
-    pub(super) fn chat_schedule(&self, text: &str) -> Option<Rule> {
+    /// The time that repeats in the words, which a chat can't do. `leads`: only when the words start
+    /// with it. A story about someone who runs every morning is no schedule.
+    pub(super) fn repeats(&self, text: &str, leads: bool) -> Option<Rule> {
         when::scan(text, self.now(), &self.zone)
+            .filter(|f| f.leads || !leads)
             .map(|f| f.rule)
             .filter(|r| !matches!(r, Rule::Once { .. }))
+    }
+
+    /// The files that came with the words an offer hands on, to send them along.
+    fn files_of_offer(&self, chat_id: &str, message_id: &str) -> Vec<Attachment> {
+        let folder = self
+            .store
+            .ws
+            .channel(chat_id)
+            .map(|c| c.folder.clone())
+            .unwrap_or_default();
+        self.store
+            .ws
+            .messages(&Place::Channel(chat_id.into()))
+            .iter()
+            .take_while(|m| m.id != message_id)
+            .filter(|m| m.author == Author::You)
+            .last()
+            .map(|m| m.attachments.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|f| {
+                let bytes = std::fs::read(std::path::Path::new(&folder).join(f)).ok()?;
+                Some(attach::attachment(attach::shown_name(f), &bytes))
+            })
+            .collect()
     }
 
     /// Offers to hand the words to the channel they fit best.
@@ -200,7 +227,6 @@ impl Host {
         } else {
             NEEDS_CHANNEL
         };
-        self.answered(chat_id, words);
         self.note(
             chat_id,
             Author::Coordinator,
@@ -245,8 +271,18 @@ impl Host {
         *settled = Some(format!("Handed to {}", to.name));
         let (text, rule) = (text.clone(), *rule);
         match rule {
-            Some(rule) => self.set_schedule(None, channel_id, &text, rule, true)?,
-            None => self.ask(channel_id, &text, AskMode::Task, &[], None),
+            Some(rule) => {
+                let what = when::scan(&text, self.now(), &self.zone)
+                    .map(|f| f.rest)
+                    .filter(|r| !r.is_empty())
+                    .unwrap_or(text);
+                self.set_schedule(None, channel_id, &what, rule, true)?;
+            }
+            None => {
+                let sent = self.files_of_offer(chat_id, message_id);
+                let files = self.save_files(channel_id, &sent)?;
+                self.ask(channel_id, &text, AskMode::Task, &files, None);
+            }
         }
         self.store.commit(Change::Message { place, message: m });
         Ok(())
@@ -316,7 +352,12 @@ impl Host {
                 .cloned()
                 .collect();
             for mut a in kept {
-                if a.folder.is_empty() {
+                if let Some((dir, name)) = a.path.rsplit_once('/')
+                    && a.path.starts_with('/')
+                {
+                    // Made in a task's own folder: the task goes too.
+                    (a.folder, a.path) = (dir.to_string(), name.to_string());
+                } else if a.folder.is_empty() {
                     a.folder = c.folder.clone();
                 }
                 a.channel_id = String::new();

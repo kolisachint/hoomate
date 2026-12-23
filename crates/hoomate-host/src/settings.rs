@@ -291,6 +291,9 @@ impl Host {
             }
             c.folder = path.to_string_lossy().into_owned();
         }
+        if c.folder != old.folder {
+            self.keep_in_folder(&old.id);
+        }
         // A new folder, or an archive, ends the channel's own session: the next ask starts one
         // in the right folder. Tasks keep theirs, and a reply reopens them.
         if c.folder != old.folder || (c.archived && !old.archived) {

@@ -313,7 +313,7 @@ impl HoomateClient {
                 row: artefacts::row(ws, a, now(), false),
                 channel_id: a.channel_id.clone(),
                 channel: artefacts::home_of(ws, a),
-                path: a.path.clone(),
+                path: artefacts::open_path(a),
                 version: a.version,
                 task_id: a.task_id.clone(),
             })

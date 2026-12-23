@@ -149,6 +149,12 @@ pub fn conn_line(state: ConnState) -> String {
     status.line()
 }
 
+/// Why words with a file and a time don't go out.
+#[uniffi::export]
+pub fn files_cant_wait() -> String {
+    words::FILES_CANT_WAIT.into()
+}
+
 /// What the pages say while the host is away.
 #[uniffi::export]
 pub fn offline_line() -> String {

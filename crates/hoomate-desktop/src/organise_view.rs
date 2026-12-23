@@ -685,7 +685,7 @@ impl Hoomate {
         let Some(a) = self.ws.artefact(id) else {
             return;
         };
-        let at = (a.channel_id.clone(), a.path.clone());
+        let at = (a.channel_id.clone(), hoomate_core::artefacts::open_path(a));
         if let Some(c) = &self.client
             && c.open_document(&at.0, &at.1).is_ok()
         {

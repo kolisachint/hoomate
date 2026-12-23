@@ -82,12 +82,8 @@ impl Host {
         if next <= now {
             return Err("That time has passed. Pick another one.".into());
         }
-        // The task is told what to do; when is the schedule's part.
-        let text = when::scan(said, now, &self.zone)
-            .map(|f| f.rest)
-            .filter(|r| r.chars().count() > 2)
-            .unwrap_or_else(|| said.to_string());
-        let text = capital(&text);
+        // The apps took the time out of the words already: what is left is what to do.
+        let text = capital(said);
         let old = match &schedule_id {
             Some(id) => Some(self.schedule_here(id)?),
             None => None,

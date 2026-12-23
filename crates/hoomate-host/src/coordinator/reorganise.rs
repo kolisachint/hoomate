@@ -200,10 +200,15 @@ impl Host {
         Ok(())
     }
 
-    /// A folder for a new channel that no other channel uses. A renamed channel keeps its
-    /// folder, so a new channel with its old name gets `-2`.
+    /// A folder for a new channel that no other channel uses and that holds nothing: a renamed
+    /// channel keeps its folder, and a deleted one leaves its artefacts. The next one gets `-2`.
     pub(super) fn free_folder(&self, name: &str) -> String {
-        let used = |f: &str| self.store.ws.channels.iter().any(|c| c.folder == f);
+        let used = |f: &str| {
+            let ws = &self.store.ws;
+            ws.channels.iter().any(|c| c.folder == f)
+                || ws.artefacts.iter().any(|a| a.folder == f)
+                || std::fs::read_dir(f).is_ok_and(|mut d| d.next().is_some())
+        };
         let name = match (1..)
             .map(|n| match n {
                 1 => name.to_string(),

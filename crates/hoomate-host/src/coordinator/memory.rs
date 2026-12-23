@@ -114,6 +114,9 @@ impl Host {
         });
         self.cards.remove(channel_id);
         self.asked.remove(channel_id);
+        // Its turn went with it, and never says that it finished.
+        self.offered.remove(channel_id);
+        self.written.remove(&channel_key(channel_id));
         let dropped = self
             .store
             .ws

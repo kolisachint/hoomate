@@ -266,7 +266,7 @@ pub fn by_path<'a>(ws: &'a Workspace, channel_id: &str, path: &str) -> Option<&'
     ws.artefacts
         .iter()
         .filter(there)
-        .find(|a| a.channel_id == channel_id && a.path == path)
+        .find(|a| a.channel_id == channel_id && a.folder.is_empty() && a.path == path)
         .or_else(|| {
             path.starts_with('/')
                 .then(|| {
@@ -277,6 +277,16 @@ pub fn by_path<'a>(ws: &'a Workspace, channel_id: &str, path: &str) -> Option<&'
                 })
                 .flatten()
         })
+}
+
+/// The path to open it by, with its `channel_id`: from its channel's folder, or in full when it is
+/// kept elsewhere (its channel is gone, or has another folder now), so that no two are the same.
+pub fn open_path(a: &Artefact) -> String {
+    if a.folder.is_empty() || a.path.starts_with('/') {
+        a.path.clone()
+    } else {
+        format!("{}/{}", a.folder.trim_end_matches('/'), a.path)
+    }
 }
 
 /// Where the file is on the workstation.

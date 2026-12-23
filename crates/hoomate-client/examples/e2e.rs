@@ -1073,6 +1073,26 @@ fn context_and_chats(run: &mut Run, channel: &str, task: &str) {
         });
     run.record("pin a task in the channel's context", r, |()| String::new());
 
+    // Something that is not pinned, for the fresh start to clear.
+    let r = run
+        .send(ClientMessage::Ask {
+            channel_id: channel.into(),
+            text: "In one line: is it cold in the hills in spring?".into(),
+            task_id: None,
+            mode: AskMode::Answer,
+            attachments: Vec::new(),
+        })
+        .and_then(|()| {
+            run.wait("the channel agent's answer", |ws| {
+                let c = &ws.channel(channel)?.context;
+                let i = c.items.iter().find(|i| i.kind == ContextKind::Talk)?;
+                (!i.note.is_empty()).then(|| i.note.clone())
+            })
+        });
+    run.record("the channel agent answers a question", r, |t| {
+        t.chars().take(80).collect()
+    });
+
     let r = run
         .send(ClientMessage::StartFresh {
             channel_id: channel.into(),

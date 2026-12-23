@@ -1020,13 +1020,15 @@ impl Host {
         } else {
             text
         };
-        self.heard(&channel.id, &message, title);
         if channel.chat
-            && let Some(rule) = self.chat_schedule(text)
+            && files.is_empty()
+            && let Some(rule) = self.repeats(text, true)
         {
+            // The agent never hears this, so it isn't in what it remembers.
             self.offer(&channel.id, text, Some(rule));
             return;
         }
+        self.heard(&channel.id, &message, title);
         let words = attach::with_note(&self.words_about(note.as_ref(), text), files);
         let remembered = self.take_hand_over(&channel.id, &message);
         let mut prompt = self.context(&channel, mode, &remembered);
@@ -1806,7 +1808,7 @@ impl Host {
         let own = |h: &Host, id: &str| h.task(id).filter(|t| t.channel_id == channel.id);
         match tool {
             tools::OFFER_CHANNEL if channel.chat => {
-                let words = self
+                let (said, files) = self
                     .asked
                     .get(&channel.id)
                     .and_then(|id| {
@@ -1816,13 +1818,16 @@ impl Host {
                             .iter()
                             .find(|m| m.id == *id)
                     })
-                    .map(|m| m.text.clone())
-                    .filter(|t| !t.is_empty())
-                    .unwrap_or_else(|| arg("work"));
+                    .map(|m| (m.text.clone(), !m.attachments.is_empty()))
+                    .unwrap_or_default();
+                let words = if said.is_empty() { arg("work") } else { said };
                 if words.is_empty() {
                     return ("offer_channel needs work.".into(), false);
                 }
-                self.offer(&channel.id, &words, None);
+                // A schedule keeps words only: with a file, the work is done once.
+                let rule = self.repeats(&words, false).filter(|_| !files);
+                self.offer(&channel.id, &words, rule);
+                self.answered(&channel.id, "Offered to a channel.");
                 self.offered.insert(channel.id.clone());
                 (
                     "The person sees a button that hands this to a channel. End your turn now."
@@ -1942,6 +1947,7 @@ impl Host {
     /// An engine call failed (hoocode missing, a crashed server).
     pub fn engine_failed(&mut self, task_id: &str, error: &str) {
         if let Some(channel) = channel_of(task_id) {
+            self.offered.remove(channel);
             if self.store.ws.channel(channel).is_some() {
                 // What it was to remember may not have reached it: say it again next time.
                 self.change_channel(channel, |c| {

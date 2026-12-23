@@ -38,6 +38,9 @@ pub const VERSION_WORDS: &str =
     "This app and the host are different versions: update the older one.";
 
 /// What the box says while the laptop can't be reached.
+/// A schedule keeps words only.
+pub const FILES_CANT_WAIT: &str =
+    "Files can't be scheduled. Take the file off, or press the time's ✕ to send it now.";
 pub const OFFLINE: &str = "Offline. What you type stays here until the laptop is back.";
 
 #[cfg(test)]
