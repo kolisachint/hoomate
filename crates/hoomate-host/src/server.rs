@@ -35,6 +35,9 @@ pub enum Input {
     EngineFailed {
         task_id: String,
         error: String,
+        /// The ask a failed Answer/AnswerText concerned, if any: only that ask may
+        /// have become unanswerable (internal to the host, never on the wire).
+        ask_id: Option<String>,
     },
     /// Ends the core thread (tests, and Ctrl-C in the CLI).
     Quit,
@@ -133,14 +136,14 @@ fn spawn_engine(
                     }
                     Err(RecvTimeoutError::Disconnected) => return,
                 };
-                let (task_id, result) = match cmd {
+                let (task_id, result, ask_id) = match cmd {
                     EngineCmd::Turn(brief) => {
                         let id = brief.task_id.clone();
-                        (id, engine.send(brief))
+                        (id, engine.send(brief), None)
                     }
                     EngineCmd::Forget { task_id } => {
                         engine.forget(&task_id);
-                        (task_id, Ok(()))
+                        (task_id, Ok(()), None)
                     }
                     EngineCmd::Answer {
                         task_id,
@@ -148,7 +151,7 @@ fn spawn_engine(
                         option_id,
                     } => {
                         let r = engine.answer(&task_id, &ask_id, &option_id);
-                        (task_id, r)
+                        (task_id, r, Some(ask_id))
                     }
                     EngineCmd::AnswerText {
                         task_id,
@@ -156,7 +159,7 @@ fn spawn_engine(
                         text,
                     } => {
                         let r = engine.answer_text(&task_id, &ask_id, &text);
-                        (task_id, r)
+                        (task_id, r, Some(ask_id))
                     }
                     EngineCmd::ToolResult {
                         task_id,
@@ -165,11 +168,11 @@ fn spawn_engine(
                         success,
                     } => {
                         let r = engine.tool_result(&task_id, &call_id, &text, success);
-                        (task_id, r)
+                        (task_id, r, None)
                     }
                     EngineCmd::Stop { task_id } => {
                         let r = engine.stop(&task_id);
-                        (task_id, r)
+                        (task_id, r, None)
                     }
                     EngineCmd::IdleAfter(idle) => {
                         engine.set_idle_after(idle);
@@ -189,6 +192,7 @@ fn spawn_engine(
                         .send(Input::EngineFailed {
                             task_id,
                             error: e.0,
+                            ask_id,
                         })
                         .is_err()
                 {
@@ -265,7 +269,11 @@ fn core(mut host: Host, rx: Receiver<Input>, name: String) {
                 out,
             } => open_document(&host, channel_id, path, out),
             Input::Engine(e) => host.engine_event(e),
-            Input::EngineFailed { task_id, error } => host.engine_failed(&task_id, &error),
+            Input::EngineFailed {
+                task_id,
+                error,
+                ask_id,
+            } => host.engine_failed(&task_id, &error, ask_id.as_deref()),
             Input::Quit => break,
         }
         flush(&mut host, &mut clients);

@@ -940,21 +940,22 @@ impl Engine for HoocodeEngine {
     }
 
     fn forget(&mut self, task_id: &str) {
-        // A turn blocked on an open ask never ends on its own: hoocode is waiting for the
-        // answer. Interrupt it first, on a side thread: `Connection::request` waits up to
+        // A running turn must end before its thread is dropped: left alone it may ask
+        // (an approval or a question) long after the forget, and `on_incoming` would
+        // find no task for its thread and drop the request, leaving hoocode blocked for
+        // ever. Interrupt it first, on a side thread: `Connection::request` waits up to
         // its 60s timeout for hoocode's reply, and a notification would be ignored by
         // hoocode, so the interrupt must be a request but must not block the engine. A
         // failed or slow interrupt changes nothing: the drop below happens either way.
-        // Only a server already running is used; forgetting never starts one.
+        // Only a server already running is used; forgetting never starts one. (This
+        // crate has no logging, so a failed spawn is simply dropped, as in `scripted`.)
         let interrupt = {
             let b = lock(&self.book);
-            let waiting = b.asks.values().any(|o| o.task == task_id);
             match (
-                waiting,
                 b.turns.get(task_id).cloned(),
                 b.threads.get(task_id).cloned(),
             ) {
-                (true, Some(turn), Some((thread, folder))) => self
+                (Some(turn), Some((thread, folder))) => self
                     .servers
                     .get(&folder)
                     .map(|s| (s.conn.clone(), thread, turn)),
@@ -2112,9 +2113,29 @@ mod tests {
     }
 
     #[test]
-    fn forgetting_without_an_open_ask_sends_no_interrupt() {
+    fn forgetting_a_running_turn_without_an_ask_interrupts_it() {
         let (eng, events, servers) = engine();
         let (mut eng, mut server) = running(eng, &events, &servers);
+        // No ask is open, but the turn is live: left alone it could ask later, to a
+        // thread nobody knows any more.
+        eng.forget("t1");
+        assert!(servers.try_recv().is_err(), "forget started a server");
+        let req = server.next();
+        assert_eq!(req["method"], "turn/interrupt");
+        assert_eq!(req["params"]["threadId"], "th1");
+        assert_eq!(req["params"]["turnId"], "u1");
+        server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{}}));
+    }
+
+    #[test]
+    fn forgetting_without_a_running_turn_sends_no_interrupt() {
+        let (eng, events, servers) = engine();
+        let (mut eng, mut server) = running(eng, &events, &servers);
+        turn_ended(&mut server, "u1", "completed");
+        assert!(matches!(
+            events.recv().unwrap(),
+            EngineEvent::Finished { .. }
+        ));
         eng.forget("t1");
         // Nothing is written to the server: read on a side thread so the test can time out.
         let (tx, rx) = mpsc::channel();

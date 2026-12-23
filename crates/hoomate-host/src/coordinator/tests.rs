@@ -347,7 +347,7 @@ fn the_agent_only_reads() {
         }
     );
     assert_eq!(h.store.ws.needs_you(), 0);
-    h.engine_failed(&channel_key(&c), "hoocode is not installed");
+    h.engine_failed(&channel_key(&c), "hoocode is not installed", None);
     assert!(
         feed(&h, &c)
             .last()
@@ -679,7 +679,7 @@ fn a_forgotten_chats_ask_is_dropped_not_left_locking_typing() {
 fn an_engine_failure_drops_a_chats_unanswerable_ask() {
     let (mut h, eng) = host();
     let item_id = chat_waiting_on_approval(&mut h, &eng);
-    h.engine_failed(&channel_key("q1"), "hoocode is not installed");
+    h.engine_failed(&channel_key("q1"), "hoocode is not installed", Some("a1"));
     assert!(eng.try_recv().is_err());
     assert!(h.store.ws.channel("q1").unwrap().ask.is_none());
     let settled = feed(&h, "q1")
@@ -693,6 +693,44 @@ fn an_engine_failure_drops_a_chats_unanswerable_ask() {
     // Typing is not locked behind the dead ask.
     ask(&mut h, "q1", "hello again");
     assert_eq!(turn(&eng).task_id, channel_key("q1"));
+}
+
+#[test]
+fn a_failed_turn_or_surplus_decline_keeps_the_live_ask() {
+    let (mut h, eng) = host();
+    let item_id = chat_waiting_on_approval(&mut h, &eng);
+    // A failed Turn (no ask involved: the person's words in flight when the Asks
+    // event landed) must not drop the approval hoocode is still blocked on.
+    h.engine_failed(&channel_key("q1"), "the steer failed", None);
+    assert_eq!(
+        h.store.ws.channel("q1").unwrap().ask.as_ref().unwrap().id,
+        "a1"
+    );
+    // A failed decline of a surplus second approval concerns that ask, not the open one.
+    h.engine_failed(&channel_key("q1"), "decline failed", Some("a2"));
+    assert_eq!(
+        h.store.ws.channel("q1").unwrap().ask.as_ref().unwrap().id,
+        "a1"
+    );
+    let item = feed(&h, "q1")
+        .into_iter()
+        .find(|m| m.id == item_id)
+        .unwrap();
+    assert_eq!(item.item.unwrap().settled, None);
+    // And the open ask can still be answered.
+    h.client(ClientMessage::AnswerChannel {
+        channel_id: "q1".into(),
+        ask_id: "a1".into(),
+        option_id: "approve".into(),
+    });
+    assert_eq!(
+        eng.try_recv().unwrap(),
+        EngineCmd::Answer {
+            task_id: channel_key("q1"),
+            ask_id: "a1".into(),
+            option_id: "approve".into()
+        }
+    );
 }
 
 #[test]

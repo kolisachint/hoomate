@@ -2045,8 +2045,9 @@ impl Host {
         }
     }
 
-    /// An engine call failed (hoocode missing, a crashed server).
-    pub fn engine_failed(&mut self, task_id: &str, error: &str) {
+    /// An engine call failed (hoocode missing, a crashed server). `ask_id` is the ask
+    /// a failed Answer/AnswerText concerned, if the failure was one.
+    pub fn engine_failed(&mut self, task_id: &str, error: &str, ask_id: Option<&str>) {
         if let Some(channel) = channel_of(task_id) {
             self.offered.remove(channel);
             if self.store.ws.channel(channel).is_some() {
@@ -2054,12 +2055,20 @@ impl Host {
                 self.change_channel(channel, |c| {
                     c.context.hand_over = c.session.is_none() && !c.context.items.is_empty();
                 });
-                // A failed engine call for the channel with an ask open means that ask can
-                // no longer be answered: an answer that fails has already taken the ask
-                // off the engine's book (or hoocode itself is unreachable), and a turn
-                // cannot be started while an ask is open (words go to the answer, or are
-                // refused), so the failure is never a fresh turn leaving the ask intact.
-                self.drop_channel_ask(channel, "The question ended.");
+                // Drop the channel's ask only when the failed call was the answer to
+                // that very ask: a failed answer has already taken it off the engine's
+                // book (or hoocode is unreachable), so it can no longer be answered.
+                // Any other failure (a Turn steered just before the Asks event landed,
+                // the decline of a surplus second approval) leaves hoocode blocked on
+                // the open ask, which stays.
+                let open_ask = self
+                    .store
+                    .ws
+                    .channel(channel)
+                    .and_then(|c| c.ask.as_ref().map(|a| a.id.clone()));
+                if open_ask.is_some() && open_ask.as_deref() == ask_id {
+                    self.drop_channel_ask(channel, "The question ended.");
+                }
                 self.say(
                     Place::Channel(channel.to_string()),
                     Author::Activity,
