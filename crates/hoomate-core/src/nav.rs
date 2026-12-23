@@ -27,6 +27,18 @@ pub fn start(ws: &Workspace, open_to: usize, last: Option<&str>) -> Start {
     }
 }
 
+/// An id for a new chat, made by the app so that it can open the chat at once. `moment` is
+/// anything that never comes twice, such as the clock's nanoseconds.
+pub fn new_chat_id(mut moment: u128) -> String {
+    let mut out = String::from("q");
+    while moment > 0 && out.len() < 24 {
+        let digit = (moment % 36) as u32;
+        out.push(char::from_digit(digit, 36).unwrap_or('0'));
+        moment /= 36;
+    }
+    out
+}
+
 /// Back and Forward through the places seen, as a browser does. The app says where it is now
 /// with [`History::seen`] whenever that may have changed; a new place puts the old one on the
 /// Back list and drops the Forward list. [`History::back`] and [`History::forward`] give the

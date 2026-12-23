@@ -14,7 +14,9 @@ use gpui::{
 };
 use hoomate_client::{Client, Event, Status};
 use hoomate_core::Workspace;
-use hoomate_core::choices::{ASK, FILES, IDLE, KEYS, OPEN_TO, SECTIONS, ask_help};
+use hoomate_core::choices::{
+    ASK, FILES, IDLE, KEEP_CHATS, KEYS, MISSED, OPEN_TO, SECTIONS, ask_help,
+};
 use hoomate_protocol::{
     AgentSettings, Channel, ClientMessage, Group, ModelChoice, PostToChannel, QuietHours, Settings,
 };
@@ -1189,6 +1191,30 @@ impl SettingsView {
                     idle_at,
                     cx,
                     |this, i, cx| this.set_settings(cx, |s| s.agents.idle_minutes = IDLE[i].0),
+                ),
+            ))
+            .child(self.row(
+                "A chat archives itself after",
+                Some("Counted from its last message. Pinned chats and channels stay."),
+                self.segments(
+                    "keep-chats",
+                    KEEP_CHATS.iter().map(|(_, l)| l.to_string()).collect(),
+                    KEEP_CHATS.iter().position(|(k, _)| *k == a.keep_chats),
+                    cx,
+                    |this, i, cx| {
+                        this.set_settings(cx, |s| s.agents.keep_chats = KEEP_CHATS[i].0)
+                    },
+                ),
+            ))
+            .child(self.row(
+                "When the laptop was asleep at a schedule's time",
+                None,
+                self.segments(
+                    "missed",
+                    MISSED.iter().map(|(_, l)| l.to_string()).collect(),
+                    MISSED.iter().position(|(m, _)| *m == a.missed),
+                    cx,
+                    |this, i, cx| this.set_settings(cx, |s| s.agents.missed = MISSED[i].0),
                 ),
             ));
         div().child(box_)

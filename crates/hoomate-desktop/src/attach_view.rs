@@ -7,10 +7,10 @@ use std::path::PathBuf;
 
 use gpui::{ClickEvent, Context, PathPromptOptions, SharedString, div, prelude::*};
 use hoomate_core::attach;
-use hoomate_protocol::{Attachment, Document};
+use hoomate_protocol::Attachment;
 
 use super::Hoomate;
-use crate::chrome::{self, Tip};
+use crate::chrome::Tip;
 
 /// Which composer the files are for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -102,6 +102,17 @@ impl Picked {
     }
 }
 
+/// Files picked or dropped to become artefacts: read whole, or why they can't be.
+pub(super) fn read_all(paths: Vec<PathBuf>) -> Result<Vec<Attachment>, String> {
+    let files: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
+    let sizes: Vec<u64> = files
+        .iter()
+        .map(|p| std::fs::metadata(p).map_or(0, |m| m.len()))
+        .collect();
+    attach::check_sizes(&sizes)?;
+    read(&files)
+}
+
 /// The files' bytes, for the wire.
 fn read(paths: &[PathBuf]) -> Result<Vec<Attachment>, String> {
     paths
@@ -122,17 +133,8 @@ fn file_name(p: &std::path::Path) -> String {
 }
 
 impl Hoomate {
-    /// 📎: the system's file picker; the picked files join the composer's chips.
-    pub(super) fn attach_button(&self, c: Composer, cx: &mut Context<Self>) -> impl IntoElement {
-        let id = match c {
-            Composer::Channel => "attach-channel",
-            Composer::Task => "attach-task",
-        };
-        chrome::icon_button(id, "attach.svg", false, "Attach files", self.theme)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_files(c, cx)))
-    }
-
-    fn pick_files(&mut self, c: Composer, cx: &mut Context<Self>) {
+    /// The system's file picker; the picked files join the composer's chips.
+    pub(super) fn pick_files(&mut self, c: Composer, cx: &mut Context<Self>) {
         let picking = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -242,27 +244,6 @@ impl Hoomate {
                     d.child(div().text_xs().text_color(t.red).child(n))
                 }),
         )
-    }
-
-    /// The files a message carried, as chips that open them in the viewer.
-    pub(super) fn sent_files(
-        &self,
-        i: usize,
-        channel: &str,
-        task: Option<&str>,
-        files: &[String],
-        cx: &mut Context<Self>,
-    ) -> Option<gpui::Div> {
-        let docs: Vec<Document> = files
-            .iter()
-            .map(|p| Document {
-                path: p.clone(),
-                kind: "file".into(),
-                title: attach::shown_name(p).to_string(),
-            })
-            .collect();
-        // Offset from the result chips' ids, which use the same message index.
-        self.document_chips(100_000 + i, channel, task, &docs, cx)
     }
 }
 

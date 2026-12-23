@@ -51,6 +51,82 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        // The places, the box and the rows: the design's own icons, most on a 24 px grid.
+        let drawn: Option<(u8, &str)> = Some(match path {
+            "home.svg" => (
+                24,
+                r#"<path d="M3.5 11 12 4l8.5 7"/><path d="M5.5 9.5V20h5v-5.5h3V20h5V9.5"/>"#,
+            ),
+            "chat.svg" => (
+                24,
+                r#"<path d="M5.5 5h13A2.5 2.5 0 0 1 21 7.5v7a2.5 2.5 0 0 1-2.5 2.5H11l-4.5 3.5V17h-1A2.5 2.5 0 0 1 3 14.5v-7A2.5 2.5 0 0 1 5.5 5z"/>"#,
+            ),
+            "channels.svg" => (
+                24,
+                r#"<rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/>"#,
+            ),
+            "artefacts.svg" => (
+                24,
+                r#"<rect x="3.5" y="4" width="10" height="12.5" rx="2"/><path d="M16.5 7.5h2a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2v-1.5M6.5 8h4M6.5 11h4"/>"#,
+            ),
+            "clock-l.svg" => (
+                24,
+                r#"<circle cx="12" cy="12" r="8.2"/><path d="M12 7.5V12l3 2"/>"#,
+            ),
+            "find.svg" => (
+                24,
+                r#"<circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/>"#,
+            ),
+            "gear.svg" => (
+                24,
+                r#"<circle cx="12" cy="12" r="3"/><path d="M12 3.5v2.2M12 18.3v2.2M20.5 12h-2.2M5.7 12H3.5M18 6l-1.6 1.6M7.6 16.4 6 18M18 18l-1.6-1.6M7.6 7.6 6 6"/>"#,
+            ),
+            "context.svg" => (
+                24,
+                r#"<path d="m12 4 8.5 4.5L12 13 3.5 8.5z"/><path d="m3.5 12.5 8.5 4.5 8.5-4.5"/><path d="m3.5 16.5 8.5 4.5 8.5-4.5"/>"#,
+            ),
+            "pin.svg" => (
+                24,
+                r#"<path d="M9 4h6l-.8 6 3.3 3.5h-11L9.8 10z"/><path d="M12 13.5V20"/>"#,
+            ),
+            "reply.svg" => (
+                24,
+                r#"<path d="M9.5 7 4.5 12l5 5"/><path d="M5 12h9a5 5 0 0 1 5 5v1"/>"#,
+            ),
+            "plus.svg" => (
+                16,
+                r#"<path d="M8 3v10M3 8h10"/>"#,
+            ),
+            "send.svg" => (
+                16,
+                r#"<path d="M8 13V3M4 7l4-4 4 4"/>"#,
+            ),
+            "check-l.svg" => (
+                24,
+                r#"<path d="m5 12.5 4.5 4.5L19 7.5"/>"#,
+            ),
+            "more-l.svg" => (
+                24,
+                r#"<circle cx="5" cy="12" r="1.3" fill="black"/><circle cx="12" cy="12" r="1.3" fill="black"/><circle cx="19" cy="12" r="1.3" fill="black"/>"#,
+            ),
+            "chevron.svg" => (
+                16,
+                r#"<path d="m4 6 4 4 4-4"/>"#,
+            ),
+            "chevron-right.svg" => (
+                16,
+                r#"<path d="m6 3 5 5-5 5"/>"#,
+            ),
+            _ => (0, ""),
+        })
+        .filter(|(grid, _)| *grid > 0);
+        if let Some((grid, shapes)) = drawn {
+            let width = f32::from(grid) * 0.075;
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {grid} {grid}" fill="none" stroke="black" stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round">{shapes}</svg>"#
+            );
+            return Ok(Some(Cow::Owned(svg.into_bytes())));
+        }
         let shapes = match path {
             "minimize.svg" => r#"<path d="M4 8H12"/>"#,
             "maximize.svg" => r#"<path d="M4.5 4.5H11.5V11.5H4.5Z"/>"#,
@@ -121,7 +197,7 @@ pub fn icon_button(
     id: &'static str,
     icon: &'static str,
     on: bool,
-    tip: &'static str,
+    tip: impl Into<SharedString>,
     t: Theme,
 ) -> Stateful<Div> {
     styled_button(id, icon, on, tip, t, t.hover)
@@ -133,10 +209,11 @@ fn styled_button(
     id: &'static str,
     icon: &'static str,
     on: bool,
-    tip: &'static str,
+    tip: impl Into<SharedString>,
     t: Theme,
     hover: gpui::Hsla,
 ) -> Stateful<Div> {
+    let tip: SharedString = tip.into();
     div()
         .id(id)
         .debug_selector(move || id.to_string())
@@ -151,7 +228,7 @@ fn styled_button(
         .hover(move |s| s.bg(hover))
         // A press on a button is not a press on the handle under it.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip.to_string())).into())
         .child(
             svg()
                 .path(icon)
@@ -488,6 +565,22 @@ mod tests {
             "attach.svg",
             "copy.svg",
             "check.svg",
+            "home.svg",
+            "chat.svg",
+            "channels.svg",
+            "artefacts.svg",
+            "clock-l.svg",
+            "find.svg",
+            "gear.svg",
+            "context.svg",
+            "pin.svg",
+            "reply.svg",
+            "plus.svg",
+            "send.svg",
+            "check-l.svg",
+            "more-l.svg",
+            "chevron.svg",
+            "chevron-right.svg",
         ] {
             assert!(Assets.load(name).unwrap().is_some(), "{name}");
         }

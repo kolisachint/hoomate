@@ -1,117 +1,64 @@
-//! The sidebar: the workstation, Search, then the emoji tree (🏠 Home, 🙋 Needs you, groups,
-//! channels one step in, open tasks one more step in) with thin guide lines, and a footer with
-//! ⚙️ Settings and the connection dot. Its rows come from `hoomate_core::sidebar`.
+//! The sidebar: Ask or find and Hide at the top, the five places, the channels with their tasks,
+//! then what runs now and the laptop. Exactly one row is marked: what is open. The rows come
+//! from `hoomate_core::sidebar`.
 
-use crate::device::zpx;
-use gpui::{ClickEvent, Context, FontWeight, Hsla, IntoElement, div, prelude::*, svg};
-use hoomate_client::Status;
+use gpui::{
+    ClickEvent, Context, FontWeight, IntoElement, MouseButton, SharedString, Stateful, div,
+    prelude::*,
+};
+use hoomate_core::board;
+use hoomate_core::places::{PLACES, PlaceId};
 use hoomate_core::reorganise::Node;
-use hoomate_core::sidebar::{self, Badge, NodeId, Row, RowKind};
-use hoomate_protocol::TaskState;
+use hoomate_core::sidebar::{self, NodeId, Open, Row, RowKind};
+use hoomate_core::words::workstation_detail;
 
-use super::{Hoomate, OpenPalette, Pane, View};
-use crate::chrome::{self, BAND, Tip};
-use crate::device::DeviceSettings;
-use crate::settings::OpenSettings;
-use crate::theme::Theme;
-
-/// The step each level of the tree goes in. A row's height is in Settings › Appearance.
-const INDENT: f32 = 16.;
-
-/// A task's state as a dot, for when Settings › Appearance › Use emoji for states is off.
-fn state_dot(t: Theme, s: TaskState) -> gpui::Div {
-    let d = div().size(zpx(8.)).rounded_full().flex_none();
-    match s {
-        TaskState::Working => d.bg(t.accent),
-        TaskState::NeedsYou => d.bg(t.amber),
-        TaskState::Stopped => d.bg(t.red),
-        TaskState::Done => d.border_1().border_color(t.green),
-    }
-}
-
-fn count(t: Theme, n: usize, amber: bool) -> gpui::Div {
-    let d = div()
-        .px(zpx(6.))
-        .rounded_full()
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
-        .flex_none()
-        .child(n.to_string());
-    if amber {
-        d.bg(t.amber_soft).text_color(t.amber)
-    } else {
-        d.text_color(t.muted)
-    }
-}
-
-fn dot(color: Hsla) -> gpui::Div {
-    div().size(zpx(8.)).rounded_full().flex_none().bg(color)
-}
+use super::parts::{amber, dot, emoji, fs, icon, ring, state_mark};
+use super::{Full, Hoomate, Pane, Side, View, key, place_icon};
+use crate::chrome;
+use crate::device::{DeviceSettings, zpx};
 
 impl Hoomate {
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        let (host, detail) = self
-            .ws
-            .workstation
-            .as_ref()
-            .map(|w| (w.name.clone(), hoomate_core::summary::workstation_detail(w)))
-            .unwrap_or_else(|| ("hoomate".into(), String::new()));
-        let status_color = match &self.status {
-            Status::Connected { .. } => t.green,
-            Status::Connecting | Status::Offline { .. } => t.muted,
-            Status::Refused { .. } => t.red,
+        // The task on screen, itself or through its artefact.
+        let task = match (&self.viewer, &self.side) {
+            (Some(v), _) => match &v.what {
+                Full::Artefact(a) => self.ws.artefact(a).and_then(|a| a.task_id.clone()),
+                Full::File { .. } => None,
+            },
+            (None, Some(Side::Task(t))) => Some(t.clone()),
+            _ => None,
         };
-        let status_text = self.status.line();
-        let mut list: Vec<gpui::AnyElement> = Vec::new();
-        for (i, row) in sidebar::rows(&self.ws, &self.side).into_iter().enumerate() {
-            // An empty group's line goes in with its row: one child per row keeps the tree's
-            // scrolling to the selected row right.
-            match self.empty_group_hint(&row) {
-                Some(hint) => list.push(
+        let channel = match &self.view {
+            View::Channel(c) => Some(c.as_str()),
+            View::Place(_) => None,
+        };
+        // On a place the place is marked, whatever stands beside it.
+        let marked = channel
+            .and_then(|c| sidebar::marked(&self.ws, &self.tree, Some(c), task.as_deref()));
+        let rows = sidebar::rows(&self.ws, &self.tree);
+        let mut tree: Vec<gpui::AnyElement> = Vec::new();
+        for (i, row) in rows.iter().enumerate() {
+            tree.push(self.tree_row(i, row, marked.as_ref() == Some(&row.id), cx));
+            if let NodeId::Group(g) = &row.id
+                && row.fold != Some(true)
+                && self.ws.shown_channels_in(g).next().is_none()
+            {
+                tree.push(
                     div()
-                        .flex()
-                        .flex_col()
-                        .flex_none()
-                        .child(self.render_row(i, row, cx))
-                        .child(hint)
+                        .pl(zpx(26.))
+                        .py(zpx(4.))
+                        .text_size(fs(12.))
+                        .text_color(t.muted)
+                        .child("No channels yet")
                         .into_any_element(),
-                ),
-                None => list.push(self.render_row(i, row, cx).into_any_element()),
+                );
             }
         }
-        if self.ws.workstation.is_some() && self.ws.channels.len() <= 1 {
-            list.push(
-                div()
-                    .px(zpx(8.))
-                    .pt(zpx(12.))
-                    .text_xs()
-                    .text_color(t.muted)
-                    .child("Add a channel with ＋ below.")
-                    .into_any_element(),
-            );
-        }
-        let key = |mac: &'static str, other: &'static str| {
-            if cfg!(target_os = "macos") {
-                mac
-            } else {
-                other
-            }
-        };
-        let tree = self.keyboard_home(
-            div()
-                .id("tree")
-                .size_full()
-                .overflow_y_scroll()
-                .track_scroll(&self.tree_scroll)
-                .flex()
-                .flex_col()
-                .px(zpx(8.))
-                .pb(zpx(12.)),
-            cx,
-        );
+        let places = PLACES.map(|p| self.place_row(p, cx).into_any_element());
         div()
-            .w(zpx(self.sidebar_w))
+            .id("sidebar")
+            .w(gpui::px(self.sidebar_w))
             .flex_none()
             .h_full()
             .flex()
@@ -119,280 +66,404 @@ impl Hoomate {
             .bg(t.panel)
             .border_r_1()
             .border_color(t.border)
-            // The band: the window's handle, the lights' room on macOS, the sidebar toggle.
-            .child(
-                div()
-                    .id("sidebar-band")
-                    .h(zpx(BAND))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .pl(self.band_left(Pane::Sidebar, 16.))
-                    .pr(self.band_right(Pane::Sidebar, 8.))
-                    .map(chrome::drag_window)
-                    .child(self.sidebar_toggle(cx)),
+            .text_size(fs(13.5))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)),
             )
-            // The workstation. One for now: the chevron opens its page in Settings.
             .child(
-                div()
-                    .id("workstation")
-                    .mx(zpx(8.))
-                    .px(zpx(8.))
-                    .h(zpx(42.))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(zpx(8.))
-                    .rounded(zpx(6.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(t.hover))
-                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                        crate::settings::open_section(cx, "workstation");
-                    }))
-                    .child(div().text_base().child("🖥️"))
+                self.band("sidebar-band", Pane::Sidebar)
+                    .border_color(gpui::transparent_black())
+                    .child(div().flex_1())
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t.text)
-                                    .truncate()
-                                    .child(host),
-                            )
-                            .when(!detail.is_empty(), |d| {
-                                d.child(
-                                    div().text_xs().text_color(t.muted).truncate().child(detail),
-                                )
-                            }),
+                        chrome::icon_button(
+                            "ask-open",
+                            "find.svg",
+                            false,
+                            format!("Ask or find  {}", key("⌘K")),
+                            t,
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, window, cx| this.ask_open(window, cx),
+                        )),
                     )
                     .child(
-                        svg()
-                            .path("chevron-down.svg")
-                            .size(zpx(14.))
-                            .flex_none()
-                            .text_color(t.muted),
+                        chrome::icon_button(
+                            "hide-sidebar",
+                            "sidebar-left.svg",
+                            false,
+                            format!("Hide the sidebar  {}", key("⌘\\")),
+                            t,
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                this.show_sidebar = false;
+                                cx.notify();
+                            },
+                        )),
                     ),
             )
             .child(
                 div()
-                    .id("search")
-                    .mx(zpx(8.))
-                    .mb(zpx(8.))
-                    .px(zpx(8.))
-                    .h(zpx(30.))
-                    .flex()
                     .flex_none()
-                    .items_center()
-                    .gap(zpx(8.))
-                    .rounded(zpx(6.))
-                    .border_1()
-                    .border_color(t.border)
-                    .bg(t.bg)
-                    .text_sm()
-                    .text_color(t.muted)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(t.hover))
-                    .child(
-                        svg()
-                            .path("search.svg")
-                            .size(zpx(14.))
-                            .flex_none()
-                            .text_color(t.muted),
-                    )
-                    .child(div().flex_1().child("Search"))
-                    .child(
-                        div()
-                            .px(zpx(5.))
-                            .rounded(zpx(4.))
-                            .border_1()
-                            .border_color(t.border)
-                            .text_xs()
-                            .child(key("⌘K", "Ctrl K")),
-                    )
-                    .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
-                        window.dispatch_action(Box::new(OpenPalette), cx);
-                    })),
+                    .px(zpx(8.))
+                    .pt(zpx(2.))
+                    .pb(zpx(6.))
+                    .flex()
+                    .flex_col()
+                    .children(places),
             )
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .relative()
-                    .child(tree.children(list))
+                    .child(
+                        div()
+                            .id("tree")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.tree_scroll)
+                            .child(
+                                div()
+                                    .mx(zpx(8.))
+                                    .pt(zpx(7.))
+                                    .pb(zpx(12.))
+                                    .border_t_1()
+                                    .border_color(t.border)
+                                    .flex()
+                                    .flex_col()
+                                    .children(tree),
+                            ),
+                    )
                     .child(chrome::scroll_thumb(
                         "tree-thumb",
                         self.tree_scroll.clone(),
                         t,
                     )),
             )
-            .children(self.organise_notice(cx))
-            // The footer: Settings, ＋ for a new channel or group, and how the connection stands.
+            .child(self.now_bar(cx))
+            .child(self.laptop_row(cx))
+    }
+
+    /// A row's box: its height, its mark and its hover.
+    fn row(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        on: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<gpui::Div> {
+        let t = self.theme;
+        div()
+            .id(id.into())
+            .relative()
+            .w_full()
+            .h(cx.global::<DeviceSettings>().row_height())
+            .pl(zpx(8.))
+            .pr(zpx(6.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(zpx(7.))
+            .rounded(zpx(7.))
+            .text_color(t.text)
+            .cursor_pointer()
+            .when(on, |d| {
+                d.bg(t.selection).font_weight(FontWeight::SEMIBOLD)
+            })
+            .when(!on, |d| d.hover(|s| s.bg(t.hover)))
+    }
+
+    fn place_row(&self, p: PlaceId, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let on = match &self.view {
+            View::Place(open) => *open == p,
+            View::Channel(c) => p == PlaceId::Chat && self.ws.is_chat(c),
+        };
+        let waits = self.ws.needs_you();
+        let hover = SharedString::from(format!("place-{}", p.key()));
+        let el = self
+            .row(SharedString::from(format!("go-{}", p.key())), on, cx)
+            .group(hover.clone())
+            .gap(zpx(9.))
+            .when(!on, |d| d.font_weight(FontWeight::MEDIUM))
+            .child(icon(
+                place_icon(p),
+                17.,
+                if on { t.accent } else { t.muted },
+            ))
+            .child(div().flex_1().min_w_0().truncate().child(p.name()))
+            .when(p == PlaceId::Home && waits > 0, |d| {
+                d.child(amber(t, waits))
+            })
+            .when(
+                p == PlaceId::Artefacts && board::has_fresh_artefacts(&self.ws),
+                |d| d.child(dot(t.new)),
+            )
+            .when(p == PlaceId::Channels, |d| {
+                d.child(
+                    div()
+                        .id("new-in-channels")
+                        .size(zpx(22.))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .rounded(zpx(5.))
+                        .opacity(0.)
+                        .group_hover(hover, |s| s.opacity(1.))
+                        .hover(|s| s.bg(t.border))
+                        .child(icon("plus.svg", 14., t.muted))
+                        .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.open_new_menu(e.position(), cx);
+                        })),
+                )
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.show_place(p);
+                cx.notify();
+            }));
+        Self::tip(
+            el,
+            format!("{}  {}", p.name(), key(&format!("⌘{}", p.number()))),
+        )
+    }
+
+    fn tree_row(
+        &self,
+        i: usize,
+        row: &Row,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = self.theme;
+        let group = row.kind == RowKind::Group;
+        let small = matches!(row.kind, RowKind::Task(_) | RowKind::Finished { .. });
+        let id = row.id.clone();
+        let fold_id = row.id.clone();
+        let hover = SharedString::from(format!("tree-{i}"));
+        let node = Node::from_sidebar(&row.id);
+        let renaming = node.as_ref().is_some_and(|n| self.renames_in_tree(n));
+        let fold = div()
+            .id(("fold", i))
+            .size(zpx(16.))
+            .ml(zpx(-4.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .when_some(row.fold, |d, folded| {
+                d.child(icon(
+                    if folded {
+                        "chevron-right.svg"
+                    } else {
+                        "chevron.svg"
+                    },
+                    11.,
+                    t.faint,
+                ))
+                // A group folds with a click anywhere on it.
+                .when(!group, |d| {
+                    d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        sidebar::toggle_fold(&mut this.tree, &fold_id);
+                        cx.notify();
+                    }))
+                })
+            });
+        let name = if renaming {
+            self.rename_box(12.5)
+        } else {
+            div().flex_1().min_w_0().truncate().child(row.label.clone())
+        };
+        let el = self
+            .row(("tree-row", i), on, cx)
+            .group(hover.clone())
+            .when(group, |d| {
+                d.mt(zpx(9.))
+                    .text_size(fs(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.muted)
+            })
+            .when(small, |d| d.ml(zpx(22.)).w_auto().text_size(fs(12.5)))
+            .map(|d| match row.kind {
+                RowKind::Group | RowKind::Channel => {
+                    d.child(fold).child(emoji(&row.emoji, 13.))
+                }
+                RowKind::Task(m) => d
+                    .child(state_mark(t, m, self.emoji_on(cx), 11.5))
+                    .when(m == board::StateMark::Finished, |d| d.opacity(0.7)),
+                RowKind::Finished { .. } => d.pl(zpx(30.)).text_color(t.faint),
+            })
+            .child(name)
+            .when_some(node.clone(), |d, node| {
+                d.child(
+                    div()
+                        .id(("tree-more", i))
+                        .size(zpx(20.))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .rounded(zpx(5.))
+                        .opacity(0.)
+                        .group_hover(hover, |s| s.opacity(1.))
+                        .hover(|s| s.bg(t.border))
+                        .child(icon("more.svg", 15., t.muted))
+                        .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.open_menu(node.clone(), e.position(), cx);
+                        })),
+                )
+            })
+            .when(row.waits > 0 && (!group || row.fold == Some(true)), |d| {
+                d.child(amber(t, row.waits))
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                match sidebar::activate(&this.ws, &mut this.tree, &id) {
+                    Open::Channel(c) => {
+                        // The channel itself: its open task closes.
+                        if this.view == View::Channel(c.clone()) {
+                            this.side = None;
+                        }
+                        this.show_channel(c);
+                    }
+                    Open::Task { task, .. } => this.open_task(task, true, cx),
+                    Open::Nothing => {}
+                }
+                cx.notify();
+            }));
+        match node {
+            Some(node) => {
+                let label = format!("{} {}", row.emoji, row.label);
+                let el = self.with_menu(el, node.clone(), cx);
+                self.draggable(el, node, label.trim(), cx).into_any_element()
+            }
+            None => el.into_any_element(),
+        }
+    }
+
+    /// The round number of running agents, with how far they are together.
+    pub(super) fn now_ring(&self, size: f32) -> impl IntoElement {
+        let t = self.theme;
+        let n = board::running(&self.ws);
+        div()
+            .relative()
+            .size(zpx(size))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().absolute().top_0().left_0().child(ring(
+                t,
+                size,
+                size / 11.,
+                board::overall(&self.ws).part(),
+                n > 0,
+            )))
             .child(
                 div()
-                    .px(zpx(16.))
-                    .h(zpx(40.))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(zpx(8.))
-                    .border_t_1()
-                    .border_color(t.border)
-                    .child(
-                        div()
-                            .id("settings")
-                            .flex_1()
-                            .flex()
-                            .gap(zpx(8.))
-                            .text_sm()
-                            .text_color(t.muted)
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(t.text))
-                            .child("⚙️")
-                            .child("Settings")
-                            .on_click(|_: &ClickEvent, window, cx| {
-                                window.dispatch_action(Box::new(OpenSettings), cx);
-                            }),
-                    )
-                    .child(self.plus_button(cx))
-                    .child(
-                        div()
-                            .id("status")
-                            .tooltip(move |_, cx| {
-                                let s = status_text.clone();
-                                cx.new(|_| Tip(s)).into()
-                            })
-                            .child(dot(status_color)),
-                    ),
+                    .text_size(fs(12.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(n.to_string()),
             )
     }
 
-    fn render_row(&self, i: usize, row: Row, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Now, at the foot of the sidebar: what runs and what runs next.
+    fn now_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        // The row of what the middle and right panes show is filled.
-        let open = match &row.id {
-            NodeId::Home => self.view == View::Home && self.task.is_none(),
-            NodeId::NeedsYou => self.view == View::NeedsYou && self.task.is_none(),
-            NodeId::Files => self.view == View::Files && self.task.is_none(),
-            NodeId::Channel(c) => self.view == View::Channel(c.clone()) && self.task.is_none(),
-            NodeId::Task(id) => self.task.as_ref() == Some(id),
-            _ => false,
-        };
-        let fold_id = row.id.clone();
-        let caret = div()
-            .id(("fold", i))
-            .w(zpx(12.))
-            .flex_none()
+        let (first, second) = board::now_button(&self.ws, self.now(), &self.zone);
+        let el = div()
+            .id("now")
+            .mx(zpx(8.))
+            .mb(zpx(6.))
+            .px(zpx(10.))
+            .py(zpx(8.))
             .flex()
+            .flex_none()
             .items_center()
-            .when_some(row.fold, |d, folded| {
-                d.child(
-                    svg()
-                        .path(if folded {
-                            "chevron-right.svg"
-                        } else {
-                            "chevron-down.svg"
-                        })
-                        .size(zpx(11.))
-                        .text_color(t.muted),
-                )
+            .gap(zpx(10.))
+            .rounded(zpx(12.))
+            .border_1()
+            .border_color(if self.now_open {
+                t.accent.opacity(0.5)
+            } else {
+                t.border
             })
-            .when(row.fold.is_some(), |d| {
-                d.cursor_pointer()
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        if !this.side.folded.remove(&fold_id) {
-                            this.side.folded.insert(fold_id.clone());
-                        }
-                        cx.notify();
-                    }))
-            });
-        let (color, weight) = match row.kind {
-            RowKind::Home | RowKind::NeedsYou | RowKind::Files => (t.text, FontWeight::MEDIUM),
-            RowKind::Group => (t.muted, FontWeight::SEMIBOLD),
-            RowKind::Channel => (t.text, FontWeight::NORMAL),
-            RowKind::Task { closed: true, .. } | RowKind::Closed { .. } => {
-                (t.muted, FontWeight::NORMAL)
-            }
-            RowKind::Task { .. } => (t.text, FontWeight::NORMAL),
-        };
-        let dim = matches!(row.kind, RowKind::Task { closed: true, .. });
-        // The guide lines: one thin line for each level the row sits in.
-        let guides = (0..row.depth).map(|level| {
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(zpx(8. + 6. + INDENT * level as f32))
-                .w(zpx(1.))
-                .bg(t.border)
-        });
-        let device = cx.global::<DeviceSettings>();
-        let (emoji_states, row_height) = (device.emoji_states, device.row_height());
-        let r = row.clone();
-        let label = div()
+            .bg(t.card)
+            .cursor_pointer()
+            .hover(|s| s.border_color(t.accent.opacity(0.5)))
+            .child(self.now_ring(32.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(fs(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(first),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(fs(12.))
+                            .text_color(t.muted)
+                            .child(second),
+                    ),
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.toggle_now();
+                cx.notify();
+            }));
+        Self::tip(el, format!("Now  {}", key("⌘6")))
+    }
+
+    /// The laptop and whether it answers. A click opens its settings.
+    fn laptop_row(&self, _: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let (name, detail) = self
+            .ws
+            .workstation
+            .as_ref()
+            .map(|w| (w.name.clone(), workstation_detail(w)))
+            .unwrap_or_else(|| ("hoomate".into(), String::new()));
+        let off = self.offline();
+        let el = div()
+            .id("laptop")
             .flex_1()
             .min_w_0()
-            .truncate()
-            .text_sm()
-            .font_weight(weight)
-            .text_color(color)
-            .when(matches!(row.kind, RowKind::Closed { .. }), |d| d.text_xs())
-            .child(row.label.clone());
-        let label = self.organise_label(&row, label);
-        let el = div()
-            .id(("row", i))
-            .relative()
-            .h(row_height)
-            .flex_none()
-            .pl(zpx(4. + INDENT * row.depth as f32))
-            .pr(zpx(8.))
+            .px(zpx(6.))
+            .py(zpx(4.))
             .flex()
             .items_center()
-            .gap(zpx(6.))
-            .rounded(zpx(6.))
+            .gap(zpx(9.))
+            .rounded(zpx(7.))
+            .text_size(fs(12.))
+            .text_color(t.muted)
             .cursor_pointer()
-            .when(open, |d| d.bg(t.selection))
-            .when(!open && row.selected, |d| d.bg(t.hover))
-            .when(!open, |d| d.hover(|s| s.bg(t.hover)))
-            .when(row.selected, |d| {
-                d.border_1().border_color(t.accent.opacity(0.4))
+            .hover(|s| s.bg(t.hover))
+            .child(dot(if off { t.faint } else { t.green }))
+            .child(div().min_w_0().truncate().child(if off {
+                format!("{name}, offline")
+            } else {
+                name
+            }))
+            .on_click(|_, _, cx| crate::settings::open_section(cx, "workstation"));
+        div()
+            .flex_none()
+            .px(zpx(8.))
+            .py(zpx(5.))
+            .flex()
+            .border_t_1()
+            .border_color(t.border)
+            .child(if detail.is_empty() {
+                el
+            } else {
+                Self::tip(el, format!("{}. {detail}", self.status.line()))
             })
-            .children(guides)
-            .child(caret)
-            .map(|d| match row.kind {
-                RowKind::Task { state, .. } if !emoji_states => {
-                    d.child(state_dot(t, state).when(dim, |d| d.opacity(0.5)))
-                }
-                _ if row.emoji.is_empty() => d,
-                _ => d.child(
-                    div()
-                        .flex_none()
-                        .text_sm()
-                        .when(dim, |d| d.opacity(0.5))
-                        .child(row.emoji.clone()),
-                ),
-            })
-            .child(label)
-            .map(|d| match row.badge {
-                Badge::Amber(n) => d.child(count(t, n, true)),
-                Badge::Grey(n) => d.child(count(t, n, false)),
-                Badge::None => d,
-            })
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                // A click while renaming this row stays in the field.
-                if Node::from_sidebar(&r.id).is_some_and(|n| this.org_renaming(&n)) {
-                    return;
-                }
-                let open = sidebar::activate(&this.ws, &mut this.side, &r);
-                window.focus(&this.focus, cx);
-                this.opened(open, cx);
-            }));
-        self.organise_row(i, &row, el, cx)
     }
 }

@@ -13,7 +13,7 @@
 //! Every app (GPUI and the iPhone app through `hoomate-ffi`) builds its menus, its drag and drop
 //! and its checks from here, and the host checks the same rules again.
 
-use hoomate_protocol::{ClientMessage, ContextKind, TaskState};
+use hoomate_protocol::{Author, ClientMessage, ContextKind, Place, TaskState};
 
 use crate::Workspace;
 use crate::artefacts::FileKind;
@@ -328,9 +328,26 @@ pub fn menu(ws: &Workspace, node: &Node) -> Vec<MenuItem> {
                 above(item(Action::DeleteCheckpoint, "Delete checkpoint", None)),
             ]
         }
-        Node::Talk { channel, id } => context_lines(ws, channel, id),
+        Node::Talk { channel, id } => {
+            let mut m = context_lines(ws, channel, id);
+            m.push(above(item(Action::CopyText, "Copy the answer", None)));
+            m
+        }
         _ => vec![],
     }
+}
+
+/// The words "Copy the answer" puts on the clipboard: what the agent said after the question.
+pub fn answer_text(ws: &Workspace, channel: &str, question: &str) -> Option<String> {
+    let list = ws.messages(&Place::Channel(channel.to_string()));
+    let at = list.iter().position(|m| m.id == question)?;
+    let words: Vec<String> = list[at + 1..]
+        .iter()
+        .take_while(|m| m.author != Author::You)
+        .filter(|m| m.author == Author::Coordinator && !m.step && !m.text.is_empty())
+        .map(|m| crate::shown::text(ws, m).into_owned())
+        .collect();
+    (!words.is_empty()).then(|| words.join("\n\n"))
 }
 
 fn is_pinned(ws: &Workspace, channel: &str, id: &str) -> bool {

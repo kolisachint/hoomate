@@ -1,6 +1,8 @@
 //! A document the person opened in the viewer (a result file in a channel's folder): its name
 //! and where its text stands. Both apps keep one of these for the open viewer.
 
+use crate::artefacts::{FileKind, table_as_markdown};
+
 /// Where an opened document stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DocState {
@@ -71,6 +73,24 @@ pub fn is_markdown(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_page_opened_outside_has_its_scripts_off() {
+        let p = super::page_without_scripts("<!DOCTYPE html><html lang=\"en\"><HEAD><title>A</title>");
+        assert!(p.starts_with("<!DOCTYPE html><html lang=\"en\"><HEAD><meta http-equiv"));
+        assert!(p.ends_with("<title>A</title>"));
+        assert!(super::page_without_scripts("<p>Hi</p>").starts_with("<meta"));
+        assert!(super::page_without_scripts("<header>Hi</header>").starts_with("<meta"));
+    }
+
+    #[test]
+    fn a_table_reads_as_a_page() {
+        assert!(super::reads_as_page("costs.csv") && super::reads_as_page("a/b.tsv"));
+        assert_eq!(
+            super::text_to_show("costs.csv", "Item,Price\nSeed,4\n"),
+            "| Item | Price |\n| --- | ---: |\n| Seed | 4 |\n"
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -102,17 +122,46 @@ pub fn is_html(path: &str) -> bool {
     name.ends_with(".html") || name.ends_with(".htm")
 }
 
-/// True for a file the reader draws as a page (Markdown, or HTML turned into Markdown); other
-/// text shows as its source.
-pub fn reads_as_page(path: &str) -> bool {
-    is_markdown(path) || is_html(path)
+/// An HTML page with its scripts off, for opening it outside the app: the page says so itself,
+/// first thing in its head.
+pub fn page_without_scripts(html: &str) -> String {
+    const RULE: &str =
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'\">";
+    let low = html.to_ascii_lowercase();
+    let after = |tag: &str| {
+        let at = low.find(tag)?;
+        Some(at + low[at..].find('>')? + 1)
+    };
+    let at = after("<head>")
+        .or_else(|| after("<head "))
+        .or_else(|| after("<html"))
+        .or_else(|| after("<!doctype"))
+        .unwrap_or(0);
+    format!("{}{RULE}{}", &html[..at], &html[at..])
 }
 
+/// True for a file of rows: `.csv` and `.tsv`.
+pub fn is_table(path: &str) -> bool {
+    FileKind::of(path) == FileKind::Table
+}
+
+/// True for a file the reader draws as a page (Markdown, or HTML or a table turned into
+/// Markdown); other text shows as its source.
+pub fn reads_as_page(path: &str) -> bool {
+    is_markdown(path) || is_html(path) || is_table(path)
+}
+
+/// The most rows of a table the reader draws.
+const TABLE_ROWS: usize = 500;
+
 /// The text the reader shows for a file: an HTML page as Markdown (headings, paragraphs, lists,
-/// links, bold and code kept; scripts, styles and other tags left out), any other file as it is.
+/// links, bold and code kept; scripts, styles and other tags left out), a table as a Markdown
+/// table, any other file as it is.
 pub fn text_to_show(path: &str, text: &str) -> String {
     if is_html(path) {
         html_as_markdown(text)
+    } else if is_table(path) {
+        table_as_markdown(path, text, TABLE_ROWS)
     } else {
         text.to_string()
     }

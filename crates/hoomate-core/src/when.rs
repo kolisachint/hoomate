@@ -129,6 +129,25 @@ pub fn minute_label(minute: u16) -> String {
     format!("{h}:{m:02} {half}")
 }
 
+/// Minutes after midnight from what the person typed in a time field: "9", "9:30", "7:15 pm",
+/// "19:15".
+pub fn read_minute(text: &str) -> Option<u16> {
+    let t = text.trim().to_lowercase();
+    let (t, half) = match (t.strip_suffix("am"), t.strip_suffix("pm")) {
+        (Some(t), _) => (t.trim().to_string(), Some(0)),
+        (_, Some(t)) => (t.trim().to_string(), Some(12)),
+        _ => (t, None),
+    };
+    let (h, m) = t.split_once([':', '.']).unwrap_or((&t, "0"));
+    let (h, m): (u16, u16) = (h.trim().parse().ok()?, m.trim().parse().ok()?);
+    let h = match half {
+        Some(add) if (1..=12).contains(&h) => h % 12 + add,
+        None if h < 24 => h,
+        _ => return None,
+    };
+    (m < 60).then_some(h * 60 + m)
+}
+
 /// "Today", "Tomorrow", "Yesterday", "Friday" within the coming week, else "Dec 28".
 pub fn day_label(at: Millis, now: Millis, zone: &Zone) -> String {
     let (day, today) = (zone.at(at).date(), zone.at(now).date());
@@ -572,6 +591,16 @@ fn find_clock<'a>(at: &impl Fn(usize) -> &'a str, used: &[bool], day_known: bool
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_typed_time_is_read() {
+        let read = super::read_minute;
+        assert_eq!(read("9"), Some(540));
+        assert_eq!(read("7:15 PM"), Some(19 * 60 + 15));
+        assert_eq!(read("12:00 am"), Some(0));
+        assert_eq!(read("19.15"), Some(19 * 60 + 15));
+        assert_eq!((read("25:00"), read("13 pm"), read("soon")), (None, None, None));
+    }
+
     use super::*;
 
     /// Wednesday, December 23, 2026, 10:00 in Kolkata.

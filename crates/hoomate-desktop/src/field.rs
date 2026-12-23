@@ -99,6 +99,12 @@ impl Field {
         cx.notify();
     }
 
+    /// Selects all of it, so typing replaces it (a name being changed).
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.line.select_all();
+        cx.notify();
+    }
+
     /// Several lines: Enter starts a new line instead of confirming (Settings' instructions).
     pub fn multiline(mut self) -> Self {
         self.line = Line::multiline(std::mem::take(&mut self.line.text));

@@ -24,7 +24,7 @@ Usage:
   hoomate channel add GROUP/NAME [--folder PATH] [--emoji E] [--description TEXT] [--group-emoji E]
                                           add a channel (the group is made when missing)
   hoomate ask [--channel NAME] [--file PATH]... TEXT...
-                                          ask in Home or a channel; a task starts for it
+                                          ask in General or a channel; a task starts for it
   hoomate tree                            print the sidebar tree
   hoomate watch                           print the tree again on every change
   hoomate service                         print a launchd or systemd unit for the host

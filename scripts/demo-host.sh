@@ -34,7 +34,8 @@ done
 "$bin" ask "Find a dentist open on Saturdays" >/dev/null
 # The scripted worker reaches its first question after a few paced steps.
 for _ in $(seq 1 60); do
-    if "$bin" tree | head -1 | grep -q "(3 need you)"; then break; fi
+    tree="$("$bin" tree)"
+    case "${tree%%$'\n'*}" in *"3 things need you"*) break ;; esac
     sleep 0.5
 done
 

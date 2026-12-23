@@ -1,94 +1,103 @@
-//! The window: the sidebar tree, the open view (a channel, 🏠 Home or 🙋 Needs you), and the open
-//! task.
+//! The window: the sidebar, what is open beside it, and the pane on the right.
 //!
 //! ```text
-//! ┌ sidebar ─────────┬ channel ─────────────────────┬ task ──────────────────┐
-//! │ 🖥️ laptop      ▾ │ 🌱 Garden plan  Seeds & beds │ 🙋 Pick seed kits      │
-//! │ 🔍 Search     ⌘K │                              │ Needs you              │
-//! │ 🏠 Home        3 │ hoomate: On it.              │ ✓ Read the plan        │
-//! │ 🙋 Needs you   1 │ ┌ 🙋 Needs you · Pick seeds  │ ◉ Compare kits         │
-//! │ ▾ 🗂️ Personal    │ │ 🔐 Change plan.md?         │ ○ Order                │
-//! │   │ 🌱 Garden  1 │ │ [Approve] [Decline]        │ ▸ Activity · 3 steps   │
-//! │   │ │ 🙋 Pick… │ └──────────────────────────────│ Reply…                 │
-//! │ ⚙️ Settings   🟢 │ Active · 1   [Ask…] [Auto ▾] │ Goes to this task's …  │
-//! └──────────────────┴──────────────────────────────┴────────────────────────┘
+//! ┌ sidebar ─────────┬ Home, a chat or a channel ────┬ task, artefacts, context ┐
+//! │ ● ● ●     🔍  ◧  │ ‹  🌱 Garden  1 needs you      │ ‹ 🌱 Garden      ⋯ ⤢ ×   │
+//! │ ⌂ Home         1 │                                │ Pick seed kits           │
+//! │ ◯ Chat           │  Your turn                     │ Needs you                │
+//! │ ▦ Channels     ＋ │  ┌ Which kit? ──────────────┐  │ ┌ Which kit? ──────────┐ │
+//! │ ▤ Artefacts    • │  │ [1 Bloom] [2 Kitchen]    │  │ │ …                    │ │
+//! │ ◷ Scheduled      │  └──────────────────────────┘  │ └──────────────────────┘ │
+//! │ ▾ 🏡 Personal     │  New for you                   │ Steps ▬▬▬── 2 of 5  Show │
+//! │   ▾ 🌱 Garden  1 │  HTML  Beds plan.html        › │                          │
+//! │ (2) 2 working    │ ╭ Ask, find or schedule  ⌘K ╮  │ ╭ Message this task   ↑ ╮ │
+//! └──────────────────┴────────────────────────────────┴──────────────────────────┘
 //! ```
 //!
-//! There is no system title bar: each pane's top row is the window's handle, with the window
-//! buttons where they belong (`chrome`). The sidebar's band and the channel's header carry the
-//! two toggles: the left one shows or hides the sidebar (Cmd-\), the right one the task pane
-//! (Cmd-Shift-\, which reopens the task shown last). Cmd-] hides the channel (the task moves
-//! left), Cmd-W or Esc closes the task, Cmd-J shows Needs you and goes back. A 📄 chip on a result
-//! opens the file in Inkuno's reader in the task pane's place (`document.rs`); Esc goes back to the
-//! task. Every pane scrolls on its own, with a thumb while it overflows.
+//! Five places ([`PlaceId`]) and the channels are in the sidebar (`tree_view.rs`); the places
+//! are drawn in `place_view.rs`, a channel or chat and the box in `feed_view.rs`, the pane on
+//! the right and an open artefact in `side_view.rs`, Ask or find and Now in `ask_view.rs`, and
+//! menus, forms and notices in `organise_view.rs`. The parts they share are in `parts.rs`. What
+//! they show is worked out in `hoomate_core` (`board`, `feed`, `sidebar`, `artefacts`,
+//! `context`), which the iPhone app uses too.
 //!
-//! The pieces are drawn in their own files: `tree_view.rs` (the sidebar), `feed_view.rs` (the
-//! channel, Home and Needs you, with their items, the Active tray and the composer) and
-//! `task_view.rs` (the task). What they show is worked out in `hoomate_core::sidebar` and
-//! `hoomate_core::feed`, which the iPhone app can use too.
+//! An artefact takes the whole space, with Back first. Esc goes out one step. There is no system
+//! title bar: each pane's top row is the window's handle (`chrome`).
 
-use crate::device::zpx;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, KeyBinding, ScrollHandle,
-    SharedString, Stateful, Window, actions, div, prelude::*, px,
+    App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, KeyBinding,
+    ScrollHandle, Stateful, Window, actions, div, prelude::*, px,
 };
 use hoomate_client::{Client, Event, Pairing, Status};
+use hoomate_core::ask::Opened;
+use hoomate_core::artefacts::{self, FileKind};
+use hoomate_core::board::{self, StateMark, Turn};
 use hoomate_core::document::{DocState, OpenDocument};
-use hoomate_core::feed::{self, AskOwner};
-use hoomate_core::sidebar::{self, Move, NodeId, Open, SidebarState};
+use hoomate_core::places::{PLACES, PlaceId};
+use hoomate_core::sidebar::SidebarState;
+use hoomate_core::when::Zone;
 use hoomate_core::{Workspace, panes};
-use hoomate_protocol::{AskMode, ClientMessage, OptionStyle, Place};
+use hoomate_protocol::{AskMode, ClientMessage, Place, Rule};
 
 use crate::chrome::{self, BAND, LIGHTS_ROOM, PILL_ROOM};
-use crate::device::DeviceSettings;
-use crate::document::{self, DocumentEvent, DocumentView};
+use crate::device::{DeviceSettings, zpx};
+use crate::document::{DocumentEvent, DocumentView};
 use crate::field::{Field, FieldEvent};
 use crate::theme::Theme;
 
+#[path = "ask_view.rs"]
+mod ask_view;
 #[path = "attach_view.rs"]
 mod attach_view;
 #[path = "feed_view.rs"]
 mod feed_view;
 #[path = "organise_view.rs"]
 mod organise_view;
-#[path = "palette.rs"]
-mod palette;
-#[path = "task_view.rs"]
-mod task_view;
+#[path = "parts.rs"]
+mod parts;
+#[path = "place_view.rs"]
+mod place_view;
+#[path = "side_view.rs"]
+mod side_view;
 #[path = "tree_view.rs"]
 mod tree_view;
+use ask_view::AskState;
 use attach_view::{Composer, Picked};
-use organise_view::{NewChannel, NewGroup, Organise};
-use palette::{OpenPalette, PaletteState};
+use organise_view::Organise;
+use parts::Look;
 
 actions!(
     hoomate,
     [
-        Up,
-        Down,
-        Fold,
-        Unfold,
-        OpenRow,
-        First,
-        Last,
-        ToggleNeedsYou,
-        ToggleSidebar,
-        ToggleTaskPane,
-        ToggleChannel,
+        GoHome,
+        GoChat,
+        GoChannels,
+        GoArtefacts,
+        GoScheduled,
+        ShowNow,
+        AskOrFind,
+        HomeAndBack,
+        NewChat,
+        Write,
         GoBack,
         GoForward,
-        CloseTask,
+        FocusPane,
+        ToggleSidebar,
+        ClosePane,
         Escape,
-        FocusTree,
-        FocusComposer,
-        FocusReply,
         AnswerFirst,
         AnswerSecond,
         AnswerThird,
+        PreviousThing,
+        NextThing,
+        ScrollUp,
+        ScrollDown,
+        PageUp,
+        PageDown,
         /// ⌘+ (Ctrl +): all text one step larger, in every window.
         TextBigger,
         /// ⌘− (Ctrl −): all text one step smaller.
@@ -108,39 +117,39 @@ pub fn zoom_text(cx: &mut App, change: fn(f32) -> f32) {
 }
 
 pub fn bindings() -> Vec<KeyBinding> {
-    let tree = Some("Tree");
+    // The window's own keys, while no text is typed.
+    let keys = Some("Keys");
     let app = Some("Hoomate");
     // Command on macOS, Ctrl elsewhere.
     let mac = cfg!(target_os = "macos");
     let w = |on_mac: &'static str, other: &'static str| if mac { on_mac } else { other };
     vec![
-        KeyBinding::new("up", Up, tree),
-        KeyBinding::new("k", Up, tree),
-        KeyBinding::new("down", Down, tree),
-        KeyBinding::new("j", Down, tree),
-        KeyBinding::new("left", Fold, tree),
-        KeyBinding::new("h", Fold, tree),
-        KeyBinding::new("right", Unfold, tree),
-        KeyBinding::new("l", Unfold, tree),
-        KeyBinding::new("enter", OpenRow, tree),
-        KeyBinding::new("space", OpenRow, tree),
-        KeyBinding::new("home", First, tree),
-        KeyBinding::new("end", Last, tree),
-        KeyBinding::new("escape", Escape, tree),
-        KeyBinding::new("1", AnswerFirst, tree),
-        KeyBinding::new("2", AnswerSecond, tree),
-        KeyBinding::new("3", AnswerThird, tree),
-        KeyBinding::new(w("cmd-j", "ctrl-j"), ToggleNeedsYou, app),
-        KeyBinding::new(w("cmd-\\", "ctrl-\\"), ToggleSidebar, app),
-        KeyBinding::new(w("cmd-shift-\\", "ctrl-shift-\\"), ToggleTaskPane, app),
-        KeyBinding::new(w("cmd-alt-\\", "ctrl-alt-\\"), ToggleChannel, app),
+        KeyBinding::new("1", AnswerFirst, keys),
+        KeyBinding::new("2", AnswerSecond, keys),
+        KeyBinding::new("3", AnswerThird, keys),
+        KeyBinding::new("left", PreviousThing, keys),
+        KeyBinding::new("right", NextThing, keys),
+        KeyBinding::new("up", ScrollUp, keys),
+        KeyBinding::new("down", ScrollDown, keys),
+        KeyBinding::new("pageup", PageUp, keys),
+        KeyBinding::new("pagedown", PageDown, keys),
+        KeyBinding::new("space", PageDown, keys),
+        KeyBinding::new("escape", Escape, keys),
+        KeyBinding::new(w("cmd-1", "ctrl-1"), GoHome, app),
+        KeyBinding::new(w("cmd-2", "ctrl-2"), GoChat, app),
+        KeyBinding::new(w("cmd-3", "ctrl-3"), GoChannels, app),
+        KeyBinding::new(w("cmd-4", "ctrl-4"), GoArtefacts, app),
+        KeyBinding::new(w("cmd-5", "ctrl-5"), GoScheduled, app),
+        KeyBinding::new(w("cmd-6", "ctrl-6"), ShowNow, app),
+        KeyBinding::new(w("cmd-k", "ctrl-k"), AskOrFind, app),
+        KeyBinding::new(w("cmd-j", "ctrl-j"), HomeAndBack, app),
+        KeyBinding::new(w("cmd-n", "ctrl-n"), NewChat, app),
+        KeyBinding::new(w("cmd-r", "ctrl-r"), Write, app),
         KeyBinding::new(w("cmd-[", "alt-left"), GoBack, app),
         KeyBinding::new(w("cmd-]", "alt-right"), GoForward, app),
-        KeyBinding::new(w("cmd-1", "ctrl-1"), FocusTree, app),
-        KeyBinding::new(w("cmd-n", "ctrl-n"), FocusComposer, app),
-        KeyBinding::new(w("cmd-shift-n", "ctrl-shift-n"), NewChannel, app),
-        KeyBinding::new(w("cmd-r", "ctrl-r"), FocusReply, app),
-        KeyBinding::new(w("cmd-w", "ctrl-w"), CloseTask, app),
+        KeyBinding::new(w("cmd-.", "ctrl-."), FocusPane, app),
+        KeyBinding::new(w("cmd-\\", "ctrl-\\"), ToggleSidebar, app),
+        KeyBinding::new(w("cmd-w", "ctrl-w"), ClosePane, app),
         KeyBinding::new(w("cmd-q", "ctrl-q"), Quit, None),
         // Text size: everywhere, so the Settings window follows too (a picture in the viewer
         // takes these keys first).
@@ -151,36 +160,107 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(w("cmd-0", "ctrl-0"), TextNormal, None),
     ]
     .into_iter()
-    .chain(palette::bindings())
+    .chain(ask_view::bindings())
     .collect()
 }
 
-/// A place Back and Forward return to: the middle pane's view and the open task, if any.
+/// A key as this system writes it: ⌘K, or Ctrl+K.
+pub(crate) fn key(mac: &str) -> String {
+    if cfg!(target_os = "macos") {
+        return mac.to_string();
+    }
+    match mac {
+        "⌘[" => "Alt+←".into(),
+        "⌘]" => "Alt+→".into(),
+        k => k.replace('⌘', "Ctrl+"),
+    }
+}
+
+/// The icon of a place, the same in the sidebar and in Ask or find.
+fn place_icon(p: PlaceId) -> &'static str {
+    match p {
+        PlaceId::Home => "home.svg",
+        PlaceId::Chat => "chat.svg",
+        PlaceId::Channels => "channels.svg",
+        PlaceId::Artefacts => "artefacts.svg",
+        PlaceId::Scheduled => "clock-l.svg",
+    }
+}
+
+/// What the middle of the window shows.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum View {
+    Place(PlaceId),
+    /// A channel or a chat.
+    Channel(String),
+}
+
+/// The pane on the right.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Side {
+    Task(String),
+    /// The artefacts of the open channel or chat.
+    Artefacts,
+    /// What the agent of the open channel or chat remembers.
+    Context,
+}
+
+/// What takes the whole space.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Full {
+    Artefact(String),
+    /// A file that is not kept as an artefact, such as a picture the person sent.
+    File {
+        channel: String,
+        path: String,
+    },
+}
+
+/// A place Back and Forward return to.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct Spot {
     view: View,
-    task: Option<String>,
+    side: Option<Side>,
+    full: Option<Full>,
 }
 
-/// A place is gone when its channel is archived or its task closed away.
+/// A place is gone when its channel is archived, or its task or artefact removed.
 fn spot_is_live(ws: &Workspace, p: &Spot) -> bool {
     let view = match &p.view {
         View::Channel(c) => ws.is_live(c),
-        View::Home | View::NeedsYou | View::Files => true,
+        View::Place(_) => true,
     };
-    view && p.task.as_ref().is_none_or(|t| ws.task(t).is_some())
+    let side = !matches!(&p.side, Some(Side::Task(t)) if ws.task(t).is_none());
+    let full = match &p.full {
+        Some(Full::Artefact(a)) => ws.artefact(a).is_some_and(|a| a.removed_at.is_none()),
+        _ => true,
+    };
+    view && side && full
 }
 
-/// What the middle pane shows.
-#[derive(Clone, PartialEq, Eq, Debug)]
-enum View {
-    /// The home channel's feed, with every channel's asks and results.
-    Home,
-    /// Every ask that waits, from every channel.
-    NeedsYou,
-    /// Every file sent and made, with where it came from.
-    Files,
-    Channel(String),
+/// The artefact or file that is open, with its view.
+struct Viewer {
+    what: Full,
+    /// The channel and path the host was asked for.
+    channel: String,
+    path: String,
+    /// The version shown; a newer one is read again.
+    version: u32,
+    view: Entity<DocumentView>,
+}
+
+/// Focus: one pane alone in the window.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Alone {
+    Main,
+    Side,
+}
+
+/// When the words in a box go out, once the person has said so.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum When {
+    Now,
+    At(Rule),
 }
 
 /// Which pane edge is being dragged, where the drag began and the pane's width then.
@@ -195,7 +275,7 @@ struct PaneDrag {
 pub(crate) enum PaneEdge {
     /// The sidebar's right edge.
     Sidebar,
-    /// The task or file pane's left edge.
+    /// The right pane's left edge.
     SidePane,
 }
 
@@ -204,19 +284,21 @@ pub struct Hoomate {
     client: Option<Client>,
     ws: Workspace,
     status: Status,
-    side: SidebarState,
+    zone: Zone,
+    tree: SidebarState,
     view: View,
-    /// The view Cmd-J goes back to from Needs you.
-    back: Option<View>,
+    side: Option<Side>,
+    viewer: Option<Viewer>,
+    alone: Option<Alone>,
+    /// The view ⌘J goes back to from Home.
+    before_home: Option<View>,
     /// Back and Forward (⌘[ and ⌘]) through the places seen.
     history: hoomate_core::nav::History<Spot>,
-    task: Option<String>,
-    /// A result file open in the viewer, in the task pane's place.
-    document: Option<Entity<DocumentView>>,
+    /// What was open, newest first: for Now and for Ask or find.
+    recent: Vec<Opened>,
     /// Answers to documents this window opened, from the client's thread, for `poll`.
     inbox: Arc<Mutex<Vec<Event>>>,
     show_sidebar: bool,
-    show_channel: bool,
     /// The side panes' widths for this frame, from the saved ones and the window's room
     /// (`hoomate_core::panes`).
     sidebar_w: f32,
@@ -224,33 +306,48 @@ pub struct Hoomate {
     /// A pane edge the person is dragging, and the width it has reached.
     pane_drag: Option<PaneDrag>,
     drag_width: Option<u16>,
-    /// This frame has the task or file pane beside the channel.
+    /// This frame has the right pane beside the middle.
     pane_beside: bool,
     focus: FocusHandle,
+    /// The box of a channel or chat (and of a new chat), and whose words are in it.
     composer: Entity<Field>,
+    composer_of: String,
+    /// The box under a task or an artefact.
     reply: Entity<Field>,
+    reply_of: String,
+    /// Words typed and not sent, by the box they were typed in.
+    drafts: HashMap<String, String>,
+    /// The time chosen for the words in a box.
+    when: HashMap<String, When>,
     pair_field: Entity<Field>,
-    /// The command palette's search line, and where it stands.
-    palette_field: Entity<Field>,
-    palette: PaletteState,
     pair_error: Option<String>,
+    ask: AskState,
+    ask_field: Entity<Field>,
+    /// The Now panel is open.
+    now_open: bool,
+    /// Each channel and place keeps where it was scrolled to.
     feed_scroll: ScrollHandle,
-    thread_scroll: ScrollHandle,
+    place_scroll: ScrollHandle,
+    side_scroll: ScrollHandle,
     tree_scroll: ScrollHandle,
-    /// The composer's override for the next ask; back to Auto once sent.
+    /// Who decides on the next words; back to the agent once sent.
     mode: AskMode,
-    /// The override menu beside Send is open.
-    mode_menu: bool,
-    /// The task the next ask goes to ("↳ to …"), set by an item's Reply.
+    /// The task the next words go to ("To: …").
     reply_to: Option<String>,
-    /// Activity blocks of the task view that are unfolded, by their first line's id.
-    unfolded: HashSet<String>,
-    /// Approval asks whose raw detail is shown ("Show details ›"), by ask id.
-    details_open: HashSet<String>,
-    /// The task shown last, which the task pane's toggle opens again.
-    last_task: Option<String>,
+    /// The parts that are folded open: details, Decided, Removed, a task's steps, by key.
+    open: HashSet<String>,
+    /// The open decision on Home, by [`Turn::key`]; none: the first.
+    card: Option<String>,
+    /// The Artefacts place shows one kind, or groups by channel.
+    kind: Option<FileKind>,
+    by_channel: bool,
+    /// Results the person looks at now. They leave Home once the person moves on.
+    seeing: HashSet<String>,
+    /// The window is in front: a result in it is seen.
+    active: bool,
     /// Settings › General › On open, show is applied once, with the first snapshot.
     started: bool,
+    drawn_at: Instant,
     /// The resize edge under the pointer (a floating Linux window).
     edge: Option<gpui::ResizeEdge>,
     /// Set at each frame: the pane at the window's top left (it leaves the traffic lights room on
@@ -259,24 +356,24 @@ pub struct Hoomate {
     left_pane: Pane,
     right_pane: Pane,
     own_buttons: bool,
-    /// The sidebar's menus, rename, emoji picker and New channel and New group sheets.
+    /// Menus, rename, forms and notices.
     org: Organise,
-    /// Files picked in the composers, not yet sent.
+    /// Files picked in the boxes, not yet sent.
     picked: Picked,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Pane {
     Sidebar,
-    Channel,
-    Task,
+    Main,
+    Side,
 }
 
 impl Hoomate {
     pub fn new(pairing: Option<Pairing>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let theme = crate::theme::current(window, cx);
-        let composer = cx.new(|cx| Field::new("", theme, cx).placeholder("Ask the channel agent…"));
-        let reply = cx.new(|cx| Field::new("", theme, cx).placeholder("Reply to this task…"));
+        let composer = cx.new(|cx| Field::new("", theme, cx));
+        let reply = cx.new(|cx| Field::new("", theme, cx));
         let pair_field = cx.new(|cx| {
             Field::new("", theme, cx)
                 .scrolling()
@@ -286,12 +383,10 @@ impl Hoomate {
             &composer,
             window,
             |this, _, e: &FieldEvent, window, cx| match e {
-                FieldEvent::Done => this.send_ask(cx),
-                FieldEvent::Cancel => {
-                    this.mode_menu = false;
-                    window.focus(&this.focus, cx);
-                }
-                FieldEvent::Changed => {}
+                FieldEvent::Done => this.send_ask(window, cx),
+                FieldEvent::Cancel => window.focus(&this.focus, cx),
+                // The words may name a time: the box shows it.
+                FieldEvent::Changed => cx.notify(),
             },
         )
         .detach();
@@ -305,15 +400,15 @@ impl Hoomate {
             },
         )
         .detach();
-        let palette_field = cx.new(|cx| {
+        let ask_field = cx.new(|cx| {
             Field::new("", theme, cx)
                 .scrolling()
-                .placeholder("Find a channel or task, or type > for commands")
+                .placeholder("Ask, find or schedule")
         });
         cx.subscribe_in(
-            &palette_field,
+            &ask_field,
             window,
-            |this, _, e: &FieldEvent, window, cx| this.palette_event(e, window, cx),
+            |this, _, e: &FieldEvent, window, cx| this.ask_event(e, window, cx),
         )
         .detach();
         cx.subscribe_in(
@@ -330,11 +425,22 @@ impl Hoomate {
             this.set_theme(crate::theme::current(window, cx), cx);
         })
         .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            this.active = window.is_window_active();
+            cx.notify();
+        })
+        .detach();
         // Settings › Appearance: theme, text size, density, emoji, tasks in the sidebar.
         cx.observe_global_in::<DeviceSettings>(window, |this, window, cx| {
             this.set_theme(crate::theme::current(window, cx), cx);
-            this.side.hide_tasks = !cx.global::<DeviceSettings>().show_tasks_in_sidebar;
+            this.tree.hide_tasks = !cx.global::<DeviceSettings>().show_tasks_in_sidebar;
             cx.notify();
+        })
+        .detach();
+        // A result that was on screen is seen, also when the app closes on it.
+        cx.on_app_quit(|this, _| {
+            this.moved_on(&HashSet::new());
+            async {}
         })
         .detach();
 
@@ -344,19 +450,20 @@ impl Hoomate {
             client: None,
             ws: Workspace::default(),
             status: Status::Connecting,
-            side: SidebarState {
-                selected: Some(NodeId::Home),
+            zone: Zone::system(),
+            tree: SidebarState {
                 hide_tasks: !cx.global::<DeviceSettings>().show_tasks_in_sidebar,
                 ..SidebarState::default()
             },
-            view: View::Home,
-            back: None,
+            view: View::Place(PlaceId::Home),
+            side: None,
+            viewer: None,
+            alone: None,
+            before_home: None,
             history: Default::default(),
-            task: None,
-            document: None,
+            recent: Vec::new(),
             inbox: Arc::default(),
             show_sidebar: true,
-            show_channel: true,
             sidebar_w: f32::from(panes::SIDEBAR.default),
             pane_w: f32::from(panes::SIDE_PANE.default),
             pane_drag: None,
@@ -364,27 +471,36 @@ impl Hoomate {
             pane_beside: false,
             focus: cx.focus_handle(),
             composer,
+            composer_of: String::new(),
             reply,
+            reply_of: String::new(),
+            drafts: HashMap::new(),
+            when: HashMap::new(),
             pair_field,
-            palette_field,
-            palette: PaletteState::default(),
             pair_error: None,
+            ask: AskState::default(),
+            ask_field,
+            now_open: false,
             feed_scroll: ScrollHandle::new(),
-            thread_scroll: ScrollHandle::new(),
+            place_scroll: ScrollHandle::new(),
+            side_scroll: ScrollHandle::new(),
             tree_scroll: ScrollHandle::new(),
             mode: AskMode::Auto,
-            mode_menu: false,
             reply_to: None,
-            unfolded: HashSet::new(),
-            details_open: HashSet::new(),
-            picked: Picked::default(),
-            last_task: None,
+            open: HashSet::new(),
+            card: None,
+            kind: None,
+            by_channel: false,
+            seeing: HashSet::new(),
+            active: window.is_window_active(),
             started: false,
+            drawn_at: Instant::now(),
             edge: None,
             left_pane: Pane::Sidebar,
-            right_pane: Pane::Channel,
+            right_pane: Pane::Main,
             own_buttons: false,
             org,
+            picked: Picked::default(),
         };
         if let Some(p) = pairing {
             this.connect(p);
@@ -407,21 +523,18 @@ impl Hoomate {
 
     fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
-        let [rename, name, description, emoji] = self.org.fields();
-        for f in [
+        let mut fields = vec![
             &self.composer,
             &self.reply,
             &self.pair_field,
-            &self.palette_field,
-            rename,
-            name,
-            description,
-            emoji,
-        ] {
+            &self.ask_field,
+        ];
+        fields.extend(self.org.fields());
+        for f in fields {
             f.update(cx, |f, cx| f.set_theme(theme, cx));
         }
-        if let Some(view) = &self.document {
-            view.update(cx, |v, cx| v.set_theme(theme, cx));
+        if let Some(v) = &self.viewer {
+            v.view.update(cx, |v, cx| v.set_theme(theme, cx));
         }
         cx.notify();
     }
@@ -475,22 +588,23 @@ impl Hoomate {
 
     fn poll(&mut self, cx: &mut Context<Self>) {
         self.answer_documents(cx);
+        let mut changed = self.org.drop_old_notices();
+        // "5m" and the time of the next schedule move on by themselves.
+        changed |= self.drawn_at.elapsed() > Duration::from_secs(20);
         let Some(client) = &self.client else {
+            if changed {
+                cx.notify();
+            }
             return;
         };
         let status = client.status();
-        let mut changed = status != self.status;
+        changed |= status != self.status;
         self.status = status;
         let rev = client.with_workspace(|ws| ws.rev);
         if rev != self.ws.rev || (rev == 0 && self.ws.workstation.is_none()) {
             let ws = client.workspace();
             if ws.rev != self.ws.rev || ws.workstation.is_some() != self.ws.workstation.is_some() {
-                let feed = self.feed_len(&ws) != self.feed_len(&self.ws);
-                let thread = self
-                    .task
-                    .clone()
-                    .map(Place::Task)
-                    .is_some_and(|p| ws.messages(&p).len() != self.ws.messages(&p).len());
+                let follow = self.follows_feed(&ws);
                 let notify = &cx.global::<DeviceSettings>().notify;
                 crate::notify::show(crate::notify::notices(
                     &self.ws,
@@ -500,31 +614,31 @@ impl Hoomate {
                 ));
                 self.org.set_shape(&ws);
                 self.ws = ws;
-                if feed {
+                if follow {
                     self.feed_scroll.scroll_to_bottom();
                 }
-                if thread {
-                    self.thread_scroll.scroll_to_bottom();
-                }
+                self.read_newer_version(cx);
                 changed = true;
             }
         }
-        if self.org.take_refusals() {
-            changed = true;
-        }
+        changed |= self.org.take_refusals();
         if changed {
             cx.notify();
         }
     }
 
-    /// How many lines the open view's feed has, to follow it as it grows.
-    fn feed_len(&self, ws: &Workspace) -> usize {
-        match &self.view {
-            View::Home => feed::home(ws).len(),
-            View::NeedsYou => feed::needs_you(ws).len(),
-            View::Files => 0,
-            View::Channel(c) => ws.messages(&Place::Channel(c.clone())).len(),
-        }
+    /// Whether the open feed grew while its end was on screen: then it follows.
+    fn follows_feed(&self, new: &Workspace) -> bool {
+        let View::Channel(c) = &self.view else {
+            return false;
+        };
+        let place = Place::Channel(c.clone());
+        let (h, max) = (self.feed_scroll.offset().y, self.feed_scroll.max_offset().y);
+        new.messages(&place).len() != self.ws.messages(&place).len() && -h > max - zpx(80.)
+    }
+
+    fn now(&self) -> i64 {
+        now_ms()
     }
 
     fn send(&self, m: ClientMessage) {
@@ -533,327 +647,367 @@ impl Hoomate {
         }
     }
 
-    /// The channel the composer asks in: the open channel, or the home channel on Home.
-    fn composer_channel(&self) -> Option<String> {
+    /// Sends a request and says what it did, with Undo where there is one.
+    fn ask_host(&mut self, m: ClientMessage) {
+        if self.offline() {
+            self.org.say(hoomate_core::words::OFFLINE);
+            return;
+        }
+        match hoomate_core::reorganise::undo(&self.ws, &m) {
+            Some((words, back)) => self.org.say_with_undo(words, back),
+            None => {
+                if let Some(words) = hoomate_core::reorganise::said(&self.ws, &m) {
+                    self.org.say(words);
+                }
+            }
+        }
+        self.org.sent();
+        self.send(m);
+    }
+
+    fn offline(&self) -> bool {
+        !matches!(self.status, Status::Connected { .. })
+    }
+
+    // ---- the boxes --------------------------------------------------------------------------
+
+    /// Whose words the big box holds: a channel's or chat's id, or "new" on the Chat place.
+    fn main_box(&self) -> Option<String> {
         match &self.view {
-            View::Home => self.ws.home().map(|c| c.id.clone()),
-            View::NeedsYou | View::Files => None,
             View::Channel(c) => Some(c.clone()),
+            View::Place(PlaceId::Chat) => Some("new".into()),
+            View::Place(_) => None,
         }
     }
 
-    fn send_ask(&mut self, cx: &mut Context<Self>) {
-        let Some(channel) = self.composer_channel() else {
+    /// Whose words the box under a task or an artefact holds.
+    fn side_box(&self) -> Option<String> {
+        match (&self.viewer, &self.side) {
+            (Some(v), _) => match &v.what {
+                Full::Artefact(a) => Some(format!("artefact:{a}")),
+                Full::File { .. } => None,
+            },
+            (None, Some(Side::Task(t))) => Some(format!("task:{t}")),
+            _ => None,
+        }
+    }
+
+    /// What was typed stays with the place it was typed in.
+    fn settle_boxes(&mut self, cx: &mut Context<Self>) {
+        let main = self.main_box().unwrap_or_default();
+        if main != self.composer_of {
+            let words = self.composer.read(cx).text().to_string();
+            self.drafts
+                .insert(std::mem::replace(&mut self.composer_of, main.clone()), words);
+            let next = self.drafts.remove(&main).unwrap_or_default();
+            self.composer.update(cx, |f, cx| f.set_text(&next, cx));
+            self.reply_to = None;
+            self.mode = AskMode::Auto;
+        }
+        let side = self.side_box().unwrap_or_default();
+        if side != self.reply_of {
+            let words = self.reply.read(cx).text().to_string();
+            self.drafts
+                .insert(std::mem::replace(&mut self.reply_of, side.clone()), words);
+            let next = self.drafts.remove(&side).unwrap_or_default();
+            self.reply.update(cx, |f, cx| f.set_text(&next, cx));
+        }
+    }
+
+    /// Whether the big box writes to a chat: no schedules, no tasks.
+    fn box_is_chat(&self) -> bool {
+        self.composer_of == "new" || self.ws.is_chat(&self.composer_of)
+    }
+
+    /// When the words in the big box go out: what the person chose, else the time they wrote.
+    fn box_time(&self, cx: &App) -> Option<Rule> {
+        if self.box_is_chat() || self.reply_to.is_some() {
+            return None;
+        }
+        match self.when.get(&self.composer_of) {
+            Some(When::Now) => None,
+            Some(When::At(r)) => Some(*r),
+            None => self.time_in_words(cx).map(|f| f.rule),
+        }
+    }
+
+    fn time_in_words(&self, cx: &App) -> Option<hoomate_core::when::Found> {
+        hoomate_core::when::scan(self.composer.read(cx).text(), self.now(), &self.zone)
+    }
+
+    fn send_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(to) = self.main_box() else {
             return;
         };
-        let empty = self.composer.read(cx).text().trim().is_empty();
-        if (empty && self.picked.channel.is_empty()) || self.client_offline() {
+        let text = self.composer.read(cx).text().trim().to_string();
+        if text.is_empty() && self.picked.channel.is_empty() {
+            return;
+        }
+        if self.offline() {
+            self.org.say(hoomate_core::words::OFFLINE);
+            cx.notify();
+            return;
+        }
+        let rule = self.box_time(cx);
+        if let Some(rule) = rule
+            && self.picked.channel.is_empty()
+        {
+            let words = self
+                .time_in_words(cx)
+                .map(|f| f.rest)
+                .filter(|r| !r.is_empty())
+                .unwrap_or(text);
+            self.composer.update(cx, |f, cx| f.take(cx));
+            self.when.remove(&to);
+            self.schedule(None, to, words, rule, true);
+            self.feed_scroll.scroll_to_bottom();
+            cx.notify();
             return;
         }
         let Some(attachments) = self.picked.take(Composer::Channel) else {
             cx.notify();
             return;
         };
-        let text = self.composer.update(cx, |f, cx| f.take(cx));
+        self.composer.update(cx, |f, cx| f.take(cx));
+        self.when.remove(&to);
+        if to == "new" {
+            let chat_id = self.start_chat(text, attachments);
+            self.show_channel(chat_id);
+            self.settle_boxes(cx);
+            self.focus_composer(window, cx);
+            cx.notify();
+            return;
+        }
         let task_id = self.reply_to.take();
-        // A message passed on to a task needs no override: the task already exists.
+        // Words for a task need no choice of who decides: the task is there.
         let mode = if task_id.is_some() {
             AskMode::Auto
         } else {
-            self.mode
+            std::mem::take(&mut self.mode)
         };
         self.send(ClientMessage::Ask {
             attachments,
-            channel_id: channel,
+            channel_id: to,
             text,
             task_id,
             mode,
         });
-        self.mode = AskMode::Auto;
-        self.mode_menu = false;
         self.feed_scroll.scroll_to_bottom();
         cx.notify();
     }
 
+    /// Starts a chat with these words and gives its id. It opens once the host has made it.
+    fn start_chat(&mut self, text: String, attachments: Vec<hoomate_protocol::Attachment>) -> String {
+        let moment = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| d.as_nanos());
+        let chat_id = hoomate_core::nav::new_chat_id(moment);
+        self.send(ClientMessage::NewChat {
+            chat_id: chat_id.clone(),
+            text,
+            attachments,
+        });
+        chat_id
+    }
+
+    /// Makes or changes a schedule and says when it runs.
+    fn schedule(
+        &mut self,
+        schedule_id: Option<String>,
+        channel_id: String,
+        text: String,
+        rule: Rule,
+        post: bool,
+    ) {
+        let now = self.now();
+        let next = hoomate_core::when::next_run(rule, now, &self.zone);
+        let at = hoomate_core::when::moment_in_words(next, now, &self.zone);
+        self.org.say(if schedule_id.is_some() {
+            format!("Saved. Next run {at}.")
+        } else {
+            format!("Scheduled. First run {at}.")
+        });
+        self.org.sent();
+        self.send(ClientMessage::SetSchedule {
+            schedule_id,
+            channel_id,
+            text,
+            rule,
+            post,
+        });
+    }
+
+    /// The box under a task or an artefact.
     fn send_reply(&mut self, cx: &mut Context<Self>) {
-        let Some(task) = self.task.clone() else {
-            return;
-        };
-        let empty = self.reply.read(cx).text().trim().is_empty();
-        if (empty && self.picked.task.is_empty()) || self.client_offline() {
+        let text = self.reply.read(cx).text().trim().to_string();
+        if text.is_empty() && self.picked.task.is_empty() {
             return;
         }
-        let Some(attachments) = self.picked.take(Composer::Task) else {
+        if self.offline() {
+            self.org.say(hoomate_core::words::OFFLINE);
             cx.notify();
             return;
+        }
+        let artefact = match self.viewer.as_ref().map(|v| &v.what) {
+            Some(Full::Artefact(a)) => Some(a.clone()),
+            Some(Full::File { .. }) => return,
+            None => None,
         };
-        let text = self.reply.update(cx, |f, cx| f.take(cx));
-        self.send(ClientMessage::Reply {
-            attachments,
-            task_id: task,
-            text,
-        });
-        self.thread_scroll.scroll_to_bottom();
+        if let Some(artefact_id) = artefact {
+            self.send(ClientMessage::AskArtefact { artefact_id, text });
+        } else if let Some(Side::Task(task_id)) = self.side.clone() {
+            let Some(attachments) = self.picked.take(Composer::Task) else {
+                cx.notify();
+                return;
+            };
+            self.send(ClientMessage::Reply {
+                attachments,
+                task_id,
+                text,
+            });
+            self.side_scroll.scroll_to_bottom();
+        }
+        self.reply.update(cx, |f, cx| f.take(cx));
+        cx.notify();
     }
 
-    fn client_offline(&self) -> bool {
-        !matches!(self.status, Status::Connected { .. })
+    fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let f = self.composer.focus_handle(cx);
+        window.focus(&f, cx);
     }
 
-    /// Presses an option of an ask, wherever it shows.
-    fn answer(&self, owner: &AskOwner, ask_id: &str, option_id: &str) {
-        self.send(match owner {
-            AskOwner::Task(t) => ClientMessage::Answer {
-                task_id: t.clone(),
-                ask_id: ask_id.into(),
-                option_id: option_id.into(),
-            },
-            AskOwner::Channel(c) => ClientMessage::AnswerChannel {
-                channel_id: c.clone(),
-                ask_id: ask_id.into(),
-                option_id: option_id.into(),
-            },
-        });
+    // ---- moving around ----------------------------------------------------------------------
+
+    /// Notes what is open for Recent.
+    fn note(&mut self, o: Opened) {
+        self.recent.retain(|x| *x != o);
+        self.recent.insert(0, o);
+        self.recent.truncate(8);
     }
 
-    /// The keys 1, 2 and 3: the open task's ask, else the oldest that waits in the view.
-    fn answer_key(&mut self, n: usize, cx: &mut Context<Self>) {
-        let entries = self.entries();
-        let Some((owner, ask)) = feed::open_ask(&self.ws, self.task.as_deref(), &entries) else {
+    fn close_layers(&mut self) {
+        self.now_open = false;
+        self.ask.open = false;
+        self.org.close_all();
+    }
+
+    fn show_place(&mut self, p: PlaceId) {
+        self.close_layers();
+        if self.view != View::Place(p) {
+            self.place_scroll.set_offset(gpui::point(px(0.), px(0.)));
+        }
+        if p != PlaceId::Home {
+            self.before_home = None;
+        }
+        self.view = View::Place(p);
+        self.side = None;
+        self.viewer = None;
+        if self.alone == Some(Alone::Side) {
+            self.alone = None;
+        }
+    }
+
+    /// Opens a channel or a chat. An open task of the same channel stays beside it.
+    fn show_channel(&mut self, id: String) {
+        self.close_layers();
+        self.note(Opened::Channel(id.clone()));
+        let keeps = matches!(&self.side, Some(Side::Task(t))
+            if self.ws.task(t).is_some_and(|t| t.channel_id == id));
+        let view = View::Channel(id);
+        if self.view != view {
+            self.feed_scroll.scroll_to_bottom();
+        }
+        self.view = view;
+        if !keeps {
+            self.side = None;
+        }
+        self.viewer = None;
+        self.before_home = None;
+        if self.alone == Some(Alone::Side) {
+            self.alone = None;
+        }
+    }
+
+    /// Opens a task in the pane on the right. From the sidebar (`follow`), and from another
+    /// channel, the middle goes to the task's channel; from a place it stays.
+    fn open_task(&mut self, id: String, follow: bool, cx: &mut Context<Self>) {
+        let Some(channel) = self.ws.task(&id).map(|t| t.channel_id.clone()) else {
             return;
         };
-        if let Some(o) = ask.options.get(n) {
-            self.answer(&owner, &ask.id, &o.id);
+        self.close_layers();
+        self.note(Opened::Task(id.clone()));
+        let elsewhere = matches!(&self.view, View::Channel(c) if *c != channel);
+        if (follow || elsewhere) && self.view != View::Channel(channel.clone()) {
+            self.view = View::Channel(channel);
+            self.before_home = None;
+            self.feed_scroll.scroll_to_bottom();
+        }
+        if self.side != Some(Side::Task(id.clone())) {
+            self.side_scroll.set_offset(gpui::point(px(0.), px(0.)));
+        }
+        self.side = Some(Side::Task(id));
+        self.viewer = None;
+        if self.alone == Some(Alone::Main) {
+            self.alone = None;
         }
         cx.notify();
     }
 
-    /// The open view's feed.
-    fn entries(&self) -> Vec<feed::Entry<'_>> {
-        match &self.view {
-            View::Home => feed::home(&self.ws),
-            View::NeedsYou => feed::needs_you(&self.ws),
-            View::Files => Vec::new(),
-            View::Channel(c) => feed::channel(&self.ws, c),
-        }
-    }
-
-    // ---- moving around ------------------------------------------------------------------
-
-    /// Up and Down: with a task open, the next or previous task (its row follows); else the
-    /// sidebar's rows.
-    fn step(&mut self, m: Move, cx: &mut Context<Self>) {
-        if let (Some(task), Move::Up | Move::Down) = (self.task.clone(), m)
-            && let Some(next) = sidebar::next_task(&self.ws, &self.side, &task, m == Move::Down)
-        {
-            self.open_task(next, true);
+    /// Shows the open channel's artefacts or context on the right, or closes them.
+    fn toggle_side(&mut self, side: Side) {
+        self.close_layers();
+        self.viewer = None;
+        self.side = if self.side.as_ref() == Some(&side) {
+            None
         } else {
-            sidebar::step(&self.ws, &mut self.side, m);
-        }
-        // Keep the selected row in view: the tree's rows are the scrolled element's children.
-        if let Some(i) = sidebar::rows(&self.ws, &self.side)
-            .iter()
-            .position(|r| r.selected)
-        {
-            self.tree_scroll.scroll_to_item(i);
-        }
-        cx.notify();
-    }
-
-    /// The view a channel shows in: Home for the home channel.
-    fn view_of(&self, channel: &str) -> View {
-        if self.ws.home().is_some_and(|h| h.id == channel) {
-            View::Home
-        } else {
-            View::Channel(channel.to_string())
-        }
-    }
-
-    fn show_view(&mut self, v: View) {
-        if self.view != v {
-            if let Some(open) = self.task.take() {
-                self.last_task = Some(open);
-            }
-            self.document = None;
-            self.reply_to = None;
-            self.mode_menu = false;
-        }
-        self.side.selected = Some(match &v {
-            View::Home => NodeId::Home,
-            View::NeedsYou => NodeId::NeedsYou,
-            View::Files => NodeId::Files,
-            View::Channel(c) => NodeId::Channel(c.clone()),
-        });
-        if v != View::NeedsYou {
-            self.back = None;
-        }
-        self.view = v;
-        self.show_channel = true;
-        self.feed_scroll.scroll_to_bottom();
-    }
-
-    /// ⌘[ and ⌘]: the place before, or the one Back left. A place whose channel or task is gone
-    /// is passed over.
-    fn go(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let ws = &self.ws;
-        let live = |p: &Spot| spot_is_live(ws, p);
-        let next = if forward {
-            self.history.forward(live)
-        } else {
-            self.history.back(live)
+            self.side_scroll.set_offset(gpui::point(px(0.), px(0.)));
+            Some(side)
         };
-        if let Some(place) = next {
-            if place.view != self.view {
-                let from = self.view.clone();
-                self.show_view(place.view.clone());
-                // Cmd-J from a Needs you reached this way goes back to where you were.
-                if place.view == View::NeedsYou {
-                    self.back = Some(from);
-                }
-            }
-            match place.task {
-                Some(task) => self.open_task(task, false),
-                None => {
-                    self.document = None;
-                    if let Some(open) = self.task.take() {
-                        self.last_task = Some(open);
-                    }
-                    self.show_channel = true;
-                }
-            }
+        if self.alone == Some(Alone::Main) {
+            self.alone = None;
         }
-        window.focus(&self.focus, cx);
-        cx.notify();
     }
 
-    /// ‹ › in the header of the pane on the left of the window's middle: the channel's, or the
-    /// task's or file's while the channel is hidden.
-    fn go_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex_none()
-            .flex()
-            .child(self.go_button(false, cx))
-            .child(self.go_button(true, cx))
-    }
-
-    fn go_button(&self, forward: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let can = if forward {
-            self.history.can_go_forward()
-        } else {
-            self.history.can_go_back()
-        };
-        let mac = cfg!(target_os = "macos");
-        let (id, icon, tip) = match (forward, mac) {
-            (false, true) => ("go-back", "back.svg", "Back  ⌘["),
-            (false, false) => ("go-back", "back.svg", "Back  Alt+←"),
-            (true, true) => ("go-forward", "forward.svg", "Forward  ⌘]"),
-            (true, false) => ("go-forward", "forward.svg", "Forward  Alt+→"),
-        };
-        chrome::icon_button(id, icon, false, tip, self.theme)
-            .when(!can, |d| d.opacity(0.35))
-            .on_click(
-                cx.listener(move |this, _: &ClickEvent, window, cx| this.go(forward, window, cx)),
-            )
-    }
-
-    /// Cmd-J: Needs you, and back to where you were.
-    fn toggle_needs_you(&mut self, cx: &mut Context<Self>) {
-        if self.view == View::NeedsYou {
-            let back = self.back.take().unwrap_or(View::Home);
-            self.show_view(back);
-        } else {
-            let here = self.view.clone();
-            self.show_view(View::NeedsYou);
-            self.back = Some(here);
-        }
-        cx.notify();
-    }
-
-    /// The task pane's toggle: closes the open task, or opens again the one shown last (else
-    /// the newest task of the view's channel that needs you, else its newest).
-    fn toggle_task_pane(&mut self, cx: &mut Context<Self>) {
-        if let Some(open) = self.task.take() {
-            self.last_task = Some(open);
-            self.show_channel = true;
-        } else if let Some(task) = self.task_to_reopen() {
-            self.open_task(task, false);
-        }
-        cx.notify();
-    }
-
-    fn task_to_reopen(&self) -> Option<String> {
-        if let Some(t) = self.last_task.as_ref().and_then(|id| self.ws.task(id))
-            && (self.view == View::NeedsYou
-                || Some(&t.channel_id) == self.composer_channel().as_ref())
-        {
-            return Some(t.id.clone());
-        }
-        let channel = self.composer_channel()?;
-        self.ws
-            .tasks_in(&channel)
-            .max_by_key(|t| {
-                (
-                    t.state == hoomate_protocol::TaskState::NeedsYou,
-                    t.updated_at,
-                )
-            })
-            .map(|t| t.id.clone())
-    }
-
-    /// Opens a task in the task view. From the sidebar (`follow`) the middle pane moves to the
-    /// task's channel; from an item in Home or Needs you it stays.
-    fn open_task(&mut self, task: String, follow: bool) {
-        let Some(channel) = self.ws.task(&task).map(|t| t.channel_id.clone()) else {
+    /// Opens an artefact in the whole space.
+    fn open_artefact(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(a) = self.ws.artefact(&id).filter(|a| a.removed_at.is_none()) else {
             return;
         };
-        if follow {
-            let v = self.view_of(&channel);
-            if v != self.view {
-                self.show_view(v);
-            }
+        let (channel, path, version) = (a.channel_id.clone(), a.path.clone(), a.version);
+        let task = a.task_id.clone();
+        self.note(Opened::Artefact(id.clone()));
+        // A task that is not where it comes from is out of the way.
+        if matches!(&self.side, Some(Side::Task(t)) if Some(t) != task.as_ref()) {
+            self.side = None;
         }
-        self.side.selected = Some(NodeId::Task(task.clone()));
-        // Another task, or the same one picked again: the viewer gives way to it.
-        self.document = None;
-        self.task = Some(task);
-        self.thread_scroll.scroll_to_bottom();
+        self.open_viewer(Full::Artefact(id), channel, path, version, window, cx);
     }
 
-    fn opened(&mut self, open: Open, cx: &mut Context<Self>) {
-        match open {
-            Open::Home => self.show_view(View::Home),
-            Open::NeedsYou => {
-                if self.view != View::NeedsYou {
-                    self.toggle_needs_you(cx);
-                }
-            }
-            Open::Channel(c) => {
-                let v = self.view_of(&c);
-                self.show_view(v);
-            }
-            Open::Files => self.show_view(View::Files),
-            Open::Task { task, .. } => self.open_task(task, true),
-            Open::Nothing => {}
-        }
-        cx.notify();
-    }
-
-    /// Opens a result file in the viewer, in the task pane's place. With `task`, that task opens
-    /// under it, so Esc goes back to the task the file came from.
-    fn open_document(
+    /// Opens a file that is not an artefact.
+    fn open_file(
         &mut self,
         channel: String,
-        task: Option<String>,
         path: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(task) = task {
-            // The viewer stays open (with its mode and outline) while its task opens under it.
-            let view = self.document.take();
-            self.open_task(task, false);
-            self.document = view;
-        }
+        let what = Full::File {
+            channel: channel.clone(),
+            path: path.clone(),
+        };
+        self.open_viewer(what, channel, path, 0, window, cx);
+    }
+
+    fn open_viewer(
+        &mut self,
+        what: Full,
+        channel: String,
+        path: String,
+        version: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_layers();
         let mut doc = OpenDocument::new(&channel, &path);
         let sent = self
             .client
@@ -864,8 +1018,11 @@ impl Hoomate {
                 reason: "hoomate is not connected to the host right now".into(),
             };
         }
-        match &self.document {
-            Some(view) => view.update(cx, |v, cx| v.open(doc, cx)),
+        let view = match &self.viewer {
+            Some(v) => {
+                v.view.update(cx, |v, cx| v.open(doc, cx));
+                v.view.clone()
+            }
             None => {
                 let theme = self.theme;
                 let view = cx.new(|cx| DocumentView::new(doc, theme, cx));
@@ -873,58 +1030,52 @@ impl Hoomate {
                     &view,
                     window,
                     |this, _, e: &DocumentEvent, window, cx| match e {
-                        DocumentEvent::Close => this.close_document(window, cx),
+                        DocumentEvent::Close => this.escape(window, cx),
                     },
                 )
                 .detach();
-                self.document = Some(view);
+                view
             }
+        };
+        self.viewer = Some(Viewer {
+            what,
+            channel,
+            path,
+            version,
+            view,
+        });
+        if self.alone == Some(Alone::Main) {
+            self.alone = None;
         }
-        if let Some(view) = &self.document {
-            let f = view.read(cx).text_focus(cx);
-            window.focus(&f, cx);
-        }
-        cx.notify();
-    }
-
-    /// "More" on a short reply: the whole reply in the viewer, read as Markdown (nothing to ask
-    /// the host for: the words are here).
-    fn show_full_reply(
-        &mut self,
-        channel: String,
-        text: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let mut doc = OpenDocument::new(&channel, "Reply.md");
-        doc.state = DocState::Ready { text };
-        match &self.document {
-            Some(view) => view.update(cx, |v, cx| v.open(doc, cx)),
-            None => {
-                let theme = self.theme;
-                let view = cx.new(|cx| DocumentView::new(doc, theme, cx));
-                cx.subscribe_in(
-                    &view,
-                    window,
-                    |this, _, e: &DocumentEvent, window, cx| match e {
-                        DocumentEvent::Close => this.close_document(window, cx),
-                    },
-                )
-                .detach();
-                self.document = Some(view);
-            }
-        }
-        if let Some(view) = &self.document {
-            let f = view.read(cx).text_focus(cx);
-            window.focus(&f, cx);
-        }
-        cx.notify();
-    }
-
-    fn close_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.document = None;
+        // The window's keys work at once: Esc goes back, the arrows go to the next one.
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    /// The open artefact was changed or renamed: it is read again.
+    fn read_newer_version(&mut self, cx: &mut Context<Self>) {
+        let Some(v) = &mut self.viewer else {
+            return;
+        };
+        let Full::Artefact(id) = &v.what else {
+            return;
+        };
+        let Some(a) = self.ws.artefact(id).filter(|a| a.removed_at.is_none()) else {
+            self.viewer = None;
+            return;
+        };
+        let renamed = a.path != v.path || a.channel_id != v.channel;
+        if a.version == v.version && !renamed {
+            return;
+        }
+        (v.version, v.path, v.channel) = (a.version, a.path.clone(), a.channel_id.clone());
+        if renamed {
+            v.view
+                .update(cx, |d, _| d.moved(&a.channel_id, &a.path));
+        }
+        if let Some(c) = &self.client {
+            let _ = c.open_document(&v.channel, &v.path);
+        }
     }
 
     /// Gives the open document the host's answer (its text, or why it could not be read).
@@ -932,9 +1083,6 @@ impl Hoomate {
         let events = match self.inbox.lock() {
             Ok(mut inbox) => std::mem::take(&mut *inbox),
             Err(_) => return,
-        };
-        let Some(view) = &self.document else {
-            return;
         };
         for e in events {
             let (channel_id, path, state) = match e {
@@ -958,7 +1106,20 @@ impl Hoomate {
                 } => (channel_id, path, DocState::Refused { reason }),
                 _ => continue,
             };
-            view.update(cx, |v, cx| {
+            if self.org.copies(&channel_id, &path) {
+                match &state {
+                    DocState::Ready { text } => {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                        self.org.say("Copied.");
+                    }
+                    DocState::Refused { reason } => self.org.say(reason.clone()),
+                    _ => {}
+                }
+            }
+            let Some(viewer) = &self.viewer else {
+                continue;
+            };
+            viewer.view.update(cx, |v, cx| {
                 if v.doc.is(&channel_id, &path) {
                     v.answer(state, cx);
                 }
@@ -966,167 +1127,235 @@ impl Hoomate {
         }
     }
 
-    /// The viewer in the task pane's place: 📄 and the file name, Read · Live · Source, the
-    /// outline, Copy Markdown and Back (Esc), as in the v2 prototype.
-    fn render_document(
-        &self,
-        view: Entity<DocumentView>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let t = self.theme;
-        let (name, outline, copied, ready) = {
-            let v = view.read(cx);
-            (
-                v.doc.name(),
-                v.outline,
-                v.copied,
-                matches!(v.doc.state, DocState::Ready { .. }),
-            )
-        };
-        let wide = !self.show_channel;
-        let (outline_view, copy_view, close_view) = (view.clone(), view.clone(), view.clone());
-        let full = !self.show_channel;
-        div()
-            .when(wide, |d| d.flex_1())
-            // The task pane's width: the viewer takes its place.
-            .when(!wide, |d| d.w(px(self.pane_w)).flex_none())
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(t.bg)
-            .border_l_1()
-            .border_color(t.border)
-            .child(
-                div()
-                    .id("document-band")
-                    .h(zpx(BAND))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(zpx(6.))
-                    .pl(self.band_left(Pane::Task, 14.))
-                    .pr(self.band_right(Pane::Task, 10.))
-                    .border_b_1()
-                    .border_color(t.border)
-                    .map(chrome::drag_window)
-                    .when(self.left_pane == Pane::Task, |d| {
-                        d.child(self.sidebar_toggle(cx))
-                    })
-                    .when(wide, |d| d.child(self.go_buttons(cx)))
-                    .child(div().flex_none().child("📄"))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(name),
-                    )
-                    .when(ready, |d| d.child(document::modes(&view, t, cx)))
-                    .child(
-                        chrome::icon_button(
-                            "doc-outline",
-                            "sidebar-left.svg",
-                            outline,
-                            "Outline",
-                            t,
-                        )
-                        .on_click(move |_, _, cx| {
-                            outline_view.update(cx, |v, cx| v.toggle_outline(cx));
-                        }),
-                    )
-                    .child(
-                        chrome::icon_button(
-                            "doc-copy",
-                            if copied { "check.svg" } else { "copy.svg" },
-                            false,
-                            "Copy Markdown",
-                            t,
-                        )
-                        .on_click(move |_, _, cx| {
-                            copy_view.update(cx, |v, cx| {
-                                v.copy(cx);
-                            });
-                        }),
-                    )
-                    .child(
-                        chrome::icon_button(
-                            "doc-full",
-                            if full { "shrink.svg" } else { "expand.svg" },
-                            full,
-                            if full {
-                                "Back to the side"
-                            } else {
-                                "Full size"
-                            },
-                            t,
-                        )
-                        .on_click(cx.listener(
-                            |this, _: &ClickEvent, _, cx| {
-                                this.show_channel = !this.show_channel;
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(
-                        chrome::icon_button("doc-close", "close.svg", false, "Back (Esc)", t)
-                            .on_click(move |_, _, cx| {
-                                close_view.update(cx, |_, cx| cx.emit(DocumentEvent::Close));
-                            }),
-                    ),
-            )
-            .child(view)
+    fn spot(&self) -> Spot {
+        Spot {
+            view: self.view.clone(),
+            side: self.side.clone(),
+            full: self.viewer.as_ref().map(|v| v.what.clone()),
+        }
     }
 
-    fn close_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.document = None;
-        if let Some(open) = self.task.take() {
-            self.last_task = Some(open);
+    /// ⌘[ and ⌘]: the place before, or the one Back left.
+    fn go(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_layers();
+        let ws = &self.ws;
+        let live = |p: &Spot| spot_is_live(ws, p);
+        let next = if forward {
+            self.history.forward(live)
+        } else {
+            self.history.back(live)
+        };
+        if let Some(p) = next {
+            if p.view != self.view {
+                self.feed_scroll.scroll_to_bottom();
+                self.place_scroll.set_offset(gpui::point(px(0.), px(0.)));
+            }
+            self.view = p.view;
+            self.side = p.side;
+            match p.full {
+                Some(Full::Artefact(a)) => self.open_artefact(a, window, cx),
+                Some(Full::File { channel, path }) => self.open_file(channel, path, window, cx),
+                None => self.viewer = None,
+            }
         }
-        self.show_channel = true;
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
-    /// Esc: a menu or sheet first, then the document, then the task.
-    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.org.is_open() {
-            self.organise_close(window, cx);
-        } else if self.mode_menu {
-            self.mode_menu = false;
-            cx.notify();
-        } else if self.document.is_some() {
-            self.close_document(window, cx);
+    /// ⌘J: Home, and back to where you were.
+    fn home_and_back(&mut self) {
+        let home = View::Place(PlaceId::Home);
+        if self.view == home && self.side.is_none() && self.viewer.is_none() {
+            match self.before_home.take() {
+                Some(View::Channel(c)) if self.ws.is_live(&c) => self.show_channel(c),
+                Some(View::Place(p)) => self.show_place(p),
+                _ => {}
+            }
         } else {
-            self.close_task(window, cx);
+            let from = self.view.clone();
+            self.show_place(PlaceId::Home);
+            self.before_home = (from != home).then_some(from);
         }
     }
 
-    /// Makes `el` the keyboard's home: the tree's keys and the answer keys act while it has
-    /// focus. The tree has it; with the sidebar hidden the feed takes it.
-    fn keyboard_home(
-        &self,
-        el: Stateful<gpui::Div>,
-        cx: &mut Context<Self>,
-    ) -> Stateful<gpui::Div> {
-        el.key_context("Tree")
-            .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &Up, _, cx| this.step(Move::Up, cx)))
-            .on_action(cx.listener(|this, _: &Down, _, cx| this.step(Move::Down, cx)))
-            .on_action(cx.listener(|this, _: &Fold, _, cx| this.step(Move::Left, cx)))
-            .on_action(cx.listener(|this, _: &Unfold, _, cx| this.step(Move::Right, cx)))
-            .on_action(cx.listener(|this, _: &First, _, cx| this.step(Move::First, cx)))
-            .on_action(cx.listener(|this, _: &Last, _, cx| this.step(Move::Last, cx)))
-            .on_action(cx.listener(|this, _: &OpenRow, _, cx| {
-                let open = sidebar::open(&this.ws, &mut this.side);
-                this.opened(open, cx);
-            }))
-            .on_action(cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx)))
-            .on_action(cx.listener(|this, _: &AnswerFirst, _, cx| this.answer_key(0, cx)))
-            .on_action(cx.listener(|this, _: &AnswerSecond, _, cx| this.answer_key(1, cx)))
-            .on_action(cx.listener(|this, _: &AnswerThird, _, cx| this.answer_key(2, cx)))
+    /// ⌘W: the artefact, else the pane on the right.
+    fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_layers();
+        if self.viewer.take().is_none() {
+            self.side = None;
+        }
+        if self.alone == Some(Alone::Side) {
+            self.alone = None;
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
+
+    /// Esc: out one step.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.org.is_open() {
+            self.organise_close(window, cx);
+        } else if self.ask.open || self.now_open {
+            self.close_layers();
+        } else if self.alone.is_some() {
+            self.alone = None;
+        } else if self.viewer.is_some() || self.side.is_some() {
+            self.close_pane(window, cx);
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// ⌘.: the open pane alone in the window, and back.
+    fn toggle_alone(&mut self, which: Alone) {
+        self.close_layers();
+        self.alone = if self.alone.is_some() {
+            None
+        } else {
+            self.org.say("Focus. Esc leaves.");
+            Some(which)
+        };
+    }
+
+    fn main_or_side(&self) -> Alone {
+        if self.viewer.is_some() || self.side.is_some() {
+            Alone::Side
+        } else {
+            Alone::Main
+        }
+    }
+
+    /// The left and right arrows: the artefact or task before or after the open one.
+    fn neighbour(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(v) = &self.viewer {
+            let Full::Artefact(id) = &v.what else {
+                return;
+            };
+            let from = match &self.view {
+                View::Channel(c) => Some(c.as_str()),
+                View::Place(_) => None,
+            };
+            if let Some(id) = artefacts::neighbour(&self.ws, from, id, next) {
+                self.open_artefact(id, window, cx);
+            }
+        } else if let Some(Side::Task(t)) = &self.side
+            && let Some(t) = hoomate_core::sidebar::neighbour_task(&self.ws, t, next)
+        {
+            self.open_task(t, false, cx);
+        }
+    }
+
+    /// The scrolled part the window's keys move.
+    fn scroll_by(&self, screens: f32, points: f32, cx: &mut Context<Self>) {
+        let h = if self.side.is_some() && self.alone != Some(Alone::Main) {
+            &self.side_scroll
+        } else if matches!(self.view, View::Place(_)) {
+            &self.place_scroll
+        } else {
+            &self.feed_scroll
+        };
+        let (now, max) = (h.offset(), h.max_offset().y);
+        let by = h.bounds().size.height * screens + zpx(points);
+        h.set_offset(gpui::point(now.x, (now.y - by).max(-max).min(px(0.))));
+        cx.notify();
+    }
+
+    /// The decision the keys 1, 2 and 3 answer: the open task's, else the open card on Home, else
+    /// the only one in the channel.
+    fn open_turn(&self) -> Option<Turn> {
+        let now = self.now();
+        if self.viewer.is_some() {
+            return None;
+        }
+        if let Some(Side::Task(t)) = &self.side {
+            return board::turn(&self.ws, self.ws.task(t)?, now);
+        }
+        match &self.view {
+            View::Place(PlaceId::Home) => {
+                let turns = board::turns(&self.ws, now);
+                let open = self.open_card(&turns)?;
+                turns.into_iter().find(|t| t.key == open)
+            }
+            View::Channel(c) => {
+                let mut turns = board::turns(&self.ws, now)
+                    .into_iter()
+                    .filter(|t| t.channel_id == *c);
+                turns.next().filter(|_| turns.next().is_none())
+            }
+            View::Place(_) => None,
+        }
+    }
+
+    fn open_card(&self, turns: &[Turn]) -> Option<String> {
+        self.card
+            .clone()
+            .filter(|c| turns.iter().any(|t| t.key == *c))
+            .or_else(|| turns.first().map(|t| t.key.clone()))
+    }
+
+    fn answer_key(&mut self, n: usize, cx: &mut Context<Self>) {
+        let Some(turn) = self.open_turn() else {
+            return;
+        };
+        if turn.stopped {
+            if let Some(task_id) = turn.task_id {
+                self.ask_host(match n {
+                    0 => ClientMessage::Resume { task_id },
+                    1 => ClientMessage::Restart { task_id },
+                    _ => ClientMessage::Close { task_id },
+                });
+            }
+        } else if let Some(c) = turn.choices.get(n) {
+            let id = c.id.clone();
+            self.answer(&turn, &id);
+        }
+        cx.notify();
+    }
+
+    // ---- seen -------------------------------------------------------------------------------
+
+    /// The new results on screen: the open task's, the open artefact's, the open channel's.
+    fn on_screen(&self) -> HashSet<String> {
+        let new = |t: &&hoomate_protocol::Task| board::mark(t) == StateMark::New;
+        let by_id = |t: &str| self.ws.task(t).filter(new).map(|t| t.id.clone());
+        let mut out = HashSet::new();
+        if let Some(v) = &self.viewer {
+            if let Full::Artefact(a) = &v.what {
+                let task = self.ws.artefact(a).and_then(|a| a.task_id.clone());
+                out.extend(task.and_then(|t| by_id(&t)));
+            }
+            return out;
+        }
+        if let Some(Side::Task(t)) = &self.side {
+            out.extend(by_id(t));
+        }
+        if let View::Channel(c) = &self.view
+            && self.alone != Some(Alone::Side)
+        {
+            out.extend(self.ws.tasks_in(c).filter(new).map(|t| t.id.clone()));
+        }
+        out
+    }
+
+    /// Tells the host which results were seen: those that were on screen and are no more. While
+    /// the person looks at one it stays where it is.
+    fn moved_on(&mut self, now: &HashSet<String>) {
+        let gone: Vec<String> = self.seeing.difference(now).cloned().collect();
+        self.seeing.retain(|t| now.contains(t));
+        if !gone.is_empty() {
+            self.send(ClientMessage::Seen { task_ids: gone });
+        }
+    }
+
+    fn note_seen(&mut self) {
+        let now = self.on_screen();
+        self.moved_on(&now);
+        if self.active {
+            self.seeing.extend(now);
+        }
+    }
+
+    // ---- the window -------------------------------------------------------------------------
 
     /// Left padding of a pane's top row: the traffic lights' room where it is the top-left pane
     /// on macOS.
@@ -1148,113 +1377,90 @@ impl Hoomate {
         }
     }
 
-    fn sidebar_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The top row of a pane: the window's handle.
+    fn band(&self, id: &'static str, pane: Pane) -> Stateful<Div> {
+        let t = self.theme;
+        div()
+            .id(id)
+            .h(zpx(BAND + 4.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(zpx(4.))
+            .pl(self.band_left(pane, 10.))
+            .pr(self.band_right(pane, 10.))
+            .border_b_1()
+            .border_color(t.border)
+            .map(chrome::drag_window)
+    }
+
+    /// Shows the sidebar again, in the first pane's top row while it is hidden.
+    fn sidebar_button(&self, pane: Pane, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        (self.left_pane == pane && self.alone.is_none()).then(|| {
+            chrome::icon_button(
+                "show-sidebar",
+                "sidebar-left.svg",
+                false,
+                format!("Show the sidebar  {}", key("⌘\\")),
+                self.theme,
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.show_sidebar = true;
+                cx.notify();
+            }))
+        })
+    }
+
+    fn alone_button(&self, which: Alone, cx: &mut Context<Self>) -> Stateful<Div> {
+        let on = self.alone == Some(which);
         chrome::icon_button(
-            "toggle-sidebar",
-            "sidebar-left.svg",
-            self.show_sidebar,
-            if cfg!(target_os = "macos") {
-                "Sidebar  ⌘\\"
+            if which == Alone::Main {
+                "focus-main"
             } else {
-                "Sidebar  Ctrl+\\"
+                "focus-side"
+            },
+            "expand.svg",
+            on,
+            if on {
+                "Leave focus  Esc".to_string()
+            } else {
+                format!("Focus on this  {}", key("⌘."))
             },
             self.theme,
         )
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.show_sidebar = !this.show_sidebar;
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.toggle_alone(which);
             cx.notify();
         }))
     }
 
-    fn task_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        chrome::icon_button(
-            "toggle-task",
-            "sidebar-right.svg",
-            self.task.is_some(),
-            if cfg!(target_os = "macos") {
-                "Task pane  ⇧⌘\\"
-            } else {
-                "Task pane  Ctrl+Shift+\\"
-            },
-            self.theme,
-        )
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_task_pane(cx)))
-    }
-
-    /// × at the right of the task band: hides the task pane, like ⇧⌘\.
-    fn task_close_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        chrome::icon_button(
-            "close-task-pane",
-            "close.svg",
-            false,
-            if cfg!(target_os = "macos") {
-                "Close pane  ⇧⌘\\"
-            } else {
-                "Close pane  Ctrl+Shift+\\"
-            },
-            self.theme,
-        )
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_task_pane(cx)))
-    }
-
-    fn button(
-        &self,
-        id: impl Into<SharedString>,
-        label: impl Into<SharedString>,
-        style: OptionStyle,
-        cx: &mut Context<Self>,
-        on: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> Stateful<gpui::Div> {
+    /// "110%", when the text is not at its normal size. A click puts it back.
+    fn zoom_pill(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let t = self.theme;
-        let (bg, fg, border) = match style {
-            OptionStyle::Primary => (t.accent, t.on_accent, t.accent),
-            OptionStyle::Default => (t.bg, t.text, t.border),
-            OptionStyle::Danger => (t.bg, t.red, t.border),
-        };
-        div()
-            .id(id.into())
-            .h(zpx(30.))
-            .px(zpx(12.))
+        let zoom = cx.global::<DeviceSettings>().zoom();
+        if (zoom - 1.).abs() < 0.001 {
+            return None;
+        }
+        let el = div()
+            .id("zoom")
+            .h(zpx(22.))
+            .px(zpx(8.))
             .flex()
             .flex_none()
             .items_center()
-            .gap(zpx(6.))
-            .rounded(zpx(6.))
-            .border_1()
-            .border_color(border)
-            .bg(bg)
-            .text_color(fg)
-            .text_sm()
-            .font_weight(FontWeight::MEDIUM)
+            .rounded_full()
+            .bg(t.selection)
+            .text_color(t.accent)
+            .text_size(parts::fs(11.5))
+            .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
-            .hover(|s| s.opacity(0.85))
-            .child(label.into())
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                on(this, window, cx);
-                cx.notify();
-            }))
-    }
-
-    /// A quiet text link, such as "↩ Reply" or "Details ›".
-    fn link(
-        &self,
-        id: impl Into<SharedString>,
-        label: impl Into<SharedString>,
-        cx: &mut Context<Self>,
-        on: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> Stateful<gpui::Div> {
-        let t = self.theme;
-        div()
-            .id(id.into())
-            .text_xs()
-            .text_color(t.muted)
-            .cursor_pointer()
-            .hover(|s| s.text_color(t.text))
-            .child(label.into())
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                on(this, window, cx);
-                cx.notify();
-            }))
+            .child(format!("{}%", (zoom * 100.).round()))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| zoom_text(cx, |_| hoomate_core::zoom::NORMAL));
+        Some(Self::tip(
+            el,
+            format!("Text size. Click for 100%  {}", key("⌘0")),
+        ))
     }
 }
 
@@ -1310,8 +1516,55 @@ impl Hoomate {
                             .child(self.pair_field.clone()),
                     )
                     .when_some(self.pair_error.clone(), |d, e| d.child(div().text_sm().text_color(t.red).child(e)))
-                    .child(self.button("pair", "Pair", OptionStyle::Primary, cx, |this, window, cx| this.pair(window, cx))),
+                    .child(self.button("pair", "Pair", Look::Main, None, cx, |this, window, cx| this.pair(window, cx))),
             )
+    }
+}
+
+impl Hoomate {
+    /// Puts right what changed since the last frame: a channel, a task or an artefact that is
+    /// gone, the boxes' words, what was seen, and the places Back returns to.
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        self.drawn_at = Instant::now();
+        if self.ws.rev == 0 {
+            return;
+        }
+        if !self.started {
+            self.started = true;
+            let d = cx.global::<DeviceSettings>();
+            match hoomate_core::nav::start(&self.ws, d.open_to, d.last_channel.as_deref()) {
+                hoomate_core::nav::Start::Place(p) => self.show_place(p),
+                hoomate_core::nav::Start::Channel(c) => self.show_channel(c),
+            }
+        }
+        if let View::Channel(c) = &self.view {
+            // A chat just started is on its way from the host.
+            let coming = self.ws.channel(c).is_none() && c.starts_with('q');
+            if !coming && !self.ws.is_live(c) {
+                let chat = self.ws.is_chat(c);
+                self.view = View::Place(if chat {
+                    PlaceId::Chat
+                } else {
+                    PlaceId::Channels
+                });
+                self.side = None;
+            } else if !coming && cx.global::<DeviceSettings>().last_channel.as_ref() != Some(c) {
+                let c = c.clone();
+                cx.defer(move |cx| DeviceSettings::update(cx, |d| d.last_channel = Some(c)));
+            }
+        }
+        if matches!(&self.side, Some(Side::Task(t)) if self.ws.task(t).is_none())
+            || (matches!(self.side, Some(Side::Artefacts | Side::Context))
+                && matches!(self.view, View::Place(_)))
+        {
+            self.side = None;
+        }
+        self.settle_boxes(cx);
+        self.note_seen();
+        let spot = self.spot();
+        self.history.seen(&spot);
+        let ws = &self.ws;
+        self.history.prune(|p| spot_is_live(ws, p));
     }
 }
 
@@ -1321,87 +1574,27 @@ impl Render for Hoomate {
         window.set_rem_size(cx.global::<DeviceSettings>().rem());
         let needs_pairing = self.client.is_none()
             || (matches!(self.status, Status::Refused { .. }) && self.ws.workstation.is_none());
-        // A task that went away (or a view's channel) closes quietly.
-        if self
-            .task
-            .as_ref()
-            .is_some_and(|id| self.ws.task(id).is_none())
-            && self.ws.rev > 0
-        {
-            self.task = None;
-        }
-        // On open, show: once, when the first snapshot is in.
-        if !self.started && self.ws.rev > 0 {
-            self.started = true;
-            let d = cx.global::<DeviceSettings>();
-            match hoomate_core::nav::start(&self.ws, d.open_to, d.last_channel.as_deref()) {
-                hoomate_core::nav::Start::Home => {}
-                hoomate_core::nav::Start::NeedsYou => self.show_view(View::NeedsYou),
-                hoomate_core::nav::Start::Channel(c) => self.show_view(View::Channel(c)),
-            }
-        }
-        // "Last channel" remembers the channel shown, on this machine.
-        if let View::Channel(c) = &self.view
-            && self.started
-            && cx.global::<DeviceSettings>().last_channel.as_ref() != Some(c)
-        {
-            let c = c.clone();
-            cx.defer(move |cx| DeviceSettings::update(cx, |d| d.last_channel = Some(c)));
-        }
-        // An archived channel leaves the view too.
-        if let View::Channel(c) = &self.view
-            && self.ws.rev > 0
-            && !self.ws.is_live(c)
-        {
-            self.view = View::Home;
-        }
-        // Back and Forward: note the place shown, once the first snapshot is in and the view is
-        // settled, and drop places that are gone so the buttons tell true.
-        if self.started {
-            let place = Spot {
-                view: self.view.clone(),
-                task: self.task.clone(),
-            };
-            self.history.seen(&place);
-            let ws = &self.ws;
-            self.history.prune(|p| spot_is_live(ws, p));
-        }
-        let task = self.task.as_ref().and_then(|id| self.ws.task(id)).cloned();
-        // The grey hints follow the view and the task: "Message Garden plan…".
-        let hint = self.composer_hint();
-        self.composer
-            .update(cx, |f, cx| f.set_placeholder(hint, cx));
-        if let Some(task) = &task {
-            let hint = hoomate_core::words::reply_hint(task);
-            self.reply.update(cx, |f, cx| f.set_placeholder(hint, cx));
-        }
+        self.settle(cx);
+        self.set_hints(cx);
         let (own_buttons, floating) = chrome::decorations(window);
         self.own_buttons = own_buttons;
-        let document = self.document.clone();
-        let show_channel = self.show_channel || (task.is_none() && document.is_none());
-        self.left_pane = if self.show_sidebar {
+        let side = self.side.is_some() && self.viewer.is_none();
+        let full = self.viewer.is_some() || (side && self.alone == Some(Alone::Side));
+        let show_side = (side || self.viewer.is_some()) && self.alone != Some(Alone::Main);
+        let sidebar = self.show_sidebar && self.alone.is_none();
+        self.left_pane = if sidebar {
             Pane::Sidebar
-        } else if show_channel {
-            Pane::Channel
+        } else if full {
+            Pane::Side
         } else {
-            Pane::Task
+            Pane::Main
         };
-        self.right_pane = if task.is_some() || document.is_some() {
-            Pane::Task
-        } else {
-            Pane::Channel
-        };
+        self.right_pane = if show_side { Pane::Side } else { Pane::Main };
         if !floating {
             self.edge = None;
         }
         let edge = self.edge;
-        self.fit_panes(
-            window,
-            show_channel,
-            task.is_some() || document.is_some(),
-            cx,
-        );
-        let side_pane = show_channel && (task.is_some() || document.is_some());
+        self.fit_panes(window, !full, show_side, cx);
         let root = div()
             .key_context("Hoomate")
             .relative()
@@ -1436,60 +1629,7 @@ impl Render for Hoomate {
                 ".SystemUIFont"
             } else {
                 "Inter"
-            })
-            .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
-                this.palette_open(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NewChannel, window, cx| {
-                this.open_new(true, None, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NewGroup, window, cx| {
-                this.open_new(false, None, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleNeedsYou, _, cx| {
-                this.toggle_needs_you(cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                this.show_sidebar = !this.show_sidebar;
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &GoBack, window, cx| this.go(false, window, cx)))
-            .on_action(cx.listener(|this, _: &GoForward, window, cx| this.go(true, window, cx)))
-            .on_action(cx.listener(|this, _: &ToggleChannel, _, cx| {
-                // Hiding the channel only makes sense with a task open: the task takes its place.
-                if this.task.is_some() {
-                    this.show_channel = !this.show_channel;
-                }
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &ToggleTaskPane, _, cx| {
-                this.toggle_task_pane(cx);
-            }))
-            .on_action(cx.listener(|this, _: &CloseTask, window, cx| {
-                this.close_task(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &FocusTree, window, cx| {
-                this.show_sidebar = true;
-                window.focus(&this.focus, cx);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &FocusComposer, window, cx| {
-                if this.view == View::NeedsYou {
-                    let back = this.back.take().unwrap_or(View::Home);
-                    this.show_view(back);
-                }
-                this.show_channel = true;
-                let f = this.composer.focus_handle(cx);
-                window.focus(&f, cx);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &FocusReply, window, cx| {
-                if this.task.is_some() {
-                    let f = this.reply.focus_handle(cx);
-                    window.focus(&f, cx);
-                }
-                cx.notify();
-            }));
+            });
         if needs_pairing {
             if self.client.is_none() && !self.pair_field.focus_handle(cx).is_focused(window) {
                 let f = self.pair_field.focus_handle(cx);
@@ -1510,27 +1650,129 @@ impl Render for Hoomate {
                 )
                 .when(own_buttons, |d| d.child(chrome::window_controls(window, t)));
         }
-        let palette_open = self.palette.open;
         let organise = self.render_organise(window, cx);
-        root.when(self.show_sidebar, |d| d.child(self.render_sidebar(cx)))
-            .when(show_channel, |d| d.child(self.render_view(cx)))
-            .map(|d| match (document, task) {
-                (Some(view), _) => d.child(self.render_document(view, cx)),
-                (None, Some(task)) => d.child(self.render_task(&task, cx)),
-                (None, None) => d,
-            })
+        let notices = self.render_notices(cx);
+        let resize_side = side && show_side && !full;
+        self.with_keys(root, cx)
+            .child(self.keys(cx))
+            .when(sidebar, |d| d.child(self.render_sidebar(cx)))
+            .when(!full, |d| d.child(self.render_main(cx)))
+            .when(show_side, |d| d.child(self.render_side(full, cx)))
             // The edges are drawn over the panes, so neither a band nor a scroll bar takes them.
-            .when(self.show_sidebar, |d| {
+            .when(sidebar, |d| {
                 d.child(self.pane_handle(PaneEdge::Sidebar, self.sidebar_w, cx))
             })
-            .when(side_pane, |d| {
+            .when(resize_side, |d| {
                 let x = f32::from(window.viewport_size().width) - self.pane_w;
                 d.child(self.pane_handle(PaneEdge::SidePane, x, cx))
             })
             .when(own_buttons, |d| d.child(chrome::window_controls(window, t)))
+            .when(self.now_open, |d| d.child(self.render_now(cx)))
+            .when(self.ask.open, |d| d.child(self.render_ask(window, cx)))
             .when_some(organise, |d, o| d.child(o))
-            .when(palette_open, |d| d.child(self.render_palette(cx)))
+            .when_some(notices, |d, n| d.child(n))
             .when(self.pane_drag.is_some(), |d| d.child(self.drag_cover(cx)))
+    }
+}
+
+impl Hoomate {
+    /// The window's own keys, while no text is typed: they need a focused element of their own.
+    fn keys(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .absolute()
+            .size_0()
+            .key_context("Keys")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &AnswerFirst, _, cx| this.answer_key(0, cx)))
+            .on_action(cx.listener(|this, _: &AnswerSecond, _, cx| this.answer_key(1, cx)))
+            .on_action(cx.listener(|this, _: &AnswerThird, _, cx| this.answer_key(2, cx)))
+            .on_action(cx.listener(|this, _: &PreviousThing, window, cx| {
+                this.neighbour(false, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &NextThing, window, cx| this.neighbour(true, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ScrollUp, _, cx| this.scroll_by(0., -60., cx)))
+            .on_action(cx.listener(|this, _: &ScrollDown, _, cx| this.scroll_by(0., 60., cx)))
+            .on_action(cx.listener(|this, _: &PageUp, _, cx| this.scroll_by(-0.9, 0., cx)))
+            .on_action(cx.listener(|this, _: &PageDown, _, cx| this.scroll_by(0.9, 0., cx)))
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::document::ZoomIn, _, cx| {
+                this.zoom_picture(crate::document::Zoom::In, cx)
+            }))
+            .on_action(cx.listener(|this, _: &crate::document::ZoomOut, _, cx| {
+                this.zoom_picture(crate::document::Zoom::Out, cx)
+            }))
+            .on_action(cx.listener(|this, _: &crate::document::ZoomFit, _, cx| {
+                this.zoom_picture(crate::document::Zoom::Fit, cx)
+            }))
+    }
+
+    /// Sizes the open picture; with none open the keys go on and size the text.
+    fn zoom_picture(&self, step: crate::document::Zoom, cx: &mut Context<Self>) {
+        match &self.viewer {
+            Some(v) => v.view.update(cx, |v, cx| v.zoom(step, cx)),
+            None => cx.propagate(),
+        }
+    }
+
+    /// The keys that work everywhere in the window.
+    fn with_keys(&self, root: Div, cx: &mut Context<Self>) -> Div {
+        let place = |p: PlaceId| {
+            move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                this.show_place(p);
+                window.focus(&this.focus, cx);
+                cx.notify();
+            }
+        };
+        let [home, chat, channels, arts, scheduled] = PLACES.map(place);
+        root.on_action(cx.listener(move |this, _: &GoHome, w, cx| home(this, w, cx)))
+            .on_action(cx.listener(move |this, _: &GoChat, w, cx| chat(this, w, cx)))
+            .on_action(cx.listener(move |this, _: &GoChannels, w, cx| channels(this, w, cx)))
+            .on_action(cx.listener(move |this, _: &GoArtefacts, w, cx| arts(this, w, cx)))
+            .on_action(cx.listener(move |this, _: &GoScheduled, w, cx| scheduled(this, w, cx)))
+            .on_action(cx.listener(|this, _: &ShowNow, window, cx| {
+                this.toggle_now();
+                window.focus(&this.focus, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &AskOrFind, window, cx| this.ask_open(window, cx)))
+            .on_action(cx.listener(|this, _: &HomeAndBack, window, cx| {
+                this.home_and_back();
+                window.focus(&this.focus, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &NewChat, window, cx| {
+                this.show_place(PlaceId::Chat);
+                this.settle_boxes(cx);
+                this.focus_composer(window, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &Write, window, cx| {
+                if this.side_box().is_some() {
+                    let f = this.reply.focus_handle(cx);
+                    window.focus(&f, cx);
+                } else if this.main_box().is_some() {
+                    this.focus_composer(window, cx);
+                } else {
+                    this.ask_open(window, cx);
+                }
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &GoBack, window, cx| this.go(false, window, cx)))
+            .on_action(cx.listener(|this, _: &GoForward, window, cx| this.go(true, window, cx)))
+            .on_action(cx.listener(|this, _: &FocusPane, _, cx| {
+                this.toggle_alone(this.main_or_side());
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                this.alone = None;
+                this.show_sidebar = !this.show_sidebar;
+                cx.notify();
+            }))
+            .on_action(
+                cx.listener(|this, _: &ClosePane, window, cx| this.close_pane(window, cx)),
+            )
     }
 }
 
@@ -1714,16 +1956,6 @@ impl Hoomate {
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.end_pane_drag(cx)),
             )
-    }
-}
-
-/// A folder as people write it: the home folder as `~`.
-fn tilde(folder: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && folder.starts_with(&home) => {
-            format!("~{}", &folder[home.len()..])
-        }
-        _ => folder.to_string(),
     }
 }
 
