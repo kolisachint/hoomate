@@ -369,6 +369,138 @@ fn the_agent_only_reads() {
     ));
 }
 
+/// A chat (id `q1`) whose agent is waiting on approval `a1`. Returns the ask item's id.
+fn chat_waiting_on_approval(h: &mut Host, eng: &mpsc::Receiver<EngineCmd>) -> String {
+    assert_eq!(
+        h.client(ClientMessage::NewChat {
+            chat_id: "q1".into(),
+            text: "Make a kite picture".into(),
+            attachments: vec![],
+        }),
+        None
+    );
+    let _ = turn(eng);
+    h.engine_event(EngineEvent::Asks {
+        task_id: channel_key("q1"),
+        ask: approval("a1"),
+    });
+    feed(h, "q1").last().unwrap().id.clone()
+}
+
+#[test]
+fn a_chats_approval_goes_to_the_person() {
+    let (mut h, eng) = host();
+    let item_id = chat_waiting_on_approval(&mut h, &eng);
+    // Nothing was sent to the engine: the person is asked instead of a silent decline.
+    assert!(eng.try_recv().is_err());
+    assert_eq!(
+        h.store
+            .ws
+            .channel("q1")
+            .unwrap()
+            .ask
+            .as_ref()
+            .map(|a| a.id.as_str()),
+        Some("a1")
+    );
+    let item = feed(&h, "q1").last().unwrap().clone();
+    assert_eq!(item.id, item_id);
+    assert_eq!(item.text, "Change these files?");
+    let fi = item.item.clone().unwrap();
+    assert_eq!((fi.kind, fi.ask_id.as_deref()), (ItemKind::Ask, Some("a1")));
+
+    h.client(ClientMessage::AnswerChannel {
+        channel_id: "q1".into(),
+        ask_id: "a1".into(),
+        option_id: "approve".into(),
+    });
+    assert_eq!(
+        eng.try_recv().unwrap(),
+        EngineCmd::Answer {
+            task_id: channel_key("q1"),
+            ask_id: "a1".into(),
+            option_id: "approve".into()
+        }
+    );
+    assert!(h.store.ws.channel("q1").unwrap().ask.is_none());
+    let settled = feed(&h, "q1")
+        .into_iter()
+        .find(|m| m.id == item_id)
+        .unwrap();
+    assert_eq!(
+        settled.item.unwrap().settled.as_deref(),
+        Some("You approved.")
+    );
+}
+
+#[test]
+fn a_chats_approval_can_be_declined() {
+    let (mut h, eng) = host();
+    let item_id = chat_waiting_on_approval(&mut h, &eng);
+    assert!(eng.try_recv().is_err());
+    h.client(ClientMessage::AnswerChannel {
+        channel_id: "q1".into(),
+        ask_id: "a1".into(),
+        option_id: DECLINE.into(),
+    });
+    assert_eq!(
+        eng.try_recv().unwrap(),
+        EngineCmd::Answer {
+            task_id: channel_key("q1"),
+            ask_id: "a1".into(),
+            option_id: DECLINE.into()
+        }
+    );
+    assert!(h.store.ws.channel("q1").unwrap().ask.is_none());
+    let settled = feed(&h, "q1")
+        .into_iter()
+        .find(|m| m.id == item_id)
+        .unwrap();
+    assert_eq!(
+        settled.item.unwrap().settled.as_deref(),
+        Some("You declined.")
+    );
+}
+
+#[test]
+fn words_typed_during_a_chats_approval_are_refused_and_nothing_is_posted() {
+    let (mut h, eng, dir) = host_on_disk("chat-approval-words");
+    let _item_id = chat_waiting_on_approval(&mut h, &eng);
+    let folder = h.store.ws.channel("q1").unwrap().folder.clone();
+    let before = feed(&h, "q1").len();
+    let reason = refusal(h.client(ClientMessage::Ask {
+        channel_id: "q1".into(),
+        text: "make it blue".into(),
+        task_id: None,
+        mode: AskMode::Auto,
+        attachments: vec![file("kite.png", b"png")],
+    }));
+    assert_eq!(
+        reason,
+        "This chat is waiting for your approval. Answer it first, then reply."
+    );
+    assert_eq!(feed(&h, "q1").len(), before);
+    assert!(h.store.ws.channel("q1").unwrap().ask.is_some());
+    assert!(eng.try_recv().is_err());
+    // The file was not saved either: the refusal came first.
+    assert!(
+        !std::path::Path::new(&folder)
+            .join("attachments/kite.png")
+            .exists()
+    );
+
+    // Starting fresh still clears the ask, as it did before.
+    ask(&mut h, "q1", "/new");
+    assert_eq!(
+        eng.try_recv().unwrap(),
+        EngineCmd::Forget {
+            task_id: channel_key("q1")
+        }
+    );
+    assert!(h.store.ws.channel("q1").unwrap().ask.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 fn choice(id: &str, label: &str, style: OptionStyle) -> AskOption {
     AskOption {
         id: id.into(),

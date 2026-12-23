@@ -367,6 +367,17 @@ impl Host {
         if !self.store.ws.is_live(&a.channel_id) {
             return Err("It has no channel now. Move it to one, then ask there.".into());
         }
+        // A chat waiting on an approval: the words would be posted but never heard.
+        // Starting fresh (which clears the ask) is still allowed, as in `ask`.
+        if self.store.ws.channel(&a.channel_id).is_some_and(|c| {
+            c.chat
+                && !hoomate_core::context::asks_fresh(text)
+                && c.ask.as_ref().is_some_and(|q| q.kind == AskKind::Approval)
+        }) {
+            return Err(
+                "This chat is waiting for your approval. Answer it first, then reply.".into(),
+            );
+        }
         self.ask(&a.channel_id, text, AskMode::Auto, &[], Some(note));
         Ok(())
     }

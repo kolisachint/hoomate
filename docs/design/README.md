@@ -66,7 +66,8 @@ its events come back through a channel. There is no async runtime.
   At most 4 tasks run at once per machine and the rest wait in line. When a task starts
   waiting, an alert goes out.
 - **Chats** (`coordinator/chats.rs`): a chat is a channel with `chat` set, its own folder and an
-  agent that may write there but starts no tasks. What only a channel can do (a schedule, work in a
+  agent that may write there but starts no tasks; its approvals go to the person, unlike a
+  channel coordinator's, which the host declines. What only a channel can do (a schedule, work in a
   folder) it offers to hand to the channel that fits best. Chats archive themselves after the time
   in Settings; channels never do.
 - **Contexts** (`coordinator/memory.rs`): the host keeps the list of what an agent remembers. When
@@ -235,6 +236,7 @@ the box, `Sheets.swift` Ask, Now and the forms.
 | 2026-12-23 | An HTML artefact draws in a web view on the iPhone, with its scripts off. The desktop reads it as Markdown and opens the page in the browser, also with its scripts off. Supersedes the 2026-12-17 row on HTML as Markdown on both | Pages are what agents make most; the iPhone has a web view, and GPUI has none on Linux |
 | 2026-12-23 | A new result counts as seen when the person leaves the page that shows it | Marking it on opening took the dot away before it was read |
 | 2026-12-23 | iPhone: native menus for options, and the bar at the bottom stays when the page scrolls (the prototype hid it). Focus puts it away | A bar that comes and goes moves the page while reading; Focus is one tap |
+| 2026-12-24 | A chat's approvals go to the person (Approve / Approve for this task / Decline, like a task's); only a channel coordinator's approvals are declined for it. Words typed in a chat while its approval waits are refused, nothing posted; starting fresh still clears the ask. The Image tool's approval reads "OK to make an image?" (or "OK to edit an image?") with a shortened prompt in the question, since the detail sits behind Show details | The coordinator only reads, so declining its approvals is right; a chat's agent may write in its folder, so silently declining (its Image tool, among others, always asks) left the person never seeing the request. The prompt must be visible to decide without opening Show details |
 
 ## Deferred
 

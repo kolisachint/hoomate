@@ -804,10 +804,27 @@ impl Host {
                 task_id: None,
                 mode,
                 attachments,
-            } => match self.save_files(&channel_id, &attachments) {
-                Ok(files) => self.ask(&channel_id, &text, mode, &files, None),
-                Err(reason) => return Some(HostMessage::Refused { reason }),
-            },
+            } => {
+                // A chat waiting on an approval: typed words would go nowhere, so refuse
+                // them before saving files or posting anything. Starting fresh still
+                // clears the ask (see `ask`), as it does today.
+                let waiting = self.store.ws.channel(&channel_id).is_some_and(|c| {
+                    c.chat
+                        && !context::asks_fresh(&text)
+                        && c.ask.as_ref().is_some_and(|a| a.kind == AskKind::Approval)
+                });
+                if waiting {
+                    return Some(HostMessage::Refused {
+                        reason: "This chat is waiting for your approval. Answer it first, \
+                                 then reply."
+                            .into(),
+                    });
+                }
+                match self.save_files(&channel_id, &attachments) {
+                    Ok(files) => self.ask(&channel_id, &text, mode, &files, None),
+                    Err(reason) => return Some(HostMessage::Refused { reason }),
+                }
+            }
             ClientMessage::Ask {
                 text,
                 task_id: Some(task_id),
@@ -846,6 +863,18 @@ impl Host {
                 text,
                 attachments,
             } => {
+                // Like an ask on a task's item: an approval needs its buttons, and words
+                // typed meanwhile would be posted but never reach the agent.
+                if let Some(t) = self.task(&task_id)
+                    && t.ask.as_ref().is_some_and(|a| a.kind == AskKind::Approval)
+                {
+                    return Some(HostMessage::Refused {
+                        reason: format!(
+                            "{} is waiting for your approval. Answer it first, then reply.",
+                            t.title
+                        ),
+                    });
+                }
                 let channel_id = self
                     .task(&task_id)
                     .map(|t| t.channel_id)
@@ -969,6 +998,17 @@ impl Host {
             if let Err(why) = self.start_fresh(channel_id) {
                 self.say(Place::Channel(channel.id), Author::Activity, &why, None);
             }
+            return;
+        }
+        // A chat's approval needs its buttons: words typed meanwhile go nowhere. Client
+        // routes refuse them before anything is posted; this keeps any other caller
+        // (a note on an artefact goes through its own refusal) from posting into the void.
+        if channel.chat
+            && channel
+                .ask
+                .as_ref()
+                .is_some_and(|a| a.kind == AskKind::Approval)
+        {
             return;
         }
         let place = Place::Channel(channel.id.clone());
@@ -1732,8 +1772,10 @@ impl Host {
             } if channel.chat => self.wrote(&channel.folder, task_id, files, chosen),
             EngineEvent::Wrote { .. } | EngineEvent::Plan { .. } => {}
             EngineEvent::Asks { task_id, ask } => {
-                if ask.kind == AskKind::Approval {
-                    // The agent only reads: changes are a task's work.
+                if ask.kind == AskKind::Approval && !channel.chat {
+                    // A channel's agent only reads: changes are a task's work, so its
+                    // approvals are declined. A chat's agent may write in the chat's
+                    // folder, so its approval goes to the person like any other ask.
                     self.engine(EngineCmd::Answer {
                         task_id,
                         ask_id: ask.id,

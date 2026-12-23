@@ -1255,16 +1255,7 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                         .get("command")
                         .and_then(Value::as_str)
                         .unwrap_or("a command");
-                    // The command is the detail, behind Show details; the question is plain.
-                    let mut detail = format!("$ {cmd}");
-                    if let Some(cwd) = params.get("cwd").and_then(Value::as_str) {
-                        detail.push_str(&format!("\nin {cwd}"));
-                    }
-                    let question = match reason_of(&params) {
-                        Some(r) => format!("{r}: OK to run a command for this?"),
-                        None => "OK to run a command on this machine?".to_string(),
-                    };
-                    (question, detail)
+                    command_approval(&params, cmd)
                 }
                 "item/fileChange/requestApproval" => {
                     let detail = match params.get("grantRoot").and_then(Value::as_str) {
@@ -1398,6 +1389,98 @@ fn without_effort(mut params: Value) -> Value {
     params
 }
 
+/// hoocode's reason for its Image tool, exactly as it sends it.
+const IMAGE_REASON: &str = "hoocode tool `Image`";
+
+/// How long a prompt, shortened for an approval's question, may be.
+const PROMPT_IN_QUESTION: usize = 120;
+
+/// A command approval's question and detail. The detail sits behind Show details (closed by
+/// default on both apps) and the question is plain. The Image tool is the exception: its
+/// reason says which tool it is, never the command text alone, and the question carries a
+/// shortened prompt so the person can decide without opening the detail.
+fn command_approval(params: &Value, cmd: &str) -> (String, String) {
+    if params.get("reason").and_then(Value::as_str) == Some(IMAGE_REASON) {
+        return image_approval(cmd);
+    }
+    let mut detail = format!("$ {cmd}");
+    if let Some(cwd) = params.get("cwd").and_then(Value::as_str) {
+        detail.push_str(&format!("\nin {cwd}"));
+    }
+    let question = match reason_of(params) {
+        Some(r) => format!("{r}: OK to run a command for this?"),
+        None => "OK to run a command on this machine?".to_string(),
+    };
+    (question, detail)
+}
+
+/// The Image tool's approval: the command text is the detail, without the "$ " a shell
+/// command gets and without an "in <cwd>" line; the question names making or editing and
+/// shows the prompt, shortened to one line.
+fn image_approval(cmd: &str) -> (String, String) {
+    let base = if cmd.starts_with("Image edit") {
+        "OK to edit an image?"
+    } else {
+        "OK to make an image?"
+    };
+    let question = match image_prompt(cmd) {
+        Some(prompt) if !prompt.is_empty() => format!("{base} \"{prompt}\""),
+        _ => base.to_string(),
+    };
+    (question, cmd.to_string())
+}
+
+/// The prompt in an Image command ("Image create\nPrompt  a red kite\nModel ..."), as one
+/// line cut at about `PROMPT_IN_QUESTION` characters. Lines after it that are not another
+/// field's (Model, Shape, Source) belong to the prompt.
+fn image_prompt(cmd: &str) -> Option<String> {
+    let lines: Vec<&str> = cmd.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        let Some(rest) = line.strip_prefix("Prompt") else {
+            continue;
+        };
+        if !rest.is_empty() && !rest.starts_with(char::is_whitespace) && !rest.starts_with(':') {
+            continue;
+        }
+        let mut prompt = rest.trim().trim_start_matches(':').trim().to_string();
+        for next in &lines[i + 1..] {
+            let next = next.trim();
+            if ["Model", "Shape", "Source"]
+                .iter()
+                .any(|field| is_field_line(next, field))
+            {
+                break;
+            }
+            if !next.is_empty() {
+                if !prompt.is_empty() {
+                    prompt.push(' ');
+                }
+                prompt.push_str(next);
+            }
+        }
+        return Some(short_one_line(&prompt, PROMPT_IN_QUESTION));
+    }
+    None
+}
+
+/// Whether `line` is the field `field`'s ("Model   x/y").
+fn is_field_line(line: &str, field: &str) -> bool {
+    line.strip_prefix(field)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+}
+
+/// One line of `s`: whitespace collapsed, cut at `max` characters (by char, so a cut never
+/// splits a character) with an ellipsis when anything was left off.
+fn short_one_line(s: &str, max: usize) -> String {
+    let one = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= max {
+        return one;
+    }
+    let mut out: String = one.chars().take(max).collect();
+    out.push('…');
+    out
+}
+
 /// An approval's reason, as the agent wrote it, without a closing full stop.
 fn reason_of(params: &Value) -> Option<String> {
     let r = params.get("reason").and_then(Value::as_str)?.trim();
@@ -1489,6 +1572,70 @@ mod tests {
             r("Save the plan and notes."),
             Some("Save the plan and notes".into())
         );
+    }
+
+    #[test]
+    fn an_image_approval_says_what_it_makes() {
+        let create = "Image create\nPrompt  a red kite\nModel   x/y\nShape   1:1";
+        let (question, detail) = super::command_approval(
+            &json!({"reason": "hoocode tool `Image`", "cwd": "/w"}),
+            create,
+        );
+        assert_eq!(question, "OK to make an image? \"a red kite\"");
+        assert_eq!(detail, create);
+
+        let edit = "Image edit\nSource  /w/old.png\nPrompt  a blue kite\nModel   x/y\nShape   1:1";
+        let (question, detail) =
+            super::command_approval(&json!({"reason": "hoocode tool `Image`"}), edit);
+        assert_eq!(question, "OK to edit an image? \"a blue kite\"");
+        assert_eq!(detail, edit);
+
+        // No prompt line: the plain question, and no cwd line in the detail.
+        let (question, detail) = super::command_approval(
+            &json!({"reason": "hoocode tool `Image`", "cwd": "/w"}),
+            "Image create",
+        );
+        assert_eq!(question, "OK to make an image?");
+        assert_eq!(detail, "Image create");
+    }
+
+    #[test]
+    fn an_image_prompt_in_a_question_is_one_short_line() {
+        let long = "é".repeat(200);
+        let cmd = format!("Image create\nPrompt  {long} and\n  more\nModel   x/y");
+        let (question, _) =
+            super::command_approval(&json!({"reason": "hoocode tool `Image`"}), &cmd);
+        assert!(
+            question.starts_with("OK to make an image? \"é"),
+            "{question}"
+        );
+        assert!(question.ends_with("…\""), "{question}");
+        assert!(!question.contains('\n'));
+        // About 120 characters of prompt, cut between characters, not bytes.
+        let shown = question
+            .strip_prefix("OK to make an image? \"")
+            .and_then(|q| q.strip_suffix('"'))
+            .unwrap();
+        assert_eq!(shown.chars().count(), 121);
+    }
+
+    #[test]
+    fn a_shell_command_is_not_an_image_because_of_its_text() {
+        let cmd = "Image views\nPrompt  a red kite";
+        let (question, detail) = super::command_approval(&json!({"cwd": "/w"}), cmd);
+        assert_eq!(question, "OK to run a command on this machine?");
+        assert_eq!(detail, format!("$ {cmd}\nin /w"));
+        // Another tool's reason, and a reason from the agent, stay command wording too.
+        let (question, _) = super::command_approval(
+            &json!({"reason": "hoocode tool `Shell`"}),
+            "Image create\nPrompt  a red kite",
+        );
+        assert_eq!(question, "OK to run a command on this machine?");
+        let (question, _) = super::command_approval(
+            &json!({"reason": "Make an image"}),
+            "Image create\nPrompt  a red kite",
+        );
+        assert_eq!(question, "Make an image: OK to run a command for this?");
     }
 
     #[test]
