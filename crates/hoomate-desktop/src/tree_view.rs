@@ -34,8 +34,8 @@ impl Hoomate {
             View::Place(_) => None,
         };
         // On a place the place is marked, whatever stands beside it.
-        let marked = channel
-            .and_then(|c| sidebar::marked(&self.ws, &self.tree, Some(c), task.as_deref()));
+        let marked =
+            channel.and_then(|c| sidebar::marked(&self.ws, &self.tree, Some(c), task.as_deref()));
         let rows = sidebar::rows(&self.ws, &self.tree);
         let mut tree: Vec<gpui::AnyElement> = Vec::new();
         for (i, row) in rows.iter().enumerate() {
@@ -83,9 +83,11 @@ impl Hoomate {
                             format!("Ask or find  {}", key("⌘K")),
                             t,
                         )
-                        .on_click(cx.listener(
-                            |this, _: &ClickEvent, window, cx| this.ask_open(window, cx),
-                        )),
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.ask_open(window, cx)
+                            }),
+                        ),
                     )
                     .child(
                         chrome::icon_button(
@@ -168,9 +170,7 @@ impl Hoomate {
             .rounded(zpx(7.))
             .text_color(t.text)
             .cursor_pointer()
-            .when(on, |d| {
-                d.bg(t.selection).font_weight(FontWeight::SEMIBOLD)
-            })
+            .when(on, |d| d.bg(t.selection).font_weight(FontWeight::SEMIBOLD))
             .when(!on, |d| d.hover(|s| s.bg(t.hover)))
     }
 
@@ -230,13 +230,7 @@ impl Hoomate {
         )
     }
 
-    fn tree_row(
-        &self,
-        i: usize,
-        row: &Row,
-        on: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    fn tree_row(&self, i: usize, row: &Row, on: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
         let group = row.kind == RowKind::Group;
         let small = matches!(row.kind, RowKind::Task(_) | RowKind::Finished { .. });
@@ -288,9 +282,7 @@ impl Hoomate {
             })
             .when(small, |d| d.ml(zpx(22.)).w_auto().text_size(fs(12.5)))
             .map(|d| match row.kind {
-                RowKind::Group | RowKind::Channel => {
-                    d.child(fold).child(emoji(&row.emoji, 13.))
-                }
+                RowKind::Group | RowKind::Channel => d.child(fold).child(emoji(&row.emoji, 13.)),
                 RowKind::Task(m) => d
                     .child(state_mark(t, m, self.emoji_on(cx), 11.5))
                     .when(m == board::StateMark::Finished, |d| d.opacity(0.7)),
@@ -338,7 +330,8 @@ impl Hoomate {
             Some(node) => {
                 let label = format!("{} {}", row.emoji, row.label);
                 let el = self.with_menu(el, node.clone(), cx);
-                self.draggable(el, node, label.trim(), cx).into_any_element()
+                self.draggable(el, node, label.trim(), cx)
+                    .into_any_element()
             }
             None => el.into_any_element(),
         }

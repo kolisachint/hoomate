@@ -158,7 +158,8 @@ pub(super) fn state_mark(t: Theme, m: StateMark, emoji_on: bool, size: f32) -> A
 
 /// An artefact's kind in a few letters.
 pub(super) fn tag(t: Theme, text: &str, kind: FileKind, small: bool) -> Div {
-    let hex = |light: u32, dark: u32| -> Hsla { gpui::rgb(if t.dark { dark } else { light }).into() };
+    let hex =
+        |light: u32, dark: u32| -> Hsla { gpui::rgb(if t.dark { dark } else { light }).into() };
     let color = match kind {
         FileKind::Document => t.accent,
         FileKind::Page => hex(0xc2410c, 0xf59e6b),
@@ -360,7 +361,12 @@ impl Hoomate {
             .gap(zpx(5.))
             .cursor_pointer()
             .child(heading(t, title))
-            .child(div().text_size(fs(12.5)).text_color(t.faint).child(n.to_string()))
+            .child(
+                div()
+                    .text_size(fs(12.5))
+                    .text_color(t.faint)
+                    .child(n.to_string()),
+            )
             .child(div().flex_1())
             .child(
                 div()
@@ -801,14 +807,16 @@ impl Hoomate {
             let fold = format!("detail:{key}:{}", turn.key);
             let shown = self.open.contains(&fold);
             out = out
-                .child(
-                    div().flex().mt(zpx(4.)).child(self.link(
-                        id("details", 0),
-                        if shown { "Hide details" } else { "Show details" },
-                        cx,
-                        move |this, _, _| this.flip(&fold),
-                    )),
-                )
+                .child(div().flex().mt(zpx(4.)).child(self.link(
+                    id("details", 0),
+                    if shown {
+                        "Hide details"
+                    } else {
+                        "Show details"
+                    },
+                    cx,
+                    move |this, _, _| this.flip(&fold),
+                )))
                 .when(shown, |d| {
                     d.child(
                         div()

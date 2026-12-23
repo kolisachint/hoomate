@@ -16,6 +16,7 @@ use gpui::{
 };
 use hoomate_core::board::{HOW_OFTEN, ScheduleForm, quick_times};
 use hoomate_core::document::{is_html, page_without_scripts};
+use hoomate_core::nav::ComingChannel;
 use hoomate_core::places::PlaceId;
 use hoomate_core::reorganise::{self as rules, Action, MenuItem, Node};
 use hoomate_core::sidebar::NodeId;
@@ -223,6 +224,8 @@ pub(super) struct Organise {
     shape: Rc<Workspace>,
     /// An artefact whose text goes to the clipboard once the host sends it.
     copy_next: Option<(String, String)>,
+    /// A new channel asked for: it opens when it is there.
+    coming: Option<ComingChannel>,
     rename: Entity<Field>,
     name: Entity<Field>,
     about: Entity<Field>,
@@ -234,19 +237,26 @@ pub(super) struct Organise {
 impl Organise {
     pub(super) fn new(theme: Theme, window: &mut Window, cx: &mut Context<Hoomate>) -> Self {
         // Return saves the form the field is in, Esc closes it.
-        let mut field = |hint: &'static str, wraps: bool, done: fn(&mut Hoomate, &mut Window, &mut Context<Hoomate>)| {
-            let f = cx.new(|cx| {
-                let f = Field::new("", theme, cx).placeholder(hint);
-                if wraps { f } else { f.scrolling() }
-            });
-            cx.subscribe_in(&f, window, move |this, _, e: &FieldEvent, window, cx| match e {
-                FieldEvent::Done => done(this, window, cx),
-                FieldEvent::Cancel => this.organise_close(window, cx),
-                FieldEvent::Changed => {}
-            })
-            .detach();
-            f
-        };
+        let mut field =
+            |hint: &'static str,
+             wraps: bool,
+             done: fn(&mut Hoomate, &mut Window, &mut Context<Hoomate>)| {
+                let f = cx.new(|cx| {
+                    let f = Field::new("", theme, cx).placeholder(hint);
+                    if wraps { f } else { f.scrolling() }
+                });
+                cx.subscribe_in(
+                    &f,
+                    window,
+                    move |this, _, e: &FieldEvent, window, cx| match e {
+                        FieldEvent::Done => done(this, window, cx),
+                        FieldEvent::Cancel => this.organise_close(window, cx),
+                        FieldEvent::Changed => {}
+                    },
+                )
+                .detach();
+                f
+            };
         Organise {
             menu: None,
             renaming: None,
@@ -255,14 +265,23 @@ impl Organise {
             sent_at: None,
             shape: Rc::new(Workspace::default()),
             copy_next: None,
+            coming: None,
             rename: field("Name", false, Hoomate::rename_done),
             name: field("Name", false, Hoomate::save_form),
-            about: field("e.g. Beds, seeds and the watering plan", false, Hoomate::save_form),
+            about: field(
+                "e.g. Beds, seeds and the watering plan",
+                false,
+                Hoomate::save_form,
+            ),
             emoji: field("Or type any emoji", false, |this, window, cx| {
                 let typed = this.org.emoji.read(cx).text().to_string();
                 this.emoji_picked(typed, window, cx);
             }),
-            what: field("e.g. Make a morning tech digest as a page", true, Hoomate::save_form),
+            what: field(
+                "e.g. Make a morning tech digest as a page",
+                true,
+                Hoomate::save_form,
+            ),
             time: field("9:00 AM", false, Hoomate::save_form),
         }
     }
@@ -340,6 +359,7 @@ impl Organise {
                 self.notices.pop();
                 self.notice(reason, None, NOTICE_WITH_UNDO);
                 self.sent_at = None;
+                self.coming = None;
                 changed = true;
             }
         }
@@ -442,7 +462,10 @@ impl Hoomate {
                     .collect()
             }
             View::Place(PlaceId::Home) => {
-                vec![MenuLine::cmd("Notifications…", Cmd::Settings("notifications"))]
+                vec![MenuLine::cmd(
+                    "Notifications…",
+                    Cmd::Settings("notifications"),
+                )]
             }
             View::Place(PlaceId::Channels) => vec![
                 MenuLine::cmd("New channel…", Cmd::NewChannel),
@@ -554,7 +577,13 @@ impl Hoomate {
         }
     }
 
-    fn run_item(&mut self, node: Node, item: MenuItem, window: &mut Window, cx: &mut Context<Self>) {
+    fn run_item(
+        &mut self,
+        node: Node,
+        item: MenuItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match (item.action, &node) {
             (Action::Rename, _) => self.start_rename(node, window, cx),
             (Action::ChangeEmoji, _) => {
@@ -678,7 +707,9 @@ impl Hoomate {
             .and_then(|()| std::fs::write(&file, page_without_scripts(text)));
         match written {
             Ok(()) => cx.open_with_system(&file),
-            Err(e) => self.org.say(format!("Could not open it in the browser: {e}")),
+            Err(e) => self
+                .org
+                .say(format!("Could not open it in the browser: {e}")),
         }
     }
 
@@ -880,9 +911,7 @@ impl Hoomate {
         cx: &mut Context<Self>,
     ) {
         self.close_layers();
-        self.org
-            .what
-            .update(cx, |f, cx| f.set_text(&form.text, cx));
+        self.org.what.update(cx, |f, cx| f.set_text(&form.text, cx));
         let time = when::minute_label(form.minute as u16);
         self.org.time.update(cx, |f, cx| f.set_text(&time, cx));
         self.org.modal = Some(Modal::Schedule {
@@ -953,8 +982,23 @@ impl Hoomate {
                 group_emoji: String::new(),
             },
         };
+        match &m {
+            ClientMessage::AddChannel { name, .. } => {
+                self.org.coming = Some(ComingChannel::new(&self.ws, name));
+            }
+            ClientMessage::MakeChannel { chat_id, .. } => self.show_channel(chat_id.clone()),
+            _ => {}
+        }
         self.ask_host(m);
         self.organise_close(window, cx);
+    }
+
+    /// Opens the channel that was just made.
+    pub(super) fn open_coming(&mut self) {
+        if let Some(id) = self.org.coming.as_ref().and_then(|c| c.found(&self.ws)) {
+            self.org.coming = None;
+            self.show_channel(id);
+        }
     }
 
     fn save_schedule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -982,13 +1026,7 @@ impl Hoomate {
                     self.composer.update(cx, |f, cx| f.take(cx));
                     self.when.remove(&self.composer_of);
                 }
-                self.schedule(
-                    form.schedule_id,
-                    form.channel_id,
-                    form.text,
-                    rule,
-                    from_box,
-                );
+                self.schedule(form.schedule_id, form.channel_id, form.text, rule, from_box);
             }
         }
     }
@@ -1355,14 +1393,18 @@ impl Hoomate {
                                 this.run_line(i, window, cx);
                             }))
                     })
-                    .when_some(why, |d, why| Self::tip(d, why))
-                    .child(div().flex_1().min_w_0().truncate().child(line.label.clone()))
+                    .when_some(why, Self::tip)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(line.label.clone()),
+                    )
                     .when(line.checked, |d| {
                         d.child(icon("check-l.svg", 14., t.accent))
                     })
-                    .when_some(line.cap.clone(), |d, k| {
-                        d.child(key_cap(t, k, t.faint))
-                    }),
+                    .when_some(line.cap.clone(), |d, k| d.child(key_cap(t, k, t.faint))),
             );
         }
         // A click anywhere else closes the menu.
@@ -1606,11 +1648,8 @@ impl Hoomate {
         out.push(self.field_box(&self.org.emoji).into_any_element());
         if channel {
             out.push(
-                self.labelled(
-                    "What it is for (optional)",
-                    self.field_box(&self.org.about),
-                )
-                .into_any_element(),
+                self.labelled("What it is for (optional)", self.field_box(&self.org.about))
+                    .into_any_element(),
             );
             let groups: Vec<(String, String, bool)> = self
                 .ws
@@ -1728,7 +1767,11 @@ impl Hoomate {
             id,
             name,
             false,
-            if days < 0 { "A day earlier" } else { "A day later" },
+            if days < 0 {
+                "A day earlier"
+            } else {
+                "A day later"
+            },
             self.theme,
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1761,9 +1804,7 @@ impl Hoomate {
             }),
             self.labelled(
                 "What should run",
-                self.field_box(&self.org.what)
-                    .min_h(zpx(56.))
-                    .items_start(),
+                self.field_box(&self.org.what).min_h(zpx(56.)).items_start(),
             )
             .into_any_element(),
             self.labelled(

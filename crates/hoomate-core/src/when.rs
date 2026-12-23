@@ -598,7 +598,10 @@ mod tests {
         assert_eq!(read("7:15 PM"), Some(19 * 60 + 15));
         assert_eq!(read("12:00 am"), Some(0));
         assert_eq!(read("19.15"), Some(19 * 60 + 15));
-        assert_eq!((read("25:00"), read("13 pm"), read("soon")), (None, None, None));
+        assert_eq!(
+            (read("25:00"), read("13 pm"), read("soon")),
+            (None, None, None)
+        );
     }
 
     use super::*;

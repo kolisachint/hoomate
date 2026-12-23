@@ -39,6 +39,32 @@ pub fn new_chat_id(mut moment: u128) -> String {
     out
 }
 
+/// A channel the app asked for: the host names it with an id of its own, so the app waits for
+/// it here and opens it once it is there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComingChannel {
+    name: String,
+    known: Vec<String>,
+}
+
+impl ComingChannel {
+    /// Asked for as `name`, while the workspace holds these channels.
+    pub fn new(ws: &Workspace, name: &str) -> Self {
+        ComingChannel {
+            name: name.to_string(),
+            known: ws.channels.iter().map(|c| c.id.clone()).collect(),
+        }
+    }
+
+    /// Its id, once it is there.
+    pub fn found(&self, ws: &Workspace) -> Option<String> {
+        ws.channels
+            .iter()
+            .find(|c| c.name == self.name && !self.known.contains(&c.id))
+            .map(|c| c.id.clone())
+    }
+}
+
 /// Back and Forward through the places seen, as a browser does. The app says where it is now
 /// with [`History::seen`] whenever that may have changed; a new place puts the old one on the
 /// Back list and drops the Forward list. [`History::back`] and [`History::forward`] give the
@@ -141,6 +167,19 @@ mod tests {
         assert_eq!(place(4, Some("garden")), Start::Channel("garden".into()));
         assert_eq!(place(4, Some("gone")), Start::Place(PlaceId::Home));
         assert_eq!(place(9, Some("garden")), Start::Place(PlaceId::Home));
+    }
+
+    #[test]
+    fn a_new_channel_is_found_once_it_is_there() {
+        let mut ws = crate::workspace::tests::sample();
+        let old = ws.channels[0].clone();
+        let coming = ComingChannel::new(&ws, &old.name);
+        assert_eq!(coming.found(&ws), None, "one of that name was there before");
+        ws.channels.push(hoomate_protocol::Channel {
+            id: "made".into(),
+            ..old
+        });
+        assert_eq!(coming.found(&ws).as_deref(), Some("made"));
     }
 
     #[test]

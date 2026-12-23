@@ -161,6 +161,16 @@ impl ScriptedEngine {
             Some((c, words)) => (c, words.trim()),
             None => ("", brief.prompt.trim()),
         };
+        // Words about an artefact come with the file they are about, and what to do with it.
+        let asked = match asked.strip_prefix("About the file ") {
+            Some(rest) => rest
+                .split_once(": ")
+                .map_or(rest, |(_, words)| words)
+                .split("\n\nWhen this asks for a change")
+                .next()
+                .unwrap_or(rest),
+            None => asked,
+        };
         let asked = asked.to_string();
         if context.contains(ANSWER_ONLY) {
             return self.say(&key, format!("Here's a short answer about \"{asked}\"."));

@@ -1,5 +1,6 @@
 //! `hoomate`: run the host, pair devices, and use it from a terminal.
 
+use std::io::Write;
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -25,6 +26,8 @@ Usage:
                                           add a channel (the group is made when missing)
   hoomate ask [--channel NAME] [--file PATH]... TEXT...
                                           ask in General or a channel; a task starts for it
+  hoomate chat TEXT...                    start a chat: an answer, no task
+  hoomate add [--channel NAME] PATH...    add files to a channel's artefacts
   hoomate tree                            print the sidebar tree
   hoomate watch                           print the tree again on every change
   hoomate service                         print a launchd or systemd unit for the host
@@ -57,6 +60,8 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             _ => Err("usage: hoomate channel add GROUP/NAME [--folder PATH] [--emoji E] [--description TEXT] [--group-emoji E]".into()),
         },
         "ask" => ask(rest),
+        "chat" => chat(rest),
+        "add" => add(rest),
         "tree" => tree_cmd(false),
         "watch" => tree_cmd(true),
         "service" => service(),
@@ -310,6 +315,68 @@ fn channel_add(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The files on disk, as the wire carries them.
+fn read_files(paths: &[&str]) -> Result<Vec<hoomate_protocol::Attachment>, String> {
+    paths
+        .iter()
+        .map(|path| {
+            let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+            let name = std::path::Path::new(path)
+                .file_name()
+                .map_or("file".into(), |n| n.to_string_lossy());
+            Ok(hoomate_core::attach::attachment(&name, &bytes))
+        })
+        .collect()
+}
+
+/// The channel of that name, or General.
+fn channel_named(ws: &Workspace, name: Option<&str>) -> Result<String, String> {
+    match name {
+        None => Ok(ws.home().ok_or("there is no channel yet")?.id.clone()),
+        Some(name) => ws
+            .channels
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case(name))
+            .map(|c| c.id.clone())
+            .ok_or_else(|| format!("no channel named {name}")),
+    }
+}
+
+fn chat(args: &[String]) -> Result<(), String> {
+    let text = parse(args, &[], &[])?.words.join(" ");
+    if text.trim().is_empty() {
+        return Err("usage: hoomate chat TEXT...".into());
+    }
+    let moment = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    send_and_close(
+        local_client()?,
+        ClientMessage::NewChat {
+            chat_id: hoomate_core::nav::new_chat_id(moment),
+            text,
+            attachments: Vec::new(),
+        },
+    )?;
+    println!("Asked. The answer comes in the app, in Chat.");
+    Ok(())
+}
+
+fn add(args: &[String]) -> Result<(), String> {
+    let a = parse(args, &["--channel"], &[])?;
+    let paths: Vec<&str> = a.words.iter().map(String::as_str).collect();
+    if paths.is_empty() {
+        return Err("usage: hoomate add [--channel NAME] PATH...".into());
+    }
+    let files = read_files(&paths)?;
+    let client = local_client()?;
+    let channel_id = channel_named(&client.workspace(), a.get("--channel"))?;
+    send_and_close(client, ClientMessage::AddArtefacts { channel_id, files })?;
+    println!("Added.");
+    Ok(())
+}
+
 fn ask(args: &[String]) -> Result<(), String> {
     let a = parse(args, &["--channel", "--file"], &[])?;
     let text = a.words.join(" ");
@@ -317,27 +384,9 @@ fn ask(args: &[String]) -> Result<(), String> {
     if text.trim().is_empty() && files.is_empty() {
         return Err("usage: hoomate ask [--channel NAME] [--file PATH]... TEXT...".into());
     }
-    let mut attachments = Vec::new();
-    for path in &files {
-        let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-        let name = std::path::Path::new(path)
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "file".into());
-        attachments.push(hoomate_core::attach::attachment(&name, &bytes));
-    }
+    let attachments = read_files(&files)?;
     let client = local_client()?;
-    let ws = client.workspace();
-    let channel = match a.get("--channel") {
-        None => ws.home().ok_or("there is no Home channel yet")?.id.clone(),
-        Some(name) => ws
-            .channels
-            .iter()
-            .find(|c| c.name.eq_ignore_ascii_case(name))
-            .ok_or_else(|| format!("no channel named {name}"))?
-            .id
-            .clone(),
-    };
+    let channel = channel_named(&client.workspace(), a.get("--channel"))?;
     send_and_close(
         client,
         ClientMessage::Ask {
@@ -352,14 +401,14 @@ fn ask(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn print_tree(ws: &Workspace) {
+fn tree_text(ws: &Workspace) -> String {
     let st = SidebarState::default();
     let host = ws
         .workstation
         .as_ref()
         .map(|w| w.name.as_str())
         .unwrap_or("hoomate");
-    println!("{host}  {}", board::home_line(ws));
+    let mut lines = vec![format!("{host}  ({} need you)", ws.needs_you())];
     for row in sidebar::rows(ws, &st) {
         let waits = match row.waits {
             0 => String::new(),
@@ -370,29 +419,27 @@ fn print_tree(ws: &Workspace) {
             _ => &row.emoji,
         };
         let space = if emoji.is_empty() { "" } else { " " };
-        println!(
-            "{}{emoji}{space}{}{waits}",
-            "  ".repeat(row.depth as usize),
-            row.label
-        );
+        let indent = "  ".repeat(row.depth as usize);
+        lines.push(format!("{indent}{emoji}{space}{}{waits}", row.label));
         if let NodeId::Task(id) = &row.id
             && let Some(t) = ws.task(id)
             && t.ask.is_some()
         {
-            println!(
-                "{}  ↳ {}",
-                "  ".repeat(row.depth as usize),
-                board::line(ws, t)
-            );
+            lines.push(format!("{indent}  ↳ {}", board::line(ws, t)));
         }
     }
     let chats = ws.chats();
     if !chats.is_empty() {
-        println!("Chats");
-        for c in chats {
-            println!("  {}", c.name);
-        }
+        lines.push("Chats".into());
+        lines.extend(chats.iter().map(|c| format!("  {}", c.name)));
     }
+    lines.push(String::new());
+    lines.join("\n")
+}
+
+fn print_tree(ws: &Workspace) {
+    // `hoomate tree | head -1` closes the pipe early: that is no failure.
+    let _ = std::io::stdout().write_all(tree_text(ws).as_bytes());
 }
 
 fn tree_cmd(watch: bool) -> Result<(), String> {

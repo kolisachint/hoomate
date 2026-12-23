@@ -33,8 +33,8 @@ use gpui::{
     ScrollHandle, Stateful, Window, actions, div, prelude::*, px,
 };
 use hoomate_client::{Client, Event, Pairing, Status};
-use hoomate_core::ask::Opened;
 use hoomate_core::artefacts::{self, FileKind};
+use hoomate_core::ask::Opened;
 use hoomate_core::board::{self, StateMark, Turn};
 use hoomate_core::document::{DocState, OpenDocument};
 use hoomate_core::places::{PLACES, PlaceId};
@@ -49,6 +49,9 @@ use crate::document::{DocumentEvent, DocumentView};
 use crate::field::{Field, FieldEvent};
 use crate::theme::Theme;
 
+#[cfg(test)]
+#[path = "app_tests.rs"]
+mod app_tests;
 #[path = "ask_view.rs"]
 mod ask_view;
 #[path = "attach_view.rs"]
@@ -405,11 +408,9 @@ impl Hoomate {
                 .scrolling()
                 .placeholder("Ask, find or schedule")
         });
-        cx.subscribe_in(
-            &ask_field,
-            window,
-            |this, _, e: &FieldEvent, window, cx| this.ask_event(e, window, cx),
-        )
+        cx.subscribe_in(&ask_field, window, |this, _, e: &FieldEvent, window, cx| {
+            this.ask_event(e, window, cx)
+        })
         .detach();
         cx.subscribe_in(
             &pair_field,
@@ -614,6 +615,7 @@ impl Hoomate {
                 ));
                 self.org.set_shape(&ws);
                 self.ws = ws;
+                self.open_coming();
                 if follow {
                     self.feed_scroll.scroll_to_bottom();
                 }
@@ -697,8 +699,10 @@ impl Hoomate {
         let main = self.main_box().unwrap_or_default();
         if main != self.composer_of {
             let words = self.composer.read(cx).text().to_string();
-            self.drafts
-                .insert(std::mem::replace(&mut self.composer_of, main.clone()), words);
+            self.drafts.insert(
+                std::mem::replace(&mut self.composer_of, main.clone()),
+                words,
+            );
             let next = self.drafts.remove(&main).unwrap_or_default();
             self.composer.update(cx, |f, cx| f.set_text(&next, cx));
             self.reply_to = None;
@@ -797,7 +801,11 @@ impl Hoomate {
     }
 
     /// Starts a chat with these words and gives its id. It opens once the host has made it.
-    fn start_chat(&mut self, text: String, attachments: Vec<hoomate_protocol::Attachment>) -> String {
+    fn start_chat(
+        &mut self,
+        text: String,
+        attachments: Vec<hoomate_protocol::Attachment>,
+    ) -> String {
         let moment = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(1, |d| d.as_nanos());
@@ -1070,8 +1078,7 @@ impl Hoomate {
         }
         (v.version, v.path, v.channel) = (a.version, a.path.clone(), a.channel_id.clone());
         if renamed {
-            v.view
-                .update(cx, |d, _| d.moved(&a.channel_id, &a.path));
+            v.view.update(cx, |d, _| d.moved(&a.channel_id, &a.path));
         }
         if let Some(c) = &self.client {
             let _ = c.open_document(&v.channel, &v.path);
@@ -1470,6 +1477,14 @@ impl Focusable for Hoomate {
     }
 }
 
+pub(crate) fn sans() -> &'static str {
+    if cfg!(target_os = "macos") {
+        ".SystemUIFont"
+    } else {
+        "Inter"
+    }
+}
+
 pub(crate) fn mono() -> &'static str {
     if cfg!(target_os = "macos") {
         "Menlo"
@@ -1625,11 +1640,7 @@ impl Render for Hoomate {
             .when_some(edge, |d, edge| d.cursor(chrome::resize_cursor(edge)))
             .bg(t.bg)
             .text_color(t.text)
-            .font_family(if cfg!(target_os = "macos") {
-                ".SystemUIFont"
-            } else {
-                "Inter"
-            });
+            .font_family(sans());
         if needs_pairing {
             if self.client.is_none() && !self.pair_field.focus_handle(cx).is_focused(window) {
                 let f = self.pair_field.focus_handle(cx);
@@ -1686,9 +1697,11 @@ impl Hoomate {
             .on_action(cx.listener(|this, _: &AnswerFirst, _, cx| this.answer_key(0, cx)))
             .on_action(cx.listener(|this, _: &AnswerSecond, _, cx| this.answer_key(1, cx)))
             .on_action(cx.listener(|this, _: &AnswerThird, _, cx| this.answer_key(2, cx)))
-            .on_action(cx.listener(|this, _: &PreviousThing, window, cx| {
-                this.neighbour(false, window, cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &PreviousThing, window, cx| {
+                    this.neighbour(false, window, cx)
+                }),
+            )
             .on_action(
                 cx.listener(|this, _: &NextThing, window, cx| this.neighbour(true, window, cx)),
             )
@@ -1770,9 +1783,7 @@ impl Hoomate {
                 this.show_sidebar = !this.show_sidebar;
                 cx.notify();
             }))
-            .on_action(
-                cx.listener(|this, _: &ClosePane, window, cx| this.close_pane(window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &ClosePane, window, cx| this.close_pane(window, cx)))
     }
 }
 

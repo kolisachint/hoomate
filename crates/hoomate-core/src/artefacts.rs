@@ -481,7 +481,11 @@ pub fn table(path: &str, text: &str, max: usize) -> Vec<Vec<String>> {
 
 /// A table as Markdown, for the reader both apps draw documents with.
 pub fn table_as_markdown(path: &str, text: &str, max: usize) -> String {
-    let rows = table(path, text, max);
+    rows_as_markdown(&table(path, text, max))
+}
+
+/// Rows as a Markdown table, the first one as its head; a column of numbers goes to the right.
+pub(crate) fn rows_as_markdown(rows: &[Vec<String>]) -> String {
     let Some(width) = rows.iter().map(Vec::len).max() else {
         return String::new();
     };

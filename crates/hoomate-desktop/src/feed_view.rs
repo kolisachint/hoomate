@@ -55,9 +55,8 @@ impl Hoomate {
             .update(cx, |f, cx| f.set_placeholder(hint, cx));
         let hint = match (&self.viewer, &self.side) {
             (Some(_), _) => "Ask about this, or ask for a change".to_string(),
-            (None, Some(Side::Task(t))) => {
-                feed::task_page(&self.ws, t, self.now(), &self.zone).map_or_else(String::new, |p| p.hint)
-            }
+            (None, Some(Side::Task(t))) => feed::task_page(&self.ws, t, self.now(), &self.zone)
+                .map_or_else(String::new, |p| p.hint),
             _ => String::new(),
         };
         self.reply.update(cx, |f, cx| f.set_placeholder(hint, cx));
@@ -89,16 +88,18 @@ impl Hoomate {
             View::Place(p) => {
                 let page = self.render_place(*p, cx);
                 let wide = *p == PlaceId::Artefacts;
-                main.child(self.scrolled(
-                    "page",
-                    &self.place_scroll,
-                    div()
-                        .px(zpx(24.))
-                        .pt(zpx(22.))
-                        .pb(zpx(18.))
-                        .child(page.mx_auto().max_w(zpx(if wide { WIDE } else { COLUMN }))),
-                    cx,
-                ))
+                main.child(
+                    self.scrolled(
+                        "page",
+                        &self.place_scroll,
+                        div()
+                            .px(zpx(24.))
+                            .pt(zpx(22.))
+                            .pb(zpx(18.))
+                            .child(page.mx_auto().max_w(zpx(if wide { WIDE } else { COLUMN }))),
+                        cx,
+                    ),
+                )
                 .child(if *p == PlaceId::Chat {
                     self.main_box_view(cx).into_any_element()
                 } else {
@@ -107,29 +108,31 @@ impl Hoomate {
             }
             View::Channel(c) => {
                 let lines = self.feed_lines(c, cx);
-                main.child(self.scrolled(
-                    "feed",
-                    &self.feed_scroll,
-                    div()
-                        .min_h_full()
-                        .px(zpx(18.))
-                        .pt(zpx(16.))
-                        .pb(zpx(10.))
-                        .flex()
-                        .flex_col()
-                        .justify_end()
-                        .child(
-                            div()
-                                .w_full()
-                                .max_w(zpx(COLUMN))
-                                .mx_auto()
-                                .flex()
-                                .flex_col()
-                                .gap(zpx(7.))
-                                .children(lines),
-                        ),
-                    cx,
-                ))
+                main.child(
+                    self.scrolled(
+                        "feed",
+                        &self.feed_scroll,
+                        div()
+                            .min_h_full()
+                            .px(zpx(18.))
+                            .pt(zpx(16.))
+                            .pb(zpx(10.))
+                            .flex()
+                            .flex_col()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .max_w(zpx(COLUMN))
+                                    .mx_auto()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(zpx(7.))
+                                    .children(lines),
+                            ),
+                        cx,
+                    ),
+                )
                 .child(self.main_box_view(cx))
             }
         }
@@ -222,9 +225,11 @@ impl Hoomate {
             .child(title.flex_1())
             .children(self.zoom_pill(cx))
             .when(self.view == View::Place(PlaceId::Artefacts), |d| {
-                d.child(self.small_button("add-files", "plus.svg", "Add", cx, |this, _, cx| {
-                    this.add_files(cx)
-                }))
+                d.child(
+                    self.small_button("add-files", "plus.svg", "Add", cx, |this, _, cx| {
+                        this.add_files(cx)
+                    }),
+                )
             })
             .when(self.view == View::Place(PlaceId::Scheduled), |d| {
                 d.child(self.small_button(
@@ -463,8 +468,7 @@ impl Hoomate {
                     div()
                         .flex_none()
                         .when(!*pinned, |d| {
-                            d.opacity(0.)
-                                .group_hover(hover.clone(), |s| s.opacity(1.))
+                            d.opacity(0.).group_hover(hover.clone(), |s| s.opacity(1.))
                         })
                         .child(self.pin_button(id("pin"), node.clone(), *pinned, cx))
                 });
@@ -485,9 +489,7 @@ impl Hoomate {
                                 .flex()
                                 .items_end()
                                 .gap(zpx(4.))
-                                .child(
-                                    self.agent_words(key, channel, text, cx).flex_shrink_1(),
-                                )
+                                .child(self.agent_words(key, channel, text, cx).flex_shrink_1())
                                 .children(pin),
                         )
                     })
@@ -521,12 +523,10 @@ impl Hoomate {
                         .bg(t.surface)
                         .flex()
                         .gap(zpx(4.))
-                        .children([0.35, 0.6, 0.85].map(|a| {
-                            div()
-                                .size(zpx(5.))
-                                .rounded_full()
-                                .bg(t.muted.opacity(a))
-                        })),
+                        .children(
+                            [0.35, 0.6, 0.85]
+                                .map(|a| div().size(zpx(5.)).rounded_full().bg(t.muted.opacity(a))),
+                        ),
                 )
                 .into_any_element(),
             LineKind::Task { card } => self.task_card(channel, card, cx),
@@ -738,9 +738,9 @@ impl Hoomate {
                                 .cursor_pointer()
                                 .hover(|s| s.text_color(t.text))
                                 .child(name)
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    open(this, cx)
-                                })),
+                                .on_click(
+                                    cx.listener(move |this, _: &ClickEvent, _, cx| open(this, cx)),
+                                ),
                         )
                         .child(reply),
                 )
@@ -870,30 +870,37 @@ impl Hoomate {
     /// On the places the box opens Ask or find.
     fn ask_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        div().flex_none().px(zpx(16.)).pt(zpx(8.)).pb(zpx(14.)).child(
-            div()
-                .id("ask-bar")
-                .w_full()
-                .max_w(zpx(COLUMN))
-                .mx_auto()
-                .h(zpx(42.))
-                .px(zpx(14.))
-                .flex()
-                .items_center()
-                .gap(zpx(9.))
-                .rounded_full()
-                .border_1()
-                .border_color(t.border)
-                .bg(t.card)
-                .text_size(fs(14.))
-                .text_color(t.muted)
-                .cursor_pointer()
-                .hover(|s| s.border_color(t.accent))
-                .child(icon("find.svg", 18., t.muted))
-                .child(div().flex_1().child("Ask, find or schedule"))
-                .child(key_cap(t, key("⌘K"), t.faint))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.ask_open(window, cx))),
-        )
+        div()
+            .flex_none()
+            .px(zpx(16.))
+            .pt(zpx(8.))
+            .pb(zpx(14.))
+            .child(
+                div()
+                    .id("ask-bar")
+                    .w_full()
+                    .max_w(zpx(COLUMN))
+                    .mx_auto()
+                    .h(zpx(42.))
+                    .px(zpx(14.))
+                    .flex()
+                    .items_center()
+                    .gap(zpx(9.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.card)
+                    .text_size(fs(14.))
+                    .text_color(t.muted)
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(t.accent))
+                    .child(icon("find.svg", 18., t.muted))
+                    .child(div().flex_1().child("Ask, find or schedule"))
+                    .child(key_cap(t, key("⌘K"), t.faint))
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| this.ask_open(window, cx)),
+                    ),
+            )
     }
 
     /// A round button in the box.
@@ -913,7 +920,12 @@ impl Hoomate {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     }
 
-    fn send_button(&self, id: &'static str, name: &'static str, tip: &'static str) -> Stateful<Div> {
+    fn send_button(
+        &self,
+        id: &'static str,
+        name: &'static str,
+        tip: &'static str,
+    ) -> Stateful<Div> {
         let t = self.theme;
         let el = div()
             .id(id)
@@ -1057,8 +1069,7 @@ impl Hoomate {
                     true,
                     cx,
                     |this| {
-                        this.when
-                            .insert(this.composer_of.clone(), super::When::Now);
+                        this.when.insert(this.composer_of.clone(), super::When::Now);
                     },
                     div()
                         .id("time-chosen")
@@ -1117,32 +1128,46 @@ impl Hoomate {
         } else {
             ("send.svg", "Send")
         };
-        div().flex_none().px(zpx(16.)).pt(zpx(8.)).pb(zpx(14.)).child(
-            div()
-                .w_full()
-                .max_w(zpx(COLUMN))
-                .mx_auto()
-                .flex()
-                .flex_col()
-                .gap(zpx(7.))
-                .when(!over.is_empty(), |d| {
-                    d.child(div().mx(zpx(4.)).flex().flex_wrap().gap(zpx(6.)).children(over))
-                })
-                .children(self.picked_row(Composer::Channel, cx))
-                .child(self.drop_files(
-                    self.box_frame(&self.composer, cx)
-                        .child(plus)
-                        .child(self.field_in_box(&self.composer))
-                        .children(clock)
-                        .child(self.send_button("send", send_icon, send_tip).on_click(
-                            cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.send_ask(window, cx)
-                            }),
-                        )),
-                    Composer::Channel,
-                    cx,
-                )),
-        )
+        div()
+            .flex_none()
+            .px(zpx(16.))
+            .pt(zpx(8.))
+            .pb(zpx(14.))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(zpx(COLUMN))
+                    .mx_auto()
+                    .flex()
+                    .flex_col()
+                    .gap(zpx(7.))
+                    .when(!over.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .mx(zpx(4.))
+                                .flex()
+                                .flex_wrap()
+                                .gap(zpx(6.))
+                                .children(over),
+                        )
+                    })
+                    .children(self.picked_row(Composer::Channel, cx))
+                    .child(
+                        self.drop_files(
+                            self.box_frame(&self.composer, cx)
+                                .child(plus)
+                                .child(self.field_in_box(&self.composer))
+                                .children(clock)
+                                .child(self.send_button("send", send_icon, send_tip).on_click(
+                                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.send_ask(window, cx)
+                                    }),
+                                )),
+                            Composer::Channel,
+                            cx,
+                        ),
+                    ),
+            )
     }
 
     /// The box under a task or an artefact.
@@ -1156,20 +1181,25 @@ impl Hoomate {
                 self.send_button("send-reply", "send.svg", "Send")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send_reply(cx))),
             );
-        div().flex_none().px(zpx(16.)).pt(zpx(8.)).pb(zpx(14.)).child(
-            div()
-                .w_full()
-                .when(wide, |d| d.max_w(zpx(COLUMN)).mx_auto())
-                .flex()
-                .flex_col()
-                .gap(zpx(7.))
-                .when(files, |d| d.children(self.picked_row(Composer::Task, cx)))
-                .child(if files {
-                    self.drop_files(frame, Composer::Task, cx)
-                } else {
-                    frame
-                }),
-        )
+        div()
+            .flex_none()
+            .px(zpx(16.))
+            .pt(zpx(8.))
+            .pb(zpx(14.))
+            .child(
+                div()
+                    .w_full()
+                    .when(wide, |d| d.max_w(zpx(COLUMN)).mx_auto())
+                    .flex()
+                    .flex_col()
+                    .gap(zpx(7.))
+                    .when(files, |d| d.children(self.picked_row(Composer::Task, cx)))
+                    .child(if files {
+                        self.drop_files(frame, Composer::Task, cx)
+                    } else {
+                        frame
+                    }),
+            )
     }
 
     /// What was said about the open artefact, over its box.

@@ -3,8 +3,8 @@
 //! come from `hoomate_core::{ask, board}`.
 
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, IntoElement, MouseButton, ScrollHandle,
-    Window, div, prelude::*,
+    AnyElement, ClickEvent, Context, FontWeight, IntoElement, MouseButton, ScrollHandle, Window,
+    div, prelude::*,
 };
 use hoomate_core::ask::{self, Around, AskRow, Go};
 use hoomate_core::board;

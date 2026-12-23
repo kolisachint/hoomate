@@ -1,7 +1,7 @@
 //! A document the person opened in the viewer (a result file in a channel's folder): its name
 //! and where its text stands. Both apps keep one of these for the open viewer.
 
-use crate::artefacts::{FileKind, table_as_markdown};
+use crate::artefacts::{FileKind, rows_as_markdown, table_as_markdown};
 
 /// Where an opened document stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,11 +75,24 @@ pub fn is_markdown(path: &str) -> bool {
 mod tests {
     #[test]
     fn a_page_opened_outside_has_its_scripts_off() {
-        let p = super::page_without_scripts("<!DOCTYPE html><html lang=\"en\"><HEAD><title>A</title>");
+        let p =
+            super::page_without_scripts("<!DOCTYPE html><html lang=\"en\"><HEAD><title>A</title>");
         assert!(p.starts_with("<!DOCTYPE html><html lang=\"en\"><HEAD><meta http-equiv"));
         assert!(p.ends_with("<title>A</title>"));
         assert!(super::page_without_scripts("<p>Hi</p>").starts_with("<meta"));
         assert!(super::page_without_scripts("<header>Hi</header>").starts_with("<meta"));
+    }
+
+    #[test]
+    fn a_table_in_a_page_stays_a_table() {
+        let html = "<h1>Beds</h1><table class=\"x\"><thead><tr><th>Bed</th><th>What</th></tr>\
+                    </thead><tr><td>1</td><td><p>Peas | <b>beans</b></p></td></tr></table><p>End</p>";
+        assert_eq!(
+            super::html_as_markdown(html),
+            "# Beds\n\n| Bed | What |\n| ---: | --- |\n| 1 | Peas \\| **beans** |\n\nEnd\n"
+        );
+        let layout = "<table><tr><td><table><tr><td>In</td></tr></table></td></tr></table>";
+        assert_eq!(super::html_as_markdown(layout), "In\n");
     }
 
     #[test]
@@ -217,6 +230,12 @@ pub fn html_as_markdown(html: &str) -> String {
                     rest = past_end_tag(rest, &name);
                 }
             }
+            ("table", false) if let Some((rows, after)) = table_rows(rest) => {
+                block(&mut out);
+                out.push_str(&rows_as_markdown(&rows));
+                block(&mut out);
+                rest = after;
+            }
             ("p" | "div", false) if list_depth > 0 => {
                 if !(out.ends_with("- ") || out.ends_with(". ")) {
                     line(&mut out);
@@ -328,6 +347,53 @@ pub fn html_as_markdown(html: &str) -> String {
     tidy.trim_end().to_string() + "\n"
 }
 
+/// The rows of the table that `html` starts in (after its `<table>`), and what follows it.
+/// Nothing for a table that lays out the page: one with another table in it, or a single cell.
+fn table_rows(html: &str) -> Option<(Vec<Vec<String>>, &str)> {
+    let low = html.to_ascii_lowercase();
+    let end = low.find("</table")?;
+    if low[..end].contains("<table") {
+        return None;
+    }
+    let after = html[end..].find('>').map_or("", |gt| &html[end + gt + 1..]);
+    /// Where each `<tr>` (or `<td>` and `<th>`) starts.
+    fn starts(low: &str, names: &[&str]) -> Vec<usize> {
+        low.match_indices('<')
+            .filter(|(at, _)| {
+                names.iter().any(|n| {
+                    low[at + 1..].strip_prefix(n).is_some_and(|r| {
+                        r.starts_with(|c: char| c == '>' || c.is_ascii_whitespace())
+                    })
+                })
+            })
+            .map(|(at, _)| at)
+            .collect()
+    }
+    let pieces = |from: usize, to: usize, names: &[&str]| -> Vec<(usize, usize)> {
+        let at: Vec<usize> = starts(&low[from..to], names)
+            .iter()
+            .map(|a| a + from)
+            .collect();
+        let ends = at.iter().skip(1).copied().chain([to]).collect::<Vec<_>>();
+        at.into_iter().zip(ends).collect()
+    };
+    let rows: Vec<Vec<String>> = pieces(0, end, &["tr"])
+        .into_iter()
+        .map(|(from, to)| {
+            pieces(from, to, &["td", "th"])
+                .into_iter()
+                .map(|(from, to)| {
+                    let words = html_as_markdown(&html[from..to]);
+                    words.split_whitespace().collect::<Vec<_>>().join(" ")
+                })
+                .collect()
+        })
+        .filter(|r: &Vec<String>| !r.is_empty())
+        .collect();
+    let cells = rows.iter().map(Vec::len).max()?;
+    (cells > 1).then_some((rows, after))
+}
+
 /// Ends the paragraph: a blank line after what came before.
 fn block(out: &mut String) {
     let trimmed = out.trim_end_matches([' ', '\t']).len();
@@ -414,7 +480,7 @@ mod html_tests {
     fn only_html_is_turned_into_markdown() {
         assert!(is_html("out/report.HTML"));
         assert!(reads_as_page("notes.md") && reads_as_page("page.htm"));
-        assert!(!reads_as_page("data.csv"));
+        assert!(reads_as_page("data.csv"), "a table is a page too");
         assert_eq!(text_to_show("a.txt", "<b>x</b>"), "<b>x</b>");
         assert_eq!(text_to_show("a.html", "<b>x</b>"), "**x**\n");
     }

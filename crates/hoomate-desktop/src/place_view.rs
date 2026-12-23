@@ -13,10 +13,10 @@ use hoomate_core::reorganise::Node;
 use hoomate_core::sidebar;
 use hoomate_protocol::ClientMessage;
 
+use super::Hoomate;
 use super::parts::{
     Look, amber, dot, emoji, fs, heading, icon, list, quiet, state_mark, strong, tag, work_mark,
 };
-use super::Hoomate;
 use crate::device::{DeviceSettings, zpx};
 use crate::theme::mix;
 
@@ -80,10 +80,10 @@ impl Hoomate {
         let fresh = board::fresh(ws, now);
         let working = board::working(ws, None);
         let next = board::next_schedule(ws);
-        let mut page = div().flex().flex_col().child(self.hello(
-            board::greeting(self.zone.hour(now)),
-            board::home_line(ws),
-        ));
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .child(self.hello(board::greeting(self.zone.hour(now)), board::home_line(ws)));
         let morning = cx.global::<DeviceSettings>().notify.morning_hour();
         if let Some(line) = board::morning_line(ws, morning, now, &self.zone) {
             page = page.child(
@@ -141,9 +141,8 @@ impl Hoomate {
                             .justify_between()
                             .child(heading(t, "New for you"))
                             .child(self.link("seen-all", "Mark all as seen", cx, |this, _, _| {
-                                let task_ids = board::fresh_tasks(&this.ws)
-                                    .map(|t| t.id.clone())
-                                    .collect();
+                                let task_ids =
+                                    board::fresh_tasks(&this.ws).map(|t| t.id.clone()).collect();
                                 this.send(ClientMessage::Seen { task_ids });
                             })),
                     )
@@ -268,7 +267,13 @@ impl Hoomate {
                     .cursor_pointer()
                     .hover(|s| s.text_color(t.text))
                     .child(emoji(&turn.channel_emoji, 12.5))
-                    .child(div().flex_1().min_w_0().truncate().child(turn.title.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(turn.title.clone()),
+                    )
                     .child(
                         div()
                             .flex_none()
@@ -467,12 +472,7 @@ impl Hoomate {
                         d.child(list(t, rows)).when_some(
                             sidebar::archive_note(&self.ws),
                             |d, note| {
-                                d.child(
-                                    div()
-                                        .text_size(fs(12.5))
-                                        .text_color(t.muted)
-                                        .child(note),
-                                )
+                                d.child(div().text_size(fs(12.5)).text_color(t.muted).child(note))
                             },
                         )
                     }),
@@ -483,7 +483,11 @@ impl Hoomate {
 
     fn two_lines(&self, name: AnyElement, detail: &str) -> Div {
         let t = self.theme;
-        div().flex_1().min_w_0().child(name).child(
+        let row = div().flex_1().min_w_0().child(name);
+        if detail.is_empty() {
+            return row;
+        }
+        row.child(
             div()
                 .truncate()
                 .text_size(fs(12.5))
@@ -606,9 +610,7 @@ impl Hoomate {
                     ))
                     .child(emoji(&g.emoji, 13.))
                     .child(name)
-                    .when(shut && g.waits > 0, |d| {
-                        d.child(amber(t, g.waits as usize))
-                    })
+                    .when(shut && g.waits > 0, |d| d.child(amber(t, g.waits as usize)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         sidebar::toggle_fold(&mut this.tree, &fold);
                         cx.notify();
@@ -737,9 +739,13 @@ impl Hoomate {
                 this.kind = None;
             })];
             for k in kinds {
-                filters.push(self.filter(k.plural(), k.plural(), kind == Some(k), cx, move |this| {
-                    this.kind = Some(k)
-                }));
+                filters.push(self.filter(
+                    k.plural(),
+                    k.plural(),
+                    kind == Some(k),
+                    cx,
+                    move |this| this.kind = Some(k),
+                ));
             }
             page = page.child(
                 div()
@@ -750,20 +756,15 @@ impl Hoomate {
                     .gap(zpx(8.))
                     .child(div().flex().flex_wrap().gap(zpx(6.)).children(filters))
                     .when(channel.is_none(), |d| {
-                        d.child(self.filter("by-channel", "By channel", by_channel, cx, |this| {
-                            this.by_channel = !this.by_channel
-                        }))
+                        d.child(
+                            self.filter("by-channel", "By channel", by_channel, cx, |this| {
+                                this.by_channel = !this.by_channel
+                            }),
+                        )
                     }),
             );
         }
-        let groups = artefacts::groups(
-            &self.ws,
-            channel,
-            kind,
-            by_channel,
-            self.now(),
-            &self.zone,
-        );
+        let groups = artefacts::groups(&self.ws, channel, kind, by_channel, self.now(), &self.zone);
         if groups.is_empty() {
             page = page.child(quiet(t, artefacts::empty(channel.is_some())));
         }
@@ -882,9 +883,7 @@ impl Hoomate {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(s.time.clone()),
                     )
-                    .child(
-                        self.two_lines(strong(s.title.clone()).into_any_element(), &s.detail),
-                    )
+                    .child(self.two_lines(strong(s.title.clone()).into_any_element(), &s.detail))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.edit_schedule(&edit, window, cx);
                     })),
@@ -893,9 +892,7 @@ impl Hoomate {
                 d.child(self.artefact_chip(id("last"), a, "Last result", cx))
             })
             .when_some(
-                s.running_task
-                    .clone()
-                    .filter(|_| s.last_artefact.is_none()),
+                s.running_task.clone().filter(|_| s.last_artefact.is_none()),
                 |d, task| {
                     d.child(
                         self.chip(id("running"), cx, move |this, _, cx| {
@@ -921,7 +918,11 @@ impl Hoomate {
             .flex_none()
             .when(on, |d| d.justify_end())
             .rounded_full()
-            .bg(if on { t.accent } else { mix(t.border, t.muted, 0.3) })
+            .bg(if on {
+                t.accent
+            } else {
+                mix(t.border, t.muted, 0.3)
+            })
             .cursor_pointer()
             .child(div().size(zpx(17.)).rounded_full().bg(gpui::white()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

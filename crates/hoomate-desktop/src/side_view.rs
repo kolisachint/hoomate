@@ -14,9 +14,7 @@ use hoomate_core::reorganise::Node;
 use hoomate_core::words::channel_name;
 use hoomate_protocol::{ClientMessage, ContextKind};
 
-use super::parts::{
-    Look, fs, heading, icon, list, quiet, state_mark, strong, tag, tag_of,
-};
+use super::parts::{Look, fs, heading, icon, list, quiet, state_mark, strong, tag, tag_of};
 use super::place_view::part;
 use super::{Alone, Full, Hoomate, Pane, Side, View, Viewer, key};
 use crate::chrome;
@@ -100,16 +98,17 @@ impl Hoomate {
                     .child(self.alone_button(Alone::Side, cx))
                     .child(self.close_button(cx));
                 pane.child(band)
-                    .child(self.scrolled(
-                        "side",
-                        &self.side_scroll,
-                        div().px(zpx(16.)).py(zpx(14.)).child(
-                            body.w_full()
-                                .mx_auto()
-                                .max_w(zpx(COLUMN)),
+                    .child(
+                        self.scrolled(
+                            "side",
+                            &self.side_scroll,
+                            div()
+                                .px(zpx(16.))
+                                .py(zpx(14.))
+                                .child(body.w_full().mx_auto().max_w(zpx(COLUMN))),
+                            cx,
                         ),
-                        cx,
-                    ))
+                    )
                     .into_any_element()
             }
             None => pane.into_any_element(),
@@ -341,20 +340,18 @@ impl Hoomate {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("You dropped this. It can pick up where it stopped."),
                 )
-                .child(
-                    div().mt(zpx(10.)).flex().child(self.button(
-                        "pick-up",
-                        "Pick it up again",
-                        Look::Main,
-                        None,
-                        cx,
-                        move |this, _, _| {
-                            this.ask_host(ClientMessage::Resume {
-                                task_id: id.clone(),
-                            })
-                        },
-                    )),
-                )
+                .child(div().mt(zpx(10.)).flex().child(self.button(
+                    "pick-up",
+                    "Pick it up again",
+                    Look::Main,
+                    None,
+                    cx,
+                    move |this, _, _| {
+                        this.ask_host(ClientMessage::Resume {
+                            task_id: id.clone(),
+                        })
+                    },
+                )))
                 .into_any_element();
         }
         if !matches!(p.mark, StateMark::Working | StateMark::InLine) {
@@ -408,18 +405,16 @@ impl Hoomate {
                             .children(p.activity.iter().map(|a| div().child(a.clone()))),
                     )
                 })
-                .child(
-                    div().mt(zpx(9.)).flex().child(self.link(
-                        "activity",
-                        if open {
-                            "Hide activity"
-                        } else {
-                            "Show activity"
-                        },
-                        cx,
-                        move |this, _, _| this.flip(&fold),
-                    )),
-                )
+                .child(div().mt(zpx(9.)).flex().child(self.link(
+                    "activity",
+                    if open {
+                        "Hide activity"
+                    } else {
+                        "Show activity"
+                    },
+                    cx,
+                    move |this, _, _| this.flip(&fold),
+                )))
             })
             .into_any_element()
     }
@@ -564,22 +559,20 @@ impl Hoomate {
         let p = context::page(&self.ws, channel, self.now(), &self.zone);
         let (fresh, save) = (channel.to_string(), channel.to_string());
         let nothing = p.pinned.is_empty() && p.talk.is_empty();
-        let part_of = |title: &'static str, n: usize| {
-            part(false).child(
-                div()
-                    .flex()
-                    .gap(zpx(5.))
-                    .child(heading(t, title))
-                    .when(n > 0, |d| {
+        let part_of =
+            |title: &'static str, n: usize| {
+                part(false).child(div().flex().gap(zpx(5.)).child(heading(t, title)).when(
+                    n > 0,
+                    |d| {
                         d.child(
                             div()
                                 .text_size(fs(12.5))
                                 .text_color(t.faint)
                                 .child(n.to_string()),
                         )
-                    }),
-            )
-        };
+                    },
+                ))
+            };
         let instructions = channel.to_string();
         let mut page = div()
             .flex()
@@ -628,10 +621,9 @@ impl Hoomate {
                         .when(nothing, |d| d.opacity(0.5)),
                     ),
             )
-            .child(
-                part_of("Always", 0).child(list(
-                    t,
-                    vec![
+            .child(part_of("Always", 0).child(list(
+                t,
+                vec![
                         div()
                             .id("instructions")
                             .w_full()
@@ -669,8 +661,7 @@ impl Hoomate {
                             }))
                             .into_any_element(),
                     ],
-                )),
-            );
+            )));
         let pins = p.pinned.len();
         page = page.child(part_of("Pinned", pins).child(if p.pinned.is_empty() {
             quiet(t, p.pin_hint.clone()).py(zpx(2.))
@@ -787,11 +778,13 @@ impl Hoomate {
             .when(r.opens, |d| {
                 d.cursor_pointer()
                     .hover(|s| s.bg(t.hover))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| match kind {
-                        ContextKind::Task => this.open_task(thing.clone(), false, cx),
-                        ContextKind::Artefact => this.open_artefact(thing.clone(), window, cx),
-                        ContextKind::Talk => {}
-                    }))
+                    .on_click(
+                        cx.listener(move |this, _: &ClickEvent, window, cx| match kind {
+                            ContextKind::Task => this.open_task(thing.clone(), false, cx),
+                            ContextKind::Artefact => this.open_artefact(thing.clone(), window, cx),
+                            ContextKind::Talk => {}
+                        }),
+                    )
             })
             .child(mark)
             .child(
@@ -857,7 +850,9 @@ impl Hoomate {
         let row = found.map(|a| artefacts::row(&self.ws, a, self.now(), false));
         let kind = FileKind::of(&v.path);
         let name_el = match &node {
-            Some(n) if self.renames_in_pane(n) => self.rename_box(14.).w(zpx(260.)).into_any_element(),
+            Some(n) if self.renames_in_pane(n) => {
+                self.rename_box(14.).w(zpx(260.)).into_any_element()
+            }
             Some(n) => {
                 let n = n.clone();
                 let el = div()
@@ -886,16 +881,24 @@ impl Hoomate {
             match task {
                 Some(task) => {
                     let id = task.id.clone();
-                    Some(self.link("artefact-source", task.title.clone(), cx, move |this, _, cx| {
-                        this.open_task(id.clone(), false, cx)
-                    }))
+                    Some(self.link(
+                        "artefact-source",
+                        task.title.clone(),
+                        cx,
+                        move |this, _, cx| this.open_task(id.clone(), false, cx),
+                    ))
                 }
                 None => {
-                    let c = self.ws.channel(&a.channel_id).filter(|c| self.ws.is_live(&c.id))?;
+                    let c = self
+                        .ws
+                        .channel(&a.channel_id)
+                        .filter(|c| self.ws.is_live(&c.id))?;
                     let id = c.id.clone();
-                    Some(self.link("artefact-source", channel_name(c), cx, move |this, _, _| {
-                        this.show_channel(id.clone())
-                    }))
+                    Some(
+                        self.link("artefact-source", channel_name(c), cx, move |this, _, _| {
+                            this.show_channel(id.clone())
+                        }),
+                    )
                 }
             }
         });
@@ -978,7 +981,12 @@ impl Hoomate {
                         "Fit",
                         Zoom::Fit,
                     ))
-                    .child(picture_button("picture-in", "+".into(), "Larger", Zoom::In))
+                    .child(picture_button(
+                        "picture-in",
+                        "+".into(),
+                        "Larger",
+                        Zoom::In,
+                    ))
                 } else {
                     d.children(self.zoom_pill(cx))
                 }

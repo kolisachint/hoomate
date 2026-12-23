@@ -1050,6 +1050,30 @@ mod tests {
         assert!(last.line_above && last.danger);
     }
 
+    #[test]
+    fn copy_the_answer_takes_the_agents_words_up_to_the_next_question() {
+        use crate::context::tests::said;
+        let mut ws = sample();
+        for (id, who, text) in [
+            ("c1", Author::You, "What next?"),
+            ("c2", Author::Coordinator, "Water the beds."),
+            ("c3", Author::Coordinator, "Then rest."),
+            ("c4", Author::You, "And then?"),
+        ] {
+            said(&mut ws, id, who, text);
+        }
+        assert_eq!(
+            answer_text(&ws, "garden", "c1").as_deref(),
+            Some("Water the beds.\n\nThen rest.")
+        );
+        assert_eq!(answer_text(&ws, "garden", "c4"), None);
+        let talk = Node::Talk {
+            channel: "garden".into(),
+            id: "c1".into(),
+        };
+        assert_eq!(labels(&ws, &talk).last().unwrap(), "Copy the answer");
+    }
+
     fn chat() -> Channel {
         Channel {
             id: "q1".into(),

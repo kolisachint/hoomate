@@ -347,13 +347,13 @@ fn part(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::artefacts::tests::artefact;
     use crate::workspace::tests::sample;
     use hoomate_protocol::{Change, Note};
 
-    fn said(ws: &mut Workspace, id: &str, author: Author, text: &str) {
+    pub(crate) fn said(ws: &mut Workspace, id: &str, author: Author, text: &str) {
         ws.apply_unchecked(Change::Message {
             place: Place::Channel("garden".into()),
             message: Message {

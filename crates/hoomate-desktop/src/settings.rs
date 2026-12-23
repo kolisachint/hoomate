@@ -2182,6 +2182,7 @@ impl Render for SettingsView {
             .size_full()
             .flex()
             .bg(t.bg)
+            .font_family(crate::app::sans())
             .text_color(t.text)
             .child(nav)
             .child(
