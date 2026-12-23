@@ -1,7 +1,7 @@
 //! The choices the Settings screens offer, the same on the Mac and the iPhone: idle
 //! times, approvals, file access, and the reasoning efforts a model takes.
 
-use hoomate_protocol::{AskWhen, FileAccess, KeepChats, Missed, ModelChoice};
+use hoomate_protocol::{AskMode, AskWhen, FileAccess, KeepChats, Missed, ModelChoice};
 
 /// "When a task wants to run a command or change files", in the order the screens list it.
 pub const ASK: [(AskWhen, &str); 4] = [
@@ -76,6 +76,13 @@ pub const KEYS: [(&str, &str, &str); 17] = [
 
 /// What the apps show when they open: Settings › General.
 pub const OPEN_TO: [&str; 5] = ["Home", "Chat", "Channels", "Artefacts", "Where you were"];
+
+/// "Who decides", in the box's ＋ menu.
+pub const WHO_DECIDES: [(AskMode, &str); 3] = [
+    (AskMode::Auto, "Let the agent decide"),
+    (AskMode::Answer, "Just answer"),
+    (AskMode::Task, "Always start a task"),
+];
 
 /// "A chat archives itself after", in the order the screens list it.
 pub const KEEP_CHATS: [(KeepChats, &str); 4] = [

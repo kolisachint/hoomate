@@ -13,40 +13,77 @@ struct SettingsSection: Identifiable {
     static func named(_ id: String) -> SettingsSection? { all.first { $0.id == id } }
 }
 
-/// Settings: a list of sections, each a page of its own.
-struct SettingsScreen: View {
-    @Binding var path: [Route]
+/// The settings' lists, under the page's own name.
+private struct SettingsList<Content: View>: View {
+    let page: Page
+    let title: String
+    var emoji = ""
+    var line = ""
+    @ViewBuilder var content: Content
 
     var body: some View {
         List {
+            PageHead(title: title, emoji: emoji, line: line)
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            content.listRowBackground(Palette.card)
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .contentMargins(.top, 0, for: .scrollContent)
+        .listSectionSpacing(16)
+        .scrollDismissesKeyboard(.interactively)
+        .framed(page)
+    }
+}
+
+/// A row that opens a page.
+private struct OpenRow<Content: View>: View {
+    @Environment(Nav.self) private var nav
+    let page: Page
+    let id: String
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        Button { nav.open(page) } label: {
+            HStack(spacing: 10) {
+                content
+                Spacer(minLength: 6)
+                Chevron()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
+    }
+}
+
+/// Settings: a list of sections, each a page of its own.
+struct SettingsView: View {
+    var body: some View {
+        SettingsList(page: .settings, title: "Settings") {
             Section {
                 ForEach(SettingsSection.all) { section in
-                    NavigationLink(value: Route.section(section.id)) {
-                        Label {
-                            Text(section.name)
-                        } icon: {
-                            Text(section.emoji)
-                        }
+                    OpenRow(page: .section(section.id), id: "settings.\(section.id)") {
+                        Text(section.emoji)
+                        Text(section.name)
                     }
-                    .accessibilityIdentifier("settings.\(section.id)")
                 }
-            } footer: {
-                Text("General and Keyboard are on the Mac only.")
             }
         }
-        .navigationTitle("Settings")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
 /// One settings section's page.
-struct SettingsSectionScreen: View {
+struct SettingsSectionView: View {
     let sectionId: String
-    @Binding var path: [Route]
 
     var body: some View {
         let section = SettingsSection.named(sectionId)
-        Group {
+        SettingsList(
+            page: .section(sectionId), title: section?.name ?? "Settings", emoji: section?.emoji ?? ""
+        ) {
             switch sectionId {
             case "workstation": WorkstationPage()
             case "channels": ChannelsPage()
@@ -55,8 +92,6 @@ struct SettingsSectionScreen: View {
             default: HostSettingsPage(sectionId: sectionId)
             }
         }
-        .navigationTitle(section.map { "\($0.emoji) \($0.name)" } ?? "Settings")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -66,7 +101,7 @@ private struct WorkstationPage: View {
     @State private var confirming = false
 
     var body: some View {
-        List {
+        Group {
             Section {
                 InfoRow(label: "Host", value: store.hostName.isEmpty ? "Not known yet" : store.hostName)
                 InfoRow(label: "Connection", value: connection)
@@ -76,12 +111,12 @@ private struct WorkstationPage: View {
             Section {
                 Button("Pair again", role: .destructive) { confirming = true }
                     .accessibilityIdentifier("settings.pairagain")
+                    .confirmationDialog("Forget this laptop and pair again?", isPresented: $confirming, titleVisibility: .visible) {
+                        Button("Pair again", role: .destructive) { store.unpair() }
+                    }
             } footer: {
-                Text("Forgets this laptop on the phone. Scan a new code from the Mac to pair.")
+                Text("Forgets this laptop on the phone. Paste a new line from `hoomate pair` to pair again.")
             }
-        }
-        .confirmationDialog("Forget this laptop and pair again?", isPresented: $confirming, titleVisibility: .visible) {
-            Button("Pair again", role: .destructive) { store.unpair() }
         }
     }
 
@@ -96,7 +131,7 @@ private struct AboutPage: View {
     @Environment(Store.self) private var store
 
     var body: some View {
-        List {
+        Group {
             Section {
                 InfoRow(label: "This app", value: "hoomate-ios \(Store.version)")
                 InfoRow(label: "hoomate host", value: store.hostVersions.host.isEmpty ? "Not known yet" : store.hostVersions.host)
@@ -111,113 +146,78 @@ private struct AboutPage: View {
 /// Every group with its channels, new groups and channels, and what is archived.
 private struct ChannelsPage: View {
     @Environment(Store.self) private var store
-    @State private var adding: NewItem?
-    @State private var name = ""
-    @State private var renaming: GroupEdit?
-    @State private var emojiFor: EmojiTarget?
+    @Environment(Nav.self) private var nav
 
     var body: some View {
         let groups = store.groupEdits
-        List {
+        ForEach(store.groups, id: \.id) { group in
             Section {
-                Button("＋ New group") { adding = .group }
-                    .accessibilityIdentifier("settings.newgroup")
-            }
-            ForEach(groups.filter { !$0.archived }, id: \.id) { group in
-                let channels = store.groups.first { $0.id == group.id }?.channels ?? []
-                Section {
-                    ForEach(channels, id: \.id) { channel in
-                        NavigationLink(value: Route.channelSettings(channel.id)) {
-                            HStack(spacing: 10) {
-                                Text(channel.emoji)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(channel.name)
-                                    Text(channel.folder)
-                                        .font(.caption.monospaced())
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                }
-                            }
+                ForEach(group.channels, id: \.id) { channel in
+                    OpenRow(page: .channelSettings(channel.id), id: "settings.channel.\(channel.name)") {
+                        Text(channel.emoji)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(channel.name)
+                            Text(store.channelEdit(channel.id)?.folder ?? "")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(Palette.muted)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                         }
-                        .accessibilityIdentifier("settings.channel:\(channel.id)")
                     }
-                    Button("＋ New channel") { adding = .channel(groupId: group.id) }
-                } header: {
-                    HStack {
-                        Text(groupLabel(emoji: group.emoji, name: group.name))
-                        Spacer()
-                        Menu {
-                            RowMenuItems(key: "group:\(group.id)") { entry in
-                                switch entry.action {
-                                case .rename: name = group.name; renaming = group
-                                case .changeEmoji:
-                                    emojiFor = EmojiTarget(key: "group:\(group.id)", current: group.emoji)
-                                case .newChannel: adding = .channel(groupId: group.id)
-                                default: break
-                                }
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
-                        }
-                        .accessibilityLabel("Group actions")
-                        .accessibilityIdentifier("settings.group:\(group.id)")
-                    }
-                } footer: {
-                    if channels.isEmpty { Text("No channels. A group with none can be removed.") }
                 }
-            }
-            let archivedGroups = groups.filter(\.archived)
-            let archivedChannels = store.archivedChannels
-            if !archivedGroups.isEmpty || !archivedChannels.isEmpty {
-                Section("Archived") {
-                    ForEach(archivedGroups, id: \.id) { group in
-                        HStack {
-                            Text(groupLabel(emoji: group.emoji, name: group.name))
-                            Text("Group").font(.caption).foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Restore") {
-                                var g = group
-                                g.archived = false
-                                store.save(g)
-                            }
-                        }
+                if group.channels.isEmpty { QuietLine("No channels yet") }
+            } header: {
+                if !group.name.isEmpty {
+                    HStack {
+                        Text("\(group.emoji) \(group.name)")
+                        Spacer()
+                        MoreButton(node: .group(group.id))
                     }
-                    ForEach(archivedChannels, id: \.id) { channel in
-                        let groupLive = groups.first { $0.id == channel.groupId }.map { !$0.archived } ?? true
-                        HStack {
-                            Text(channelLabel(emoji: channel.emoji, name: channel.name))
-                            Spacer()
-                            if groupLive {
-                                Button("Restore") {
-                                    var c = channel
-                                    c.archived = false
-                                    store.save(c)
-                                }
-                                .accessibilityIdentifier("settings.restore:\(channel.id)")
-                            } else {
-                                Text("Restore its group first").font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
+                    .textCase(nil)
                 }
             }
         }
-        .sheet(item: $adding) { NewItemSheet(item: $0) }
-        .sheet(item: $emojiFor) { EmojiSheet(key: $0.key, current: $0.current) }
-        .alert("Rename group", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-            TextField("Name", text: $name)
-            Button("Save") {
-                if var g = renaming {
-                    g.name = name
-                    store.save(g)
+        Section {
+            Button("New channel") { nav.show(.newChannel(group: nil, chat: nil)) }
+            Button("New group") { nav.show(.newGroup) }
+        }
+        .foregroundStyle(Palette.accent)
+        let archivedGroups = groups.filter(\.archived)
+        let archivedChannels = store.archivedChannels
+        if !archivedGroups.isEmpty || !archivedChannels.isEmpty {
+            Section {
+                ForEach(archivedGroups, id: \.id) { group in
+                    restore("\(group.emoji) \(group.name)", "Group") {
+                        var g = group
+                        g.archived = false
+                        store.save(g)
+                    }
                 }
-                renaming = nil
+                ForEach(archivedChannels, id: \.id) { channel in
+                    if groups.first(where: { $0.id == channel.groupId })?.archived ?? false {
+                        restore("\(channel.emoji) \(channel.name)", "Restore its group first", nil)
+                    } else {
+                        restore("\(channel.emoji) \(channel.name)", "") {
+                            var c = channel
+                            c.archived = false
+                            store.save(c)
+                        }
+                    }
+                }
+            } header: {
+                Text("Archived").textCase(nil)
             }
-            Button("Cancel", role: .cancel) { renaming = nil }
         }
     }
 
+    private func restore(_ name: String, _ note: String, _ action: (() -> Void)?) -> some View {
+        HStack(spacing: 8) {
+            Text(name)
+            if !note.isEmpty { Text(note).font(.caption).foregroundStyle(Palette.muted) }
+            Spacer()
+            if let action { WordButton("Restore", id: "settings.restore", action: action) }
+        }
+    }
 }
 
 /// Settings kept on this phone only.
@@ -226,7 +226,7 @@ private struct AppearancePage: View {
 
     var body: some View {
         @Bindable var store = store
-        List {
+        Group {
             Section {
                 Picker("Theme", selection: $store.theme) {
                     ForEach(["System", "Light", "Dark"], id: \.self) { Text($0) }
@@ -235,7 +235,7 @@ private struct AppearancePage: View {
                 Toggle(isOn: $store.useEmoji) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Use emoji for states")
-                        Text("Off: coloured dots.").font(.caption).foregroundStyle(.secondary)
+                        Text("Off: coloured dots.").font(.caption).foregroundStyle(Palette.muted)
                     }
                 }
                 .accessibilityIdentifier("settings.emoji")
@@ -256,7 +256,7 @@ private struct HostSettingsPage: View {
     @State private var quietTo = "07:00"
 
     var body: some View {
-        List {
+        Group {
             if let settings = draft {
                 switch sectionId {
                 case "agents": agents(settings)
@@ -264,7 +264,7 @@ private struct HostSettingsPage: View {
                 default: notifications(settings)
                 }
             } else {
-                Text("Waiting for your laptop's settings.").foregroundStyle(.secondary)
+                Text("Waiting for your laptop's settings.").foregroundStyle(Palette.muted)
             }
             if sectionId == "notifications" {
                 MorningLineSection()
@@ -308,13 +308,12 @@ private struct HostSettingsPage: View {
                 Labelled("Channel agent starts tasks without asking", help: "Off: it offers to start a task or just answer first.")
             }
             .accessibilityIdentifier("settings.autostart")
-            // The title and its help on the left, the menu on the right, as Default model.
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Show")
                     Text("Final answer: each turn's last words, no code or commands.")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Palette.muted)
                 }
                 Spacer()
                 Picker("Show", selection: bind(\.postEveryStep)) {
@@ -352,7 +351,7 @@ private struct HostSettingsPage: View {
                     Text("Close idle sessions after")
                     Text("A closed session resumes when the task gets a message.")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Palette.muted)
                 }
                 Spacer()
                 Picker("Close idle sessions after", selection: bind(\.idleMinutes)) {
@@ -361,6 +360,24 @@ private struct HostSettingsPage: View {
                 .labelsHidden()
                 .pickerStyle(.menu)
             }
+            Picker(selection: bind(\.keepChats)) {
+                ForEach(Array(keepChatsLabels().enumerated()), id: \.offset) { index, label in
+                    Text(label).tag(UInt32(index))
+                }
+            } label: {
+                Labelled("A chat archives itself after", help: "Counted from its last message. Nothing in it is lost.")
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("settings.keepchats")
+            Picker(selection: bind(\.missed)) {
+                ForEach(Array(missedLabels().enumerated()), id: \.offset) { index, label in
+                    Text(label).tag(UInt32(index))
+                }
+            } label: {
+                Labelled("When the laptop was asleep at a scheduled time")
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("settings.missed")
         }
     }
 
@@ -384,7 +401,7 @@ private struct HostSettingsPage: View {
                     }))
             }
         } header: {
-            Text("Always ask before")
+            Text("Always ask before").textCase(nil)
         } footer: {
             Text("The agent is told to ask first before these steps. hoocode doesn't enforce this.")
         }
@@ -410,7 +427,7 @@ private struct HostSettingsPage: View {
                 .autocorrectionDisabled()
                 .onSubmit(save)
         } header: {
-            Text("Phone alerts through ntfy")
+            Text("Phone alerts through ntfy").textCase(nil)
         } footer: {
             Text("Sent by your laptop when a task needs you. Anyone who knows the topic can read the alerts, so pick a long random one. Press Return to save.")
         }
@@ -479,100 +496,74 @@ private struct Labelled: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
-            if let help { Text(help).font(.caption).foregroundStyle(.secondary) }
+            if let help { Text(help).font(.caption).foregroundStyle(Palette.muted) }
         }
     }
 }
 
-/// One channel's settings: name, emoji, description, group, folder, standing instructions,
-/// model, the line that opens its agent in hoocode, and archiving it.
-struct ChannelSettingsScreen: View {
+/// A channel's or a chat's settings: its name, what it is for, group, folder, instructions, model,
+/// the line that opens its agent in hoocode, and archiving or deleting it.
+struct ChannelSettingsView: View {
     @Environment(Store.self) private var store
-    @Environment(\.dismiss) private var dismiss
+    @Environment(Nav.self) private var nav
     let channelId: String
-    @State private var name = ""
     @State private var about = ""
-    @State private var archiving = false
     @State private var copied = false
 
     var body: some View {
-        let edit = store.channelEdit(channelId)
-        List {
-            if let edit, !edit.archived {
+        let info = store.channel(channelId)
+        let node = MenuNode.channel(channelId)
+        SettingsList(
+            page: .channelSettings(channelId), title: info?.name ?? "Channel", emoji: info?.emoji ?? "",
+            line: info?.chat == true ? "Chat settings" : "Channel settings"
+        ) {
+            if let info, info.live, let edit = store.channelEdit(channelId) {
+                let lines = store.menu(node)
                 Section {
-                    LabeledContent("Name") {
-                        TextField("Name", text: $name)
-                            .multilineTextAlignment(.trailing)
-                            .onSubmit {
-                                var e = edit
-                                e.name = name
-                                store.save(e)
-                            }
-                            .accessibilityIdentifier("channelsettings.name")
+                    OpenRow(page: .files(channelId), id: "channelsettings.artefacts") {
+                        Text("Artefacts")
+                        Spacer()
+                        Text("\(info.artefacts)").foregroundStyle(Palette.muted)
                     }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Description")
-                        TextField("What this channel is for", text: $about)
-                            .multilineTextAlignment(.leading)
-                            .onSubmit {
-                                guard var e = store.channelEdit(channelId) else { return }
-                                e.description = about
-                                store.save(e)
-                            }
-                            .accessibilityIdentifier("channelsettings.description")
-                        Text("Shown under the channel name. Press Return to save.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    OpenRow(page: .context(channelId), id: "channelsettings.context") {
+                        Labelled("Context", help: info.contextLine)
                     }
-                    Picker("Emoji", selection: binding(edit, \.emoji)) {
-                        Text("📁 None").tag("")
-                        ForEach(emojiGrid(), id: \.self) { Text($0).tag($0) }
+                    OpenRow(page: .instructions(channelId), id: "channelsettings.instructions") {
+                        Labelled("Standing instructions", help: instructionsLine)
                     }
-                    Picker("Group", selection: binding(edit, \.groupId)) {
-                        ForEach(store.groupEdits.filter { !$0.archived }, id: \.id) { g in
-                            Text(groupLabel(emoji: g.emoji, name: g.name)).tag(g.id)
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Folder")
-                        Text(edit.folder)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .textSelection(.enabled)
-                    }
-                    NavigationLink(value: Route.instructions(channelId)) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Standing instructions")
-                            Text(instructionsLine)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                        }
-                    }
-                    .accessibilityIdentifier("channelsettings.instructions")
                 }
-                if let command = store.channel(channelId)?.sessionCommand {
-                    Section {
-                        HStack(spacing: 8) {
-                            Text(command)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
-                            Spacer()
-                            Button(copied ? "Copied" : "Copy") {
-                                UIPasteboard.general.string = command
-                                copied = true
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .accessibilityIdentifier("channelsettings.copysession")
+                Section {
+                    if can(.rename, lines) {
+                        value("Name", info.name, id: "channelsettings.name") { nav.show(.name(node)) }
+                    }
+                    if can(.changeEmoji, lines) {
+                        value("Emoji", info.emoji, id: "channelsettings.emoji") { nav.show(.emoji(node)) }
+                    }
+                    if can(.moveTo, lines) {
+                        value("Group", info.group, id: "channelsettings.group") { nav.show(.move(node)) }
+                    }
+                    if !info.chat {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("What it is for")
+                            TextField("Shown under its name", text: $about)
+                                .foregroundStyle(Palette.muted)
+                                .submitLabel(.done)
+                                .onSubmit {
+                                    guard var e = store.channelEdit(channelId) else { return }
+                                    e.description = about
+                                    store.save(e)
+                                }
+                                .accessibilityIdentifier("channelsettings.description")
                         }
-                    } header: {
-                        Text("Open in hoocode")
-                    } footer: {
-                        Text("For people who use hoocode in a terminal.")
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Folder")
+                            Text(edit.folder)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(Palette.muted)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                        }
                     }
                 }
                 Section {
@@ -589,41 +580,81 @@ struct ChannelSettingsScreen: View {
                         }
                     }
                 }
+                if !info.session.isEmpty {
+                    Section {
+                        HStack(spacing: 8) {
+                            Text(info.session)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(Palette.muted)
+                                .textSelection(.enabled)
+                            Spacer()
+                            WordButton(copied ? "Copied" : "Copy", id: "channelsettings.copysession") {
+                                UIPasteboard.general.string = info.session
+                                copied = true
+                            }
+                        }
+                    } header: {
+                        Text("Open in hoocode").textCase(nil)
+                    } footer: {
+                        Text("For people who use hoocode in a terminal.")
+                    }
+                }
                 Section {
-                    Button("Archive channel", role: .destructive) { archiving = true }
-                        .accessibilityIdentifier("channelsettings.archive")
+                    if can(.makeChannel, lines) {
+                        Button("Make it a channel") { nav.show(.newChannel(group: nil, chat: channelId)) }
+                            .foregroundStyle(Palette.accent)
+                    }
+                    ForEach(lines.filter { $0.action == .archive || $0.action == .delete }, id: \.label) { line in
+                        Button(line.label) { put(line.action, away: node) }
+                            .foregroundStyle(line.danger ? Palette.red : Palette.text)
+                            .disabled(!line.enabled)
+                            .accessibilityIdentifier("channelsettings.\(line.action == .archive ? "archive" : "delete")")
+                    }
                 } footer: {
-                    Text("Archive keeps the folder and history. Restore it from Settings › Channels.")
+                    if can(.archive, lines) {
+                        Text("Archive keeps everything, and Settings, Channels brings it back.")
+                    }
                 }
             } else {
-                Text("This channel is archived. Restore it from Settings › Channels.")
-                    .foregroundStyle(.secondary)
+                Text("It is archived. Settings, Channels brings it back.").foregroundStyle(Palette.muted)
             }
         }
-        .navigationTitle(edit.map { channelLabel(emoji: $0.emoji, name: $0.name) } ?? "Channel")
-        .navigationBarTitleDisplayMode(.inline)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("channelsettings")
         .onAppear {
-            name = edit?.name ?? ""
-            about = edit?.description ?? ""
+            about = store.channelEdit(channelId)?.description ?? ""
             store.readInstructions(channelId)
-        }
-        .confirmationDialog("Archive this channel?", isPresented: $archiving, titleVisibility: .visible) {
-            Button("Archive channel", role: .destructive) {
-                guard var e = store.channelEdit(channelId) else { return }
-                e.archived = true
-                if store.save(e) { dismiss() }
-            }
-        } message: {
-            Text("Its folder, tasks and history are kept. Your laptop refuses this while a task runs.")
         }
     }
 
+    private func can(_ action: MenuAction, _ lines: [MenuLine]) -> Bool {
+        lines.contains { $0.action == action && $0.enabled }
+    }
+
+    private func put(_ action: MenuAction, away node: MenuNode) {
+        guard store.tell({ try $0.act(node: node, action: action) }) else { return }
+        // Its pages are gone with it.
+        while let last = nav.path.last, last != .section("channels") { nav.path.removeLast() }
+    }
+
+    private func value(
+        _ name: String, _ value: String, id: String, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(name)
+                Spacer(minLength: 12)
+                Text(value).foregroundStyle(Palette.muted).lineLimit(1)
+                Chevron()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
+    }
+
     private var instructionsLine: String {
-        guard let current = store.instructions[channelId] else { return "AGENTS.md in the folder" }
+        guard let current = store.instructions[channelId] else { return "What the agent is told every time" }
         let text = current.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? "None" : text
+        return text.isEmpty ? "None yet" : text
     }
 
     /// A binding to one field of the channel that saves the channel when it changes.
@@ -638,58 +669,59 @@ struct ChannelSettingsScreen: View {
     }
 }
 
-/// A channel's AGENTS.md: every task in the channel reads it.
-struct InstructionsScreen: View {
+/// What every task in a channel reads: its AGENTS.md.
+struct InstructionsView: View {
     @Environment(Store.self) private var store
     let channelId: String
     @State private var text = ""
-    @State private var loaded = false
-    @State private var saved = false
+    /// What the laptop has; none until it was read.
+    @State private var kept: String?
 
     var body: some View {
         let current = store.instructions[channelId]
+        let changed = kept != nil && kept != text
         VStack(alignment: .leading, spacing: 8) {
+            PageHead(title: "Instructions", line: "Every task here reads these.") {
+                Button("Save") {
+                    if store.writeInstructions(channelId, text: text) {
+                        kept = text
+                        store.say("Saved.")
+                    }
+                }
+                .fontWeight(.semibold)
+                .foregroundStyle(changed ? Palette.accent : Palette.faint)
+                .frame(minWidth: 44, minHeight: 44)
+                .disabled(!changed)
+                .accessibilityIdentifier("instructions.save")
+            }
+            TextEditor(text: $text)
+                .font(.callout.monospaced())
+                .scrollContentBackground(.hidden)
+                .padding(8)
+                .cardBack()
+                .accessibilityIdentifier("instructions.text")
             if let current {
                 Text(current.path)
                     .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.faint)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
-            TextEditor(text: $text)
-                .font(.body.monospaced())
-                .scrollContentBackground(.hidden)
-                .padding(8)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Color(.secondarySystemBackground)))
-                .accessibilityIdentifier("instructions.text")
-            Text(saved ? "Saved." : "Every task in this channel reads these.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
         }
-        .padding()
-        .navigationTitle("Standing instructions")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Save") { saved = store.writeInstructions(channelId, text: text) }
-                    .disabled(!loaded)
-                    .accessibilityIdentifier("instructions.save")
-            }
-        }
+        .padding(.horizontal, 16)
+        .framed(.instructions(channelId))
         .onAppear {
             store.readInstructions(channelId)
-            if let current {
-                text = current.text
-                loaded = true
-            }
+            if let current { load(current) }
         }
         .onChange(of: current) { _, new in
-            if !loaded, let new {
-                text = new.text
-                loaded = true
-            }
+            if kept == nil, let new { load(new) }
         }
-        .onChange(of: text) { _, _ in saved = false }
+    }
+
+    private func load(_ current: Instructions) {
+        text = current.text
+        kept = current.text
     }
 }
 

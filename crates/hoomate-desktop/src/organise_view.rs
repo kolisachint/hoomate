@@ -15,6 +15,7 @@ use gpui::{
     Window, div, prelude::*,
 };
 use hoomate_core::board::{HOW_OFTEN, ScheduleForm, quick_times};
+use hoomate_core::choices::WHO_DECIDES;
 use hoomate_core::document::{is_html, page_without_scripts};
 use hoomate_core::nav::ComingChannel;
 use hoomate_core::places::PlaceId;
@@ -23,7 +24,6 @@ use hoomate_core::sidebar::NodeId;
 use hoomate_core::{Workspace, ask, attach, sidebar, when, zoom};
 use hoomate_protocol::{AskMode, ClientMessage, Place, Rule};
 
-use super::feed_view::MODES;
 use super::parts::{Look, fs, icon, key_cap};
 use super::{Alone, Composer, Full, Hoomate, Side, View, When, key, zoom_text};
 use crate::device::zpx;
@@ -504,7 +504,7 @@ impl Hoomate {
             head.enabled = false;
             lines.push(head);
             lines.extend(
-                MODES
+                WHO_DECIDES
                     .iter()
                     .map(|(m, l)| MenuLine::cmd(*l, Cmd::Mode(*m)).checked(self.mode == *m)),
             );

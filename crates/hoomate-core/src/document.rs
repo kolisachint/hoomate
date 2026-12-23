@@ -81,6 +81,15 @@ mod tests {
         assert!(p.ends_with("<title>A</title>"));
         assert!(super::page_without_scripts("<p>Hi</p>").starts_with("<meta"));
         assert!(super::page_without_scripts("<header>Hi</header>").starts_with("<meta"));
+        // On a phone, as wide as the screen; a page that says how wide it is keeps that.
+        let phone = super::page_for_phone("<!doctype html><title>A</title>");
+        assert!(
+            phone.starts_with("<!doctype html><meta name=\"viewport\""),
+            "{phone}"
+        );
+        assert!(phone.contains("script-src 'none'"));
+        let own = "<head><meta name=\"viewport\" content=\"width=600\">";
+        assert_eq!(super::page_for_phone(own).matches("viewport").count(), 1);
     }
 
     #[test]
@@ -138,8 +147,27 @@ pub fn is_html(path: &str) -> bool {
 /// An HTML page with its scripts off, for opening it outside the app: the page says so itself,
 /// first thing in its head.
 pub fn page_without_scripts(html: &str) -> String {
-    const RULE: &str =
-        "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'\">";
+    in_head(
+        html,
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'\">",
+    )
+}
+
+/// An HTML page for a phone's web view: its scripts off, and as wide as the screen unless the page
+/// says how wide it is.
+pub fn page_for_phone(html: &str) -> String {
+    let page = page_without_scripts(html);
+    if html.to_ascii_lowercase().contains("name=\"viewport\"") {
+        return page;
+    }
+    in_head(
+        &page,
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
+    )
+}
+
+/// Puts a line first in a page's head, after its doctype.
+fn in_head(html: &str, line: &str) -> String {
     let low = html.to_ascii_lowercase();
     let after = |tag: &str| {
         let at = low.find(tag)?;
@@ -150,7 +178,7 @@ pub fn page_without_scripts(html: &str) -> String {
         .or_else(|| after("<html"))
         .or_else(|| after("<!doctype"))
         .unwrap_or(0);
-    format!("{}{RULE}{}", &html[..at], &html[at..])
+    format!("{}{line}{}", &html[..at], &html[at..])
 }
 
 /// True for a file of rows: `.csv` and `.tsv`.

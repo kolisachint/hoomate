@@ -304,6 +304,22 @@ pub fn fresh_tasks(ws: &Workspace) -> impl Iterator<Item = &Task> {
         .filter(|t| mark(t) == StateMark::New && ws.is_live(&t.channel_id))
 }
 
+/// The new results that show on an open page: a channel's, a task's own, or the one an artefact
+/// belongs to. The app marks them as seen once the person moves on.
+pub fn fresh_on(ws: &Workspace, page: &crate::ask::Opened) -> Vec<String> {
+    use crate::ask::Opened;
+    fresh_tasks(ws)
+        .filter(|t| match page {
+            Opened::Channel(c) => t.channel_id == *c,
+            Opened::Task(id) => t.id == *id,
+            Opened::Artefact(a) => {
+                ws.artefact(a).and_then(|a| a.task_id.as_deref()) == Some(t.id.as_str())
+            }
+        })
+        .map(|t| t.id.clone())
+        .collect()
+}
+
 /// Whether the Artefacts place has something new.
 pub fn has_fresh_artefacts(ws: &Workspace) -> bool {
     artefacts::list(ws, None)
@@ -807,6 +823,12 @@ mod tests {
         assert_eq!(f[1].artefact, None);
         assert_eq!(f[1].text, "The plan is ready.");
         assert!(has_fresh_artefacts(&ws));
+        // Leaving a page marks what showed on it.
+        use crate::ask::Opened;
+        assert_eq!(fresh_on(&ws, &Opened::Channel("garden".into())).len(), 2);
+        assert_eq!(fresh_on(&ws, &Opened::Task("e".into())), ["e"]);
+        assert_eq!(fresh_on(&ws, &Opened::Artefact("a1".into())), ["d"]);
+        assert!(fresh_on(&ws, &Opened::Channel("hoomate".into())).is_empty());
         let mut t = done("d", 60_000);
         t.seen = true;
         put(&mut ws, t);

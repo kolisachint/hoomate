@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct HoomateApp: App {
     @State private var store = Store()
+    @State private var nav = Nav()
 
     init() {
         // Before any document is drawn: Inkuno's core builds its font database once, and the
@@ -15,6 +16,7 @@ struct HoomateApp: App {
         WindowGroup {
             RootView()
                 .environment(store)
+                .environment(nav)
                 .preferredColorScheme(store.scheme)
                 .tint(Palette.accent)
         }

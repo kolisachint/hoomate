@@ -7,19 +7,22 @@ import UIKit
 /// The app's one connection to the host, and the reads the screens draw from.
 ///
 /// Everything here goes through the shared Rust core (`HoomateCore`): the connection, the
-/// workspace and the tree rows are the same code the desktop app runs. Swift only draws.
+/// workspace and what each page says are the same code the desktop app runs. Swift only draws.
 @MainActor
 @Observable
 final class Store {
     private(set) var conn: ConnState = .connecting
     private(set) var paired = false
-    /// Bumped on every change from the host. Every read below touches it, so a view that read
-    /// anything redraws when the host changes something.
+    /// Bumped on every change from the host, and twice a minute for the times ("5m"). Every read
+    /// below touches it, so a view that read anything draws again.
     private(set) var revision = 0
-    /// A line to show once, such as a refused request.
-    var notice: String?
-    /// The search palette is open.
-    var searching = false
+    /// What was just done or refused, at the top for a moment, some with Undo.
+    private(set) var notices: [Notice] = []
+    /// A channel that was just made: the root opens it.
+    var made: String?
+    /// What is typed in each box, by its place: a channel's or chat's id, "new", "task:…".
+    var drafts: [String: String] = [:]
+
     /// Appearance › "Use emoji for states": kept on this phone only.
     var useEmoji: Bool = UserDefaults.standard.object(forKey: "useEmoji") as? Bool ?? true {
         didSet { UserDefaults.standard.set(useEmoji, forKey: "useEmoji") }
@@ -53,6 +56,7 @@ final class Store {
     private(set) var document: OpenedDocument?
 
     private var client: HoomateClient?
+    @ObservationIgnored private var clock: Timer?
 
     /// `HOOMATE_THEME=light|dark` forces the appearance (the UI walk shoots both).
     static var forcedScheme: ColorScheme? {
@@ -67,6 +71,9 @@ final class Store {
         // `HOOMATE_PAIRING` comes from the UI walk; a person pairs on the pairing screen.
         if let line = ProcessInfo.processInfo.environment["HOOMATE_PAIRING"] ?? Keychain.read() {
             connect(line)
+        }
+        clock = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.revision &+= 1 }
         }
     }
 
@@ -99,12 +106,13 @@ final class Store {
         let name = "hoomate-ios \(Store.version) (\(device.systemName) \(device.systemVersion))"
         do {
             let client = try HoomateClient(
-                pairingLine: line, clientName: name, listener: Bridge(store: self))
+                pairingLine: line, clientName: name, zone: TimeZone.current.identifier,
+                listener: Bridge(store: self))
             self.client = client
             paired = true
             conn = client.state()
         } catch {
-            notice = Store.describe(error)
+            say(Store.describe(error))
             paired = false
         }
     }
@@ -112,8 +120,9 @@ final class Store {
     fileprivate func heard(_ event: Heard) {
         switch event {
         case .state(let state): conn = state
-        case .changed: break
-        case .refused(let reason): notice = reason
+        case .changed:
+            if let id = client?.madeChannel() { made = id }
+        case .refused(let reason): say(reason)
         case .instructions(let channel, let path, let text):
             instructions[channel] = Instructions(path: path, text: text)
         case .document(let channel, let path, let text, let picture):
@@ -128,207 +137,111 @@ final class Store {
         revision &+= 1
     }
 
+    // MARK: Notices
+
+    /// Shows a line at the top for a moment.
+    func say(_ text: String, undo: UInt64? = nil) {
+        guard !text.isEmpty else { return }
+        let notice = Notice(text: text, undo: undo)
+        notices.removeAll { $0.text == text }
+        notices.append(notice)
+        if notices.count > 3 { notices.removeFirst() }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(undo == nil ? 4 : 9))
+            self?.notices.removeAll { $0.id == notice.id }
+        }
+    }
+
+    func undo(_ notice: Notice) {
+        notices.removeAll { $0.id == notice.id }
+        if let number = notice.undo { run { try $0.undo(number: number) } }
+    }
+
     // MARK: Reads
 
-    var hostName: String {
+    /// Reads from the shared core, and draws again when anything changes.
+    func read<T>(_ otherwise: T, _ body: (HoomateClient) -> T) -> T {
         _ = revision
-        return client?.hostName() ?? ""
+        guard let client else { return otherwise }
+        return body(client)
     }
 
-    /// "host 0.2.4 · hoocode 1.0.14", or "This laptop" before the host says.
-    var workstationDetail: String {
-        _ = revision
-        return client?.workstationDetail() ?? ""
+    var offline: Bool {
+        if case .connected = conn { return false }
+        return true
     }
 
-    /// The lines at the top of a task's view, worked out in the core.
-    func taskHead(_ id: String) -> TaskHeadInfo? {
-        _ = revision
-        return client?.taskHead(taskId: id, nowMs: Store.nowMs)
-    }
+    var hostName: String { read("") { $0.hostName() } }
 
     var hostVersions: HostVersions {
-        _ = revision
-        return client?.hostVersions() ?? HostVersions(host: "", hoocode: "")
+        read(HostVersions(host: "", hoocode: "")) { $0.hostVersions() }
     }
 
-    var needsYou: Int {
-        _ = revision
-        return Int(client?.needsYou() ?? 0)
+    /// Home, top down; nil before the app is paired.
+    var home: HomePage? {
+        read(nil) { $0.home(morningFrom: morningHour < 0 ? nil : UInt8(clamping: morningHour)) }
     }
 
-    var channels: [ChannelInfo] {
-        _ = revision
-        return client?.channels() ?? []
-    }
+    var now: NowPage? { read(nil) { $0.nowPage() } }
+    var waits: Int { read(0) { Int($0.waits()) } }
+    var hasNewArtefacts: Bool { read(false) { $0.hasNewArtefacts() } }
+    var groups: [GroupRow] { read([]) { $0.groups() } }
 
-    /// The workspace list: each group with its channels and their count lines.
-    var groups: [WorkspaceGroup] {
-        _ = revision
-        return client?.workspaceGroups(emoji: useEmoji) ?? []
-    }
+    func channel(_ id: String) -> ChannelInfo? { read(nil) { $0.channel(channelId: id) } }
+    func artefact(_ id: String) -> ArtefactInfo? { read(nil) { $0.artefact(artefactId: id) } }
+    func task(_ id: String) -> TaskPage? { read(nil) { $0.taskPage(taskId: id) } }
+    func menu(_ node: MenuNode) -> [MenuLine] { read([]) { $0.menu(node: node) } }
+    func name(_ node: MenuNode) -> String { read("") { $0.nameOf(node: node) } }
 
-    /// The line under the 🏠 Home row.
-    var homeLine: String {
-        _ = revision
-        return client?.homeLine() ?? ""
-    }
+    // MARK: What the person does (false: not sent, and a notice says why)
 
-    /// Home's morning line ("Good morning. 2 need you, …"), from the chosen hour until noon on
-    /// this phone's clock; nil when it does not show now.
-    var morningLine: String? {
-        _ = revision
-        let hour = Calendar.current.component(.hour, from: Date())
-        let chosen: UInt8? = morningHour < 0 ? nil : UInt8(clamping: morningHour)
-        return client?.morningLine(chosenHour: chosen, hour: UInt8(clamping: hour))
-    }
-
-    var home: ChannelInfo? {
-        channels.first { $0.home }
-    }
-
-    /// The "📎 Files" row, as the sidebar rows of the shared core give it.
-    var filesRow: SidebarRow? {
-        _ = revision
-        return client?.sidebarRows(folded: [], showClosed: [], hideTasks: true)
-            .first { $0.rowType == .files }
-    }
-
-    /// Every file sent and made, newest first (the Files screen).
-    var files: [FileInfo] {
-        _ = revision
-        return client?.files() ?? []
-    }
-
-    /// The 📎 Files row's count line: "4 files · what you sent and what the agents made".
-    var filesLine: String {
-        _ = revision
-        return client?.filesLine() ?? ""
-    }
-
-    /// Every ask that waits on the person, from every channel, oldest first.
-    var needsYouFeed: [FeedEntry] {
-        _ = revision
-        return client?.needsYouFeed() ?? []
-    }
-
-    /// Home's feed: its own messages, with every channel's asks and results.
-    var homeFeed: [FeedEntry] {
-        _ = revision
-        return client?.homeFeed() ?? []
-    }
-
-    /// The channel's live tasks, for the Active tray.
-    func active(_ channelId: String) -> [TaskInfo] {
-        _ = revision
-        return client?.active(channelId: channelId) ?? []
-    }
-
-    /// The channel agent's own question, if it waits on one.
-    func channelAsk(_ channelId: String) -> AskInfo? {
-        _ = revision
-        return client?.channelAsk(channelId: channelId)
-    }
-
-    /// A task's conversation, with activity runs folded.
-    func taskThread(_ taskId: String) -> [ThreadBlock] {
-        _ = revision
-        return client?.taskThread(taskId: taskId) ?? []
-    }
-
-    /// The commands the iPhone palette offers, besides opening channels and tasks.
-    static let paletteCommands = [
-        PaletteCommand(id: "all-channels", title: "All channels"),
-        PaletteCommand(id: "settings", title: "Settings"),
-    ]
-
-    /// The palette's rows for what is typed: the same ranking as the desktop's Cmd+K.
-    func palette(_ query: String) -> [PaletteItem] {
-        _ = revision
-        return client?.palette(query: query, commands: Store.paletteCommands) ?? []
-    }
-
-    func channel(_ id: String) -> ChannelInfo? {
-        _ = revision
-        return client?.channel(channelId: id)
-    }
-
-    func tasks(in channelId: String) -> [TaskInfo] {
-        _ = revision
-        return client?.tasks(channelId: channelId) ?? []
-    }
-
-    func task(_ id: String) -> TaskInfo? {
-        _ = revision
-        return client?.task(taskId: id)
-    }
-
-    /// A channel's feed (Home's mixed feed for Home), with runs of activity folded.
-    func feedBlocks(_ channelId: String) -> [FeedBlock] {
-        _ = revision
-        return client?.feedBlocks(channelId: channelId) ?? []
-    }
-
-    func feed(_ channelId: String) -> [MessageInfo] {
-        _ = revision
-        return client?.feed(channelId: channelId) ?? []
-    }
-
-    func thread(_ taskId: String) -> [MessageInfo] {
-        _ = revision
-        return client?.thread(taskId: taskId) ?? []
-    }
-
-    // MARK: Actions (false: not sent, and `notice` says why)
-
-    /// Say something in a channel. `mode` is the composer's "Who decides" pick; with `task`, the
-    /// words go to that task (Reply on a feed item).
+    /// Sends one request.
     @discardableResult
-    func say(
-        channel: String, text: String, mode: ComposeMode = .auto, task: String? = nil,
-        files: [FileToSend] = []
-    ) -> Bool {
-        run { try $0.say(channelId: channel, text: text, mode: mode, taskId: task, files: files) }
+    func run(_ action: (HoomateClient) throws -> Void) -> Bool {
+        guard let client else {
+            say("Not paired with a laptop.")
+            return false
+        }
+        do {
+            try action(client)
+            return true
+        } catch {
+            say(Store.describe(error))
+            return false
+        }
     }
 
+    /// Sends one request and shows what it did, with Undo where there is one.
     @discardableResult
-    func answerChannel(_ channel: String, ask: String, option: String) -> Bool {
-        run { try $0.answerChannel(channelId: channel, askId: ask, optionId: option) }
+    func tell(_ action: (HoomateClient) throws -> Said) -> Bool {
+        run { client in
+            if offline {
+                throw HoomateError.Send(reason: offlineLine())
+            }
+            let said = try action(client)
+            say(said.text, undo: said.undo)
+        }
     }
 
-    @discardableResult
-    func reply(task: String, text: String, files: [FileToSend] = []) -> Bool {
-        run { try $0.reply(taskId: task, text: text, files: files) }
+    /// Starts a chat and gives its id.
+    func startChat(_ text: String, files: [FileToSend] = []) -> String? {
+        var id: String?
+        run { id = try $0.startChat(text: text, files: files) }
+        return id
     }
 
-    @discardableResult
-    func answer(task: String, ask: String, option: String) -> Bool {
-        run { try $0.answer(taskId: task, askId: ask, optionId: option) }
+    /// Answers a question, or resumes, starts again or drops what stopped.
+    func answer(_ turn: Turn, _ choice: AnswerChoice) {
+        run { try $0.answer(turn: turn, optionId: choice.id) }
     }
 
-    @discardableResult
-    func close(_ task: String) -> Bool {
-        run { try $0.closeTask(taskId: task) }
+    /// The person leaves a page: its new results were seen.
+    func left(_ page: Page) {
+        if let thing = page.thing { _ = try? client?.seenOn(page: thing) }
     }
 
-    @discardableResult
-    func reopen(_ task: String) -> Bool {
-        run { try $0.reopenTask(taskId: task) }
-    }
-
-    @discardableResult
-    func resume(_ task: String) -> Bool {
-        run { try $0.resumeTask(taskId: task) }
-    }
-
-    @discardableResult
-    func restart(_ task: String) -> Bool {
-        run { try $0.restartTask(taskId: task) }
-    }
-
-    @discardableResult
-    func stop(_ task: String) -> Bool {
-        run { try $0.stopTask(taskId: task) }
+    func opened(_ page: Page) {
+        if let thing = page.thing { client?.opened(thing: thing) }
     }
 
     // MARK: Settings
@@ -383,58 +296,6 @@ final class Store {
         run { try $0.editGroup(edit: group) }
     }
 
-    @discardableResult
-    func addGroup(name: String, emoji: String) -> Bool {
-        run { try $0.addGroup(name: name, emoji: emoji) }
-    }
-
-    @discardableResult
-    func addChannel(group: String, name: String, emoji: String = "", description: String = "") -> Bool {
-        run { try $0.addChannel(groupId: group, name: name, emoji: emoji, description: description) }
-    }
-
-    // MARK: Row menus (the same lines as the Mac's, from the shared reorganise rules)
-
-    /// The menu for a row key: "group:<id>", "channel:<id>" or "task:<id>".
-    func rowMenu(_ key: String) -> [MenuEntry] {
-        _ = revision
-        return client?.rowMenu(rowKey: key) ?? []
-    }
-
-    /// Runs a line that acts at once (move, archive, stop, close and so on).
-    @discardableResult
-    func run(_ entry: MenuEntry, on key: String) -> Bool {
-        run { try $0.runMenuEntry(rowKey: key, entry: entry) }
-    }
-
-    @discardableResult
-    func rename(row key: String, to name: String) -> Bool {
-        run { try $0.renameRow(rowKey: key, name: name) }
-    }
-
-    @discardableResult
-    func setEmoji(row key: String, to emoji: String) -> Bool {
-        run { try $0.setRowEmoji(rowKey: key, emoji: emoji) }
-    }
-
-    /// Whether a row can be picked up in Edit mode (the shared reorganise rules decide).
-    func canDrag(_ key: String) -> Bool {
-        _ = revision
-        return client?.canDrag(rowKey: key) ?? false
-    }
-
-    /// Whether `dragged` would land on `onto` if dropped there.
-    func canDrop(_ dragged: String, onto: String) -> Bool {
-        _ = revision
-        return client?.canDrop(dragged: dragged, onto: onto) ?? false
-    }
-
-    /// Drops a row on another: the laptop reorders its tree. Keys are "group:<id>" and "channel:<id>".
-    @discardableResult
-    func drop(_ dragged: String, onto: String) -> Bool {
-        run { try $0.dropRow(dragged: dragged, onto: onto) }
-    }
-
     /// Asks the host for the channel's AGENTS.md; it lands in `instructions`.
     func readInstructions(_ channel: String) {
         _ = run { try $0.readInstructions(channelId: channel) }
@@ -448,28 +309,16 @@ final class Store {
     /// Opens a document of a channel's folder in the viewer: asks the host for its text.
     func openDocument(channel: String, path: String) {
         document = OpenedDocument(channel: channel, path: path, state: .loading)
-        if !run({ try $0.openDocument(channelId: channel, path: path) }) {
-            document?.state = .refused(notice ?? "not connected to the host")
-            notice = nil
+        guard let client else { return }
+        do {
+            try client.openDocument(channelId: channel, path: path)
+        } catch {
+            document?.state = .refused(Store.describe(error))
         }
     }
 
     func closeDocument() {
         document = nil
-    }
-
-    private func run(_ action: (HoomateClient) throws -> Void) -> Bool {
-        guard let client else {
-            notice = "Not paired with a host."
-            return false
-        }
-        do {
-            try action(client)
-            return true
-        } catch {
-            notice = Store.describe(error)
-            return false
-        }
     }
 
     // MARK: Helpers
@@ -483,14 +332,16 @@ final class Store {
         return error.localizedDescription
     }
 
-    /// Now, in the milliseconds the core's times use.
-    static var nowMs: Int64 {
-        Int64(Date().timeIntervalSince1970 * 1000)
-    }
-
     static var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     }
+}
+
+/// A line at the top for a moment.
+struct Notice: Identifiable, Equatable {
+    let id = UUID()
+    let text: String
+    let undo: UInt64?
 }
 
 /// What the client heard, carried to the main actor.
@@ -530,7 +381,6 @@ struct OpenedDocument: Equatable {
     }
 
     var name: String { documentName(path: path) }
-    var isMarkdown: Bool { documentIsMarkdown(path: path) }
 }
 
 /// The core's listener. It is called on the client's own thread, so it hops to the main actor.

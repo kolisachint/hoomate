@@ -35,7 +35,7 @@ use gpui::{
 use hoomate_client::{Client, Event, Pairing, Status};
 use hoomate_core::artefacts::{self, FileKind};
 use hoomate_core::ask::Opened;
-use hoomate_core::board::{self, StateMark, Turn};
+use hoomate_core::board::{self, Turn};
 use hoomate_core::document::{DocState, OpenDocument};
 use hoomate_core::places::{PLACES, PlaceId};
 use hoomate_core::sidebar::SidebarState;
@@ -1323,23 +1323,21 @@ impl Hoomate {
 
     /// The new results on screen: the open task's, the open artefact's, the open channel's.
     fn on_screen(&self) -> HashSet<String> {
-        let new = |t: &&hoomate_protocol::Task| board::mark(t) == StateMark::New;
-        let by_id = |t: &str| self.ws.task(t).filter(new).map(|t| t.id.clone());
-        let mut out = HashSet::new();
+        let on = |o: Opened| board::fresh_on(&self.ws, &o);
         if let Some(v) = &self.viewer {
-            if let Full::Artefact(a) = &v.what {
-                let task = self.ws.artefact(a).and_then(|a| a.task_id.clone());
-                out.extend(task.and_then(|t| by_id(&t)));
-            }
-            return out;
+            return match &v.what {
+                Full::Artefact(a) => on(Opened::Artefact(a.clone())).into_iter().collect(),
+                Full::File { .. } => HashSet::new(),
+            };
         }
+        let mut out = HashSet::new();
         if let Some(Side::Task(t)) = &self.side {
-            out.extend(by_id(t));
+            out.extend(on(Opened::Task(t.clone())));
         }
         if let View::Channel(c) = &self.view
             && self.alone != Some(Alone::Side)
         {
-            out.extend(self.ws.tasks_in(c).filter(new).map(|t| t.id.clone()));
+            out.extend(on(Opened::Channel(c.clone())));
         }
         out
     }

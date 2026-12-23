@@ -22,12 +22,12 @@ struct PairingView: View {
                 .autocorrectionDisabled()
                 .font(.system(.body, design: .monospaced))
                 .padding(12)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Color(.secondarySystemBackground)))
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Palette.card))
                 .accessibilityIdentifier("pair.field")
             if let problem {
                 Text(problem)
                     .font(.footnote)
-                    .foregroundStyle(Palette.stopped)
+                    .foregroundStyle(Palette.red)
             }
             HStack {
                 Button("Paste") {
@@ -46,5 +46,6 @@ struct PairingView: View {
             Spacer()
         }
         .padding(24)
+        .background(Palette.bg.ignoresSafeArea())
     }
 }

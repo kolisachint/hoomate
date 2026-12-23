@@ -7,6 +7,7 @@ use gpui::{
     Stateful, div, prelude::*,
 };
 use hoomate_core::board::StateMark;
+use hoomate_core::choices::WHO_DECIDES;
 use hoomate_core::feed::{self, Line, LineKind, SentFile, TaskCard};
 use hoomate_core::places::PlaceId;
 use hoomate_core::reorganise::Node;
@@ -23,18 +24,11 @@ use crate::theme::mix;
 const COLUMN: f32 = 760.;
 const WIDE: f32 = 1040.;
 
-/// Who decides on the next words, in the menu's order.
-pub(super) const MODES: [(AskMode, &str); 3] = [
-    (AskMode::Auto, "Let the agent decide"),
-    (AskMode::Answer, "Just answer"),
-    (AskMode::Task, "Always start a task"),
-];
-
 fn mode_label(m: AskMode) -> &'static str {
-    MODES
+    WHO_DECIDES
         .iter()
         .find(|(x, _)| *x == m)
-        .map_or(MODES[0].1, |(_, l)| *l)
+        .map_or(WHO_DECIDES[0].1, |(_, l)| *l)
 }
 
 impl Hoomate {
