@@ -3,10 +3,22 @@
 One person and a swarm of agents, on your own laptop.
 
 You ask in a channel. A task starts for it, and a hoocode worker does the work in the channel's
-folder. When a task needs you (a command to approve, a question, finished work to look over) it
-turns amber and waits, with answer buttons, on your Mac, your Linux machine and your iPhone.
+folder. When a task needs you (a command to approve, a question) it waits on Home with its answer
+buttons, on your Mac, your Linux machine and your iPhone. What it makes is an artefact: a document,
+a table, a page or a picture that opens at full size.
 
-![The desktop app](docs/screenshots/desktop-1280-light.png)
+![Home on the desktop](docs/screenshots/desktop-home.png)
+
+Both apps have the same places in the same order:
+
+- **Home**: what waits for you, what is new, what works now, and what runs next.
+- **Chat**: ask anything, and get an answer or an artefact. No channel needed.
+- **Channels**: the parts of your life or work, each with its folder, its tasks and its memory.
+- **Artefacts**: everything your agents made and you added.
+
+Write a time in a channel ("every weekday at 7, make a tech digest") and it runs by itself.
+Start fresh clears what an agent remembers in one tap; pinned things stay, and a checkpoint takes
+you back.
 
 ## How it fits together
 
@@ -16,11 +28,10 @@ turns amber and waits, with answer buttons, on your Mac, your Linux machine and 
   JSON protocol. How messages map to sessions: [docs/sessions.md](docs/sessions.md).
 - **The apps** connect to it: the desktop app for macOS and Linux (GPUI), and the iPhone app
   (SwiftUI). Both run the same Rust core (`hoomate-client`, `hoomate-core`) for the connection,
-  the workspace and the tree; the iPhone gets it through `hoomate-ffi` (UniFFI).
-- **The tree**: workstation > group > channel > task. Groups only group. You live in channels.
-  A task is its hoocode session stripped to text; the session itself stays hidden, and the task
-  shows the command that opens it in the hoocode TUI. A channel shows the same line for its
-  coordinator's session.
+  the workspace and what every page says; the iPhone gets it through `hoomate-ffi` (UniFFI).
+- **The shape**: group > channel > task, and chats beside them. Groups only group. A task is its
+  hoocode session stripped to text; the session stays hidden, and a task's options copy the command
+  that opens it in the hoocode TUI.
 
 The design, the decisions and what is deferred: [docs/design/README.md](docs/design/README.md).
 Where the code is: [docs/maps/packages.md](docs/maps/packages.md).
@@ -65,6 +76,8 @@ On the laptop that stays on, with [hoocode](https://github.com/kolisachint/hooco
 hoomate host                                  # keep it running; `hoomate service` prints a launchd or systemd unit
 hoomate channel add "Personal/Garden plan"    # a channel under a group (made when missing)
 hoomate ask --channel "Garden plan" "Plan a small vegetable garden for the spring"
+hoomate chat "What grows well next to tomatoes?"
+hoomate add --channel "Garden plan" ~/plans/beds.html    # a file of yours, as an artefact
 hoomate tree                                  # or `hoomate watch`
 ```
 
@@ -75,7 +88,10 @@ host listens on loopback by default: to reach it from the phone, set `"listen"` 
 token; devices paired with the old one are refused.
 
 Try it without hoocode: `hoomate host --demo` runs a scripted worker, and
-`scripts/demo-host.sh` starts one with channels and asks already in it.
+`scripts/demo-host.sh` starts one with channels, chats, artefacts and asks already in it.
+
+Update the host, the desktop app and the iPhone app together: they say so when their versions
+don't fit.
 
 Phone alerts are opt-in: add `"ntfy": {"server": "https://ntfy.sh", "topic": "<long random>"}`
 to `config.json` and subscribe to the topic in the ntfy app.
@@ -86,20 +102,25 @@ to `config.json` and subscribe to the topic in the ntfy app.
 
 | Key | Does |
 |---|---|
-| Up / Down, j / k, Home / End | move in the tree |
-| Left / Right, h / l, Space | fold and unfold |
-| Enter | open the channel or task |
-| Cmd K | search: find a channel or task, or `>` for commands |
-| Cmd J | All / Needs you |
-| Cmd \\ | hide the sidebar |
-| Cmd Alt \\ | hide the channel, so the task takes the width |
+| Cmd K | ask, find or schedule |
+| Cmd 1 to Cmd 5 | Home, Chat, Channels, Artefacts, Scheduled |
+| Cmd 6 | Now: what the agents are doing |
+| Cmd J | to Home and back |
+| Cmd N | a new chat |
+| Cmd R | write in the open page's box |
+| 1, 2, 3 | answer the question that is open |
 | Cmd [ / Cmd ] (Alt ← / Alt → on Linux) | back and forward through the places seen |
-| Cmd 1 | back to the tree |
-| Cmd N | ask in the channel |
-| Cmd R | reply to the task |
-| Cmd W | close the task |
+| Cmd W, Esc | close what is open on the right |
+| Cmd . | focus: only the open page |
+| Cmd \\ | hide the sidebar |
+| Cmd + / Cmd − / Cmd 0 | text size |
+| ← / → | the next artefact, with one open |
+| Cmd , | Settings |
 
 ### The iPhone app
+
+The same places as on the desktop, in a bar at the bottom. On a page the bar shows Back, what is
+open, and its options; the round button is Now. There is no bar at the top.
 
 On a Mac with Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen):
 

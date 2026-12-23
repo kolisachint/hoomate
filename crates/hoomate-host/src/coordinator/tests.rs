@@ -4,6 +4,7 @@ use hoomate_protocol::{AskOption, OptionStyle, SessionRef};
 use serde_json::json;
 use std::sync::mpsc;
 
+#[path = "more_tests.rs"]
 mod more;
 
 fn host_with(settings: Settings) -> (Host, mpsc::Receiver<EngineCmd>) {

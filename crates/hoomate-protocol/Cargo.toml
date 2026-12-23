@@ -1,6 +1,6 @@
 [package]
 name = "hoomate-protocol"
-description = "The hoomate model (workstation, group, channel, task) and the wire protocol between the host and its clients"
+description = "The hoomate model (group, channel, chat, task, artefact, schedule, context) and the wire protocol between the host and its clients"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

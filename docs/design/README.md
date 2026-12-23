@@ -5,29 +5,34 @@ It works like Claude Duet. You ask in a channel; a task starts for it; a worker 
 when the task needs you it waits with its question and answer buttons, and you answer from
 whichever device is in your hand.
 
-This page is the design of v1 as built: the parts, the protocol, the decisions and what is
+This page is the design as built: the parts, the protocol, the decisions and what is
 deferred. Code layout: [../maps/packages.md](../maps/packages.md).
 
-## The tree
+## The shape
 
 ```
 workstation            the laptop that runs the host (one per host)
   group                grouping only, such as Personal or Code
-    channel            where you work: a feed, a folder, standing instructions (AGENTS.md)
-      task             one piece of work: its state, its question, its thread, as text
+    channel            where you work: a feed, a folder, a context, instructions (AGENTS.md)
+      task             one piece of work: its state, its question, its steps, its result
         session        the hoocode session behind the task, hidden (1:1 with the task)
+      schedule         a task that starts by itself
+  chat                 a conversation: answers and artefacts, no tasks and no schedules
+artefact               a file that was made or added, in a channel's or a chat's folder
 ```
 
-- **Home** is the channel to ask in when you don't know where a thing belongs. It sits at the top
-  of the tree with its tasks right under it.
-- A **task** has four states, as in Duet: Working, Needs you, Stopped, Done. Needs you is amber
-  everywhere: the dot, the counts on folded branches, the Needs you filter.
-- A task waits on at most one **ask**: an approval (a command or a file change the worker wants),
-  a question, or finished work to look over. Each ask carries its answer buttons; a reply in
-  words also answers a question.
-- The **session** stays hidden. A task shows the line that opens it in the hoocode TUI
-  (`cd <folder> && hoocode --session <id>`) with a Copy button. Session integration in the apps
-  is deferred.
+- **Places**, in one order on both apps: Home, Chat, Channels, Artefacts, Scheduled. Scheduled is
+  in the desktop's sidebar and on Home on the iPhone. Settings is at the top right of Home.
+- **General** is the channel to ask in when you don't know where a thing belongs. It is always
+  there and first. (Before v9.2 it was the Home channel.)
+- A **task** is working, in line, waiting for you, stopped or done. The amber number counts what
+  waits for you: open questions, stopped tasks and a channel agent's question.
+- A task waits on at most one **ask**: an approval (a command or a file change) or a question. It
+  carries its answer buttons; a reply in words also answers a question.
+- A **context** is what an agent remembers of a channel or chat: words, tasks and artefacts. Pinned
+  things stay when you start fresh. Every Start fresh keeps a **checkpoint** to go back to.
+- A new result is **new** until you leave the page that shows it.
+- The **session** stays hidden. A task's options copy the line that opens it in the hoocode TUI.
 
 ## The parts
 
@@ -37,9 +42,9 @@ workstation            the laptop that runs the host (one per host)
         └──────── hoomate-client + hoomate-core ─────────┘
                            │  JSON lines over TCP (loopback or Tailscale), token
                      hoomate host  (~/.hoomate)
-                      ├─ store: state.json, tasks/<id>.md
-                      ├─ coordinator per channel
-                      └─ engine: hoocode app-server per channel folder, one thread per task
+                      ├─ store: state.json, tasks/<id>.md, chats/<id>/
+                      ├─ coordinator: channels, chats, contexts, artefacts, schedules
+                      └─ engine: hoocode app-server per folder, one thread per task, channel and chat
 ```
 
 ### Host (`hoomate-host`)
@@ -60,6 +65,20 @@ its events come back through a channel. There is no async runtime.
   result and files, Stopped with the reason. Done tasks have Close; there is no look-over ask.
   At most 4 tasks run at once per machine and the rest wait in line. When a task starts
   waiting, an alert goes out.
+- **Chats** (`coordinator/chats.rs`): a chat is a channel with `chat` set, its own folder and an
+  agent that may write there but starts no tasks. What only a channel can do (a schedule, work in a
+  folder) it offers to hand to the channel that fits best. Chats archive themselves after the time
+  in Settings; channels never do.
+- **Contexts** (`coordinator/memory.rs`): the host keeps the list of what an agent remembers. When
+  the person changes it, the hoocode session goes and the next message tells a new session what is
+  left. The messages in the feed never change.
+- **Schedules** (`coordinator/schedules.rs`): a run is an ordinary task in the schedule's channel.
+  A run that was missed while the laptop slept runs on waking, or is skipped (Settings).
+- **Artefacts** (`coordinator/artefacts.rs`): one entry per file a turn made or the person added,
+  with its version. Rename, move and remove act on the real file, and links to it follow. A removed
+  file waits in `.hoomate/removed` of its folder.
+- **Undo**: deleting, removing, starting fresh and the rest answer with the request that takes it
+  back; the apps show it for nine seconds.
 - **Restart**: a task that was Working or waiting on an approval when the host stopped is marked
   Stopped, because its hoocode turn is gone. Tasks waiting in line stay in line. State files
   from protocol 1 load: a Done task opens as closed, and a look-over ask becomes Done.
@@ -81,7 +100,8 @@ plays a fixed task for `--demo` and the tests.
 
 ### Protocol (`hoomate-protocol`)
 
-One JSON object per line over TCP. Version 1.
+One JSON object per line over TCP. Version 4; the store is format 3, and older stores load. The
+main messages (all of them are in `wire.rs`):
 
 | From | Message | |
 |---|---|---|
@@ -89,11 +109,16 @@ One JSON object per line over TCP. Version 1.
 | client | `ask {channel_id, text, task_id?}` | ask in a channel |
 | client | `reply {task_id, text}` | the task's next turn |
 | client | `answer {task_id, ask_id, option_id}` | press an answer button |
-| client | `mark_done`, `stop {task_id}` | close or stop a task |
-| client | `add_channel {group, name, folder?}` | the group is made when missing |
+| client | `stop`, `resume`, `restart`, `close {task_id}` | a task's own actions; close drops it |
+| client | `add_channel`, `edit_channel`, `delete`, `add_group`, … | the groups and channels |
+| client | `new_chat`, `branch_chat`, `make_channel`, `take_offer` | chats; the app makes the id |
+| client | `start_fresh`, `save_checkpoint`, `go_back`, `pin`, `remember` | a context |
+| client | `set_schedule`, `turn_schedule`, `run_schedule`, `delete_schedule` | schedules |
+| client | `add_artefacts`, `rename_artefact`, `remove_artefact`, `ask_artefact`, … | artefacts |
+| client | `seen {task_ids}` | these results are no longer new |
 | client | `ping` | every 15 s; 45 s of silence drops the connection |
 | host | `welcome {protocol, host, rev, snapshot}` | the whole workspace |
-| host | `changed {rev, change}` | one upsert: workstation, group, channel, task or message |
+| host | `changed {rev, change}` | one upsert: a group, channel, task, message, artefact, schedule, …, or what is gone |
 | host | `refused {reason}` | a request or the connection was refused, in words |
 | host | `pong` | |
 
@@ -102,40 +127,42 @@ A client that sees a revision gap reconnects and gets a fresh snapshot. The pair
 
 ### Shared core (`hoomate-core`, `hoomate-client`)
 
-Everything the apps have in common, with tests: the workspace a client holds and how changes
-apply, the counts, the sidebar rows (folding, Needs you, "N closed" rows), the keyboard
-moves, "5m ago". `hoomate-client` keeps one connection, reconnects with back-off (at once, without showing
-Offline, after a revision gap), pings, and tells
-the app when to redraw. Both apps only draw.
+Everything both apps say and allow, worked out once and tested here. The apps only draw.
+
+| Module | Works out |
+|---|---|
+| `workspace` | the workspace a client holds, and how changes apply |
+| `places`, `sidebar` | the places, the groups and channels, the chats |
+| `board` | Home, Now and Scheduled: what waits, what is new, what works, what runs next |
+| `feed` | a channel's lines and a task's page |
+| `artefacts`, `document` | the lists of artefacts, and how each kind of file is shown |
+| `context` | what an agent remembers, and what a new session is told |
+| `ask`, `when` | the one box: find, ask or schedule, and the times people type |
+| `reorganise` | every menu and what its lines may do; rename, move, drag, remove |
+| `rich` | an agent's Markdown as lines to draw |
+| `choices`, `words` | the settings' choices and the shared words |
+
+`hoomate-client` keeps one connection, reconnects with back-off (at once, without showing Offline,
+after a revision gap), pings, and tells the app when to draw again.
 
 ### Desktop app (`hoomate-desktop`)
 
-GPUI 0.3.0 (Zed's official `gpui`, the same pin as Inkuno), one window: the tree on the left, the channel in the middle, the task on
-the right. Cmd/Ctrl \ hides the tree, Cmd/Ctrl Alt \ hides the channel so the task takes its place,
-Cmd [ and Cmd ] (Alt ← and Alt → off the Mac) go back and forward through the places seen,
-and every pane has keys. The text field and line editing are adapted from Inkuno.
-
-v2 screens (`tree_view.rs`, `feed_view.rs`, `task_view.rs`; their rows and items come from
-`hoomate_core::sidebar` and `hoomate_core::feed`):
-
-- **Tree**: the workstation, Search (Cmd/Ctrl K), 🏠 Home, 🙋 Needs you, then groups and channels
-  with their emoji and open tasks with a state emoji (🔄 🙋 ⏸️ ✅) and thin guide lines. Closed
-  tasks leave it behind an "N closed" row. The footer has ⚙️ Settings and the connection dot.
-- **Channel**: a header with the emoji, name, description and ⓘ; the feed of agent lines, task
-  rows and items (🙋 an ask with its options, the recommended one first; ✅ a result with its
-  documents and Close; ⏸️ a stop with Resume and Restart), each settling to one line once
-  answered; the Active tray; the composer with Let the agent decide, Just answer and Start a
-  task. 1, 2 and 3 answer the open task's ask, else the oldest waiting one.
-- **Task**: a state card, the checklist (✓ ◉ ○ ⊗), the conversation with folded activity, a
-  reply that goes straight to the session, and the session line.
+GPUI 0.3.0 (Zed's official `gpui`, the same pin as Inkuno), one window: the places and channels on
+the left, the open page in the middle with its box at the bottom, and a task or a context on the
+right. An artefact takes the whole page. `place_view.rs` draws the places, `feed_view.rs` a channel
+and the boxes, `side_view.rs` a task, a context and an artefact, `ask_view.rs` the one box and Now,
+`organise_view.rs` menus, forms and notices, `parts.rs` what they share. Window tests
+(`app_tests.rs`) open every page, menu and form. Settings is a window of its own.
 
 ### iPhone app (`ios/`, `hoomate-ffi`)
 
-SwiftUI on iOS 17, drilled down: the tree (channels folded, with counts) → a channel (Chat and
-Tasks) → a task with full-width answer buttons. `hoomate-ffi` exports the client and the sidebar
-rows (the same rows the desktop draws) through UniFFI 0.31 as `HoomateCore.xcframework`, built by `scripts/build-ios-core.sh`; the
-project is generated by XcodeGen. The pairing line is kept in the Keychain. This is Inkuno's iOS
-setup.
+SwiftUI on iOS 17. `hoomate-ffi` exports the client and the core's own page types through UniFFI
+0.31 as `HoomateCore.xcframework` (`#[uniffi::remote]`: no copies and no conversions), built by
+`scripts/build-ios-core.sh`. The project is generated by XcodeGen, and the pairing line is kept in
+the Keychain. `Store.swift` is the connection and the reads, `Nav.swift` where the person is;
+`Views/Shell.swift` is the frame around a page with the bar at the bottom, `Places.swift` the
+places, `Feed.swift` a channel, `Pages.swift` a task, an artefact and a context, `MessageBox.swift`
+the box, `Sheets.swift` Ask, Now and the forms.
 
 ## Decisions
 
@@ -202,12 +229,18 @@ setup.
 | 2026-12-17 | Chat bubbles (yours right, the agent's left, time only, no name); agent replies cut to 5 lines by `hoomate_core::bubble::short_reply` with More; the worker's result files attach to its last words (host `attach_to_last_word`) and open in Inkuno's reader, HTML turned into Markdown by `document::html_as_markdown` so both apps render it the same; a 📎 Files row (`hoomate_core::files`); `Task.past_plans` keeps up to 20 earlier plans (host moves the old plan on a new turn id; hoocode replays each turn's plan on resume); drop to attach; desktop zoom Cmd/Ctrl + − 0 (`hoomate_core::zoom`) of the whole window: the rem and every size drawn through `device::zpx` follow it, so controls grow with the text; window and dragged pane widths stay in real pixels; an open picture takes the keys first. Groups, channels and tasks keep Archive as their delete | The owner asked for a messaging look, short replies, files as attachments, a files list, kept plan history, drag and drop and font zoom. HTML as Markdown avoids the macOS-only web view; Archive stays because protocol v3 has no delete and Archive can be undone |
 | 2026-12-15 | `developerInstructions` (role, plan with TodoWrite, approvals) go with every thread start and resume. With hoocode older than 1.0.15 a new session's first message carries them too | The live run showed hoocode 1.0.14 takes `developerInstructions` but never gives them to the model, so workers made no plan. hoocode 1.0.15 gives them to the model and keeps them only in memory, so a resume sends them again |
 | 2026-12-23 | v9.2 prototype (`docs/design/prototype/hoomate-v9.2.html`) replaces v6.2 and v8.0 as the design reference. Four places in one order on both apps (Home, Chat, Channels, Artefacts; the desktop adds Scheduled), one box at the bottom, Now for what agents are doing, Settings at the top right. Artefacts are plain rows that open at full size. A chat is a plain conversation that answers and writes artefacts, with no tasks, decisions or schedules; work goes to a channel. Chats and channels share pins, Start fresh and checkpoints; chats archive themselves after a month | The owner reviewed v9.0 to v9.2 and approved v9.2: hoomate is for getting things done, chat is an extra. The same places in the same order on both apps make one habit |
+| 2026-12-23 | v9.2 is built. The old Home channel is General (📥): first, and never archived, moved or deleted; Home is a page. The amber number counts open questions, stopped tasks and a channel agent's question | The design's Home shows only what needs the person, so the channel needed a name of its own |
+| 2026-12-23 | Protocol 4 and store format 3. Chats, contexts, checkpoints, schedules and artefacts live on the host; older stores load, older apps are told to update | Both apps show the same thing at once, and one place keeps it |
+| 2026-12-23 | The core returns whole pages as owned structs, and `hoomate-ffi` exports those very types with `#[uniffi::remote]` | The Swift copies of the core's types were most of the ffi crate, and each could drift |
+| 2026-12-23 | An HTML artefact draws in a web view on the iPhone, with its scripts off. The desktop reads it as Markdown and opens the page in the browser, also with its scripts off. Supersedes the 2026-12-17 row on HTML as Markdown on both | Pages are what agents make most; the iPhone has a web view, and GPUI has none on Linux |
+| 2026-12-23 | A new result counts as seen when the person leaves the page that shows it | Marking it on opening took the dot away before it was read |
+| 2026-12-23 | iPhone: native menus for options, and the bar at the bottom stays when the page scrolls (the prototype hid it). Focus puts it away | A bar that comes and goes moves the page while reading; Focus is one tap |
 
 ## Deferred
 
 - Opening a task's hoocode session inside the apps.
-- Coordinator follow-ups into an existing task, and unloading idle sessions.
-- Schedules and routines per channel.
+- The menu bar icon on the Mac, and Live Activities and widgets on the iPhone (Outside the app in
+  the v9.2 prototype). Both need work outside the shared core.
 - Apple push notifications, and a signed iPhone build (TestFlight, App Store).
 - Signed and notarized macOS builds; crates.io, Homebrew and AUR packages.
 - Discord and Slack channels, and other people in a workspace.
