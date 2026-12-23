@@ -1,1312 +1,1234 @@
-//! The middle pane: a channel, 🏠 Home or 🙋 Needs you. A header with the emoji, the name and the
-//! description; the feed with the agent's lines, your messages, task rows and task items (🙋 an
-//! ask with its buttons, ✅ a result with its documents and Close, ⏸️ a stop with Resume and
-//! Restart), which settle in place to one line once acted on; then the Active tray and the
-//! composer with its override menu (Let the agent decide, Just answer, Start a task).
-//!
-//! Home and Needs you show the very same item messages as their channels (`hoomate_core::feed`),
-//! so an item settles everywhere at once.
+//! The middle of the window: its header, a place or a channel's or chat's feed, and the box at
+//! the bottom. The feed's lines come from `hoomate_core::feed`: words on both sides, one card
+//! per task that changes in place, and a quiet line where the agent's memory changed.
 
-use crate::device::zpx;
 use gpui::{
-    AnyElement, ClickEvent, Context, Focusable, FontWeight, IntoElement, SharedString, div,
-    prelude::*,
+    AnyElement, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton, SharedString,
+    Stateful, div, prelude::*,
 };
-use hoomate_core::feed::{self, AskOwner, Entry};
-use hoomate_core::sidebar::{state_emoji, state_label};
-use hoomate_core::{Workspace, shown, words};
-use hoomate_protocol::{
-    Ask, AskKind, AskMode, Author, ClientMessage, Document, ItemKind, Message, OptionStyle, Task,
-};
+use hoomate_core::board::StateMark;
+use hoomate_core::choices::WHO_DECIDES;
+use hoomate_core::feed::{self, Line, LineKind, SentFile, TaskCard};
+use hoomate_core::places::PlaceId;
+use hoomate_core::reorganise::Node;
+use hoomate_core::{Workspace, artefacts, context, sidebar, when};
+use hoomate_protocol::{AskMode, ClientMessage};
 
-use super::{Composer, Hoomate, Pane, View, mono, now_ms, tilde};
-use crate::chrome::{self, BAND, Tip};
+use super::parts::{Look, emoji, fs, icon, key_cap, state_mark, strong};
+use super::{Alone, Composer, Hoomate, Pane, Side, View, key};
+use crate::chrome;
+use crate::device::zpx;
+use crate::theme::mix;
 
-/// The composer's three overrides, in the menu's order.
-const MODES: [(AskMode, &str); 3] = [
-    (AskMode::Auto, "Let the agent decide"),
-    (AskMode::Answer, "Just answer"),
-    (AskMode::Task, "Start a task"),
-];
+/// The width of a page and of a feed, and of the Artefacts place.
+const COLUMN: f32 = 760.;
+const WIDE: f32 = 1040.;
 
-pub(super) fn mode_label(m: AskMode) -> &'static str {
-    MODES
+fn mode_label(m: AskMode) -> &'static str {
+    WHO_DECIDES
         .iter()
         .find(|(x, _)| *x == m)
-        .map(|(_, l)| *l)
-        .unwrap_or("Let the agent decide")
+        .map_or(WHO_DECIDES[0].1, |(_, l)| *l)
 }
 
 impl Hoomate {
-    /// The name, emoji and one-line description of what the middle pane shows.
-    fn view_meta(&self) -> (String, String, String) {
-        match &self.view {
-            View::NeedsYou => (
-                "🙋".into(),
-                "Needs you".into(),
-                "Every open ask, from all channels".into(),
-            ),
-            View::Files => (
-                "📎".into(),
-                "Files".into(),
-                "What you sent and what the agents made".into(),
-            ),
-            View::Home => (
-                "🏠".into(),
-                "Home".into(),
-                self.ws
-                    .home()
-                    .map(|c| c.description.clone())
-                    .unwrap_or_default(),
-            ),
-            View::Channel(c) => self
-                .ws
-                .channel(c)
-                .map(|c| {
-                    (
-                        Workspace::channel_emoji(c).to_string(),
-                        c.name.clone(),
-                        c.description.clone(),
-                    )
-                })
-                .unwrap_or_default(),
-        }
-    }
-
-    /// "Message Garden plan…", or the reply hint when the next ask goes to a task.
-    pub(super) fn composer_hint(&self) -> String {
-        let (_, name, _) = self.view_meta();
-        words::composer_hint(&name, self.reply_to.is_some())
-    }
-
-    pub(super) fn render_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme;
-        let (emoji, name, desc) = self.view_meta();
-        let channel = match &self.view {
-            View::Channel(c) => self.ws.channel(c).cloned(),
-            _ => None,
-        };
-        let entries = self.entries();
-        let home = self.ws.home().map(|c| c.id.clone());
-        // Whose items carry their channel's name: all of them in Needs you, the others in Home.
-        let show_channel = |e: &Entry| match self.view {
-            View::NeedsYou => true,
-            View::Home => Some(e.channel) != home.as_deref(),
-            View::Channel(_) | View::Files => false,
-        };
-        let open_ask =
-            feed::open_ask(&self.ws, self.task.as_deref(), &entries).map(|(_, a)| a.id.clone());
-        let mut list: Vec<AnyElement> = Vec::new();
-        let every_step = shown::every_step(&self.ws);
-        let mut i = 0;
-        while i < entries.len() {
-            let e = &entries[i];
-            // With every step, a run of tool activity folds to "▸ Activity · N steps". With final
-            // answers only, the few plain lines left stand alone.
-            if e.message.author == Author::Activity && every_step {
-                let start = i;
-                while i < entries.len()
-                    && entries[i].message.author == Author::Activity
-                    && entries[i].channel == e.channel
-                {
-                    i += 1;
-                }
-                let lines: Vec<&Message> = entries[start..i].iter().map(|e| e.message).collect();
-                list.push(self.feed_activity(start, &lines, cx));
-                continue;
-            }
-            let shown = show_channel(e);
-            if let Some(el) = self.render_entry(i, e, shown, open_ask.as_deref(), cx) {
-                list.push(el);
-            }
-            i += 1;
-        }
-        if self.view == View::Files {
-            list = self.files_list(cx);
-        }
-        if list.is_empty() {
-            list.push(
-                div()
-                    .py(zpx(24.))
-                    .text_sm()
-                    .text_color(t.muted)
-                    .child(if self.view == View::Files {
-                        words::empty_files()
-                    } else {
-                        words::empty_feed(self.view == View::NeedsYou)
-                    })
-                    .into_any_element(),
-            );
-        }
-        if self.view == View::Home
-            && let Some(line) = self.morning_line(home.as_deref(), cx)
-        {
-            list.insert(0, line);
-        }
-        let feed_box = div()
-            .id("feed")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.feed_scroll)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(zpx(14.))
-                    .px(zpx(24.))
-                    .py(zpx(16.))
-                    .children(list),
-            );
-        // With the sidebar hidden, the feed is where the keys go.
-        let feed_box = if self.show_sidebar {
-            feed_box
+    /// The hints in the boxes follow what is open.
+    pub(super) fn set_hints(&mut self, cx: &mut Context<Self>) {
+        let hint = if self.reply_to.is_some() {
+            "Reply to the task".to_string()
         } else {
-            self.keyboard_home(feed_box, cx)
+            match &self.view {
+                View::Channel(c) => match self.ws.channel(c) {
+                    Some(c) => format!("Message {}", c.name),
+                    None => "Message".into(),
+                },
+                View::Place(_) => "Ask anything, or have something written".into(),
+            }
         };
-        let settings_for = channel.as_ref().map(|c| c.id.clone());
-        let composing = !matches!(self.view, View::NeedsYou | View::Files);
-        div()
+        self.composer
+            .update(cx, |f, cx| f.set_placeholder(hint, cx));
+        let hint = match (&self.viewer, &self.side) {
+            (Some(_), _) => "Ask about this, or ask for a change".to_string(),
+            (None, Some(Side::Task(t))) => feed::task_page(&self.ws, t, self.now(), &self.zone)
+                .map_or_else(String::new, |p| p.hint),
+            _ => String::new(),
+        };
+        self.reply.update(cx, |f, cx| f.set_placeholder(hint, cx));
+    }
+
+    pub(super) fn render_main(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let main = div()
             .flex_1()
             .min_w(zpx(360.))
             .h_full()
             .flex()
             .flex_col()
             .bg(t.bg)
-            // The header: the window's handle, with the pane toggles at its ends.
-            .child(
-                div()
-                    .id("channel-band")
-                    .h(zpx(BAND + 8.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(zpx(8.))
-                    .pl(self.band_left(Pane::Channel, 16.))
-                    .pr(self.band_right(Pane::Channel, 12.))
-                    .border_b_1()
-                    .border_color(t.border)
-                    .map(chrome::drag_window)
-                    .when(!self.show_sidebar, |d| d.child(self.sidebar_toggle(cx)))
-                    .child(self.go_buttons(cx))
-                    .child(div().flex_none().text_lg().child(emoji))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(t.text)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .text_color(t.muted)
-                            .child(desc),
-                    )
-                    .when_some(settings_for, |d, id| {
-                        d.child(
-                            chrome::icon_button(
-                                "channel-info",
-                                "info.svg",
-                                false,
-                                "Channel settings",
-                                t,
-                            )
-                            .on_click(cx.listener(
-                                move |_, _: &ClickEvent, _, cx| {
-                                    crate::settings::open_channel(cx, id.clone());
-                                },
-                            )),
-                        )
-                    })
-                    .when(self.right_pane == Pane::Channel, |d| {
-                        d.child(self.task_toggle(cx))
-                    }),
-            )
-            .when(
-                !matches!(self.status, hoomate_client::Status::Connected { .. }),
-                |d| {
-                    d.child(
-                        div()
-                            .px(zpx(24.))
-                            .py(zpx(6.))
-                            .bg(t.panel)
-                            .text_xs()
-                            .text_color(t.muted)
-                            .child("Offline. What you type stays here until the laptop is back."),
-                    )
-                },
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .child(feed_box)
-                    .child(chrome::scroll_thumb(
-                        "feed-thumb",
-                        self.feed_scroll.clone(),
-                        t,
-                    )),
-            )
-            .when(composing, |d| {
-                d.children(self.render_tray(cx))
-                    .child(self.render_composer(cx))
-            })
-    }
-
-    /// The morning line at the top of Home, from the hour chosen in Settings › Notifications
-    /// until noon: "Good morning. 2 need you, 1 working, 0 stopped, 3 done."
-    fn morning_line(&self, home: Option<&str>, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let t = self.theme;
-        let notify = &cx.global::<crate::device::DeviceSettings>().notify;
-        let hour = (crate::notify::local_minute() / 60) as u8;
-        if !feed::morning_line_shows(notify.morning_hour(), hour) {
-            return None;
-        }
-        let at = notify
-            .morning
-            .map(hoomate_protocol::clock)
-            .unwrap_or_default();
-        Some(
-            div()
-                .flex()
-                .gap(zpx(10.))
-                .child(self.avatar(home.unwrap_or_default()))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(zpx(4.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .gap(zpx(6.))
-                                .text_xs()
-                                .text_color(t.muted)
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(t.text)
-                                        .child("Home agent"),
-                                )
-                                .child(at),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(t.text)
-                                .child(feed::morning_line(&self.ws)),
-                        ),
-                )
-                .into_any_element(),
-        )
-    }
-
-    /// A run of tool activity in the feed: "▸ Activity · 3 steps", which unfolds to its lines.
-    fn feed_activity(&self, i: usize, lines: &[&Message], cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let key = lines.first().map(|m| m.id.clone()).unwrap_or_default();
-        let open = self.unfolded.contains(&key);
-        div()
-            .pl(zpx(12.))
-            .flex()
-            .flex_col()
-            .gap(zpx(2.))
-            .child(
-                div()
-                    .id(("feed-activity", i))
-                    .text_xs()
-                    .text_color(t.muted)
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(t.text))
-                    .child(format!(
-                        "{} Activity · {}",
-                        if open { "▾" } else { "▸" },
-                        feed::activity_summary(lines.len())
-                    ))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if !this.unfolded.remove(&key) {
-                            this.unfolded.insert(key.clone());
-                        }
-                        cx.notify();
-                    })),
-            )
-            .when(open, |d| {
-                d.children(lines.iter().map(|m| {
-                    div()
-                        .pl(zpx(14.))
-                        .text_xs()
-                        .text_color(t.muted)
-                        .child(words::activity_line(&shown::text(&self.ws, m)))
-                }))
-            })
-            .into_any_element()
-    }
-
-    /// The head of an agent's item: "in 🌱 Garden plan" in Home and Needs you, then anything else,
-    /// then how long ago. No name or avatar: the agent's words sit on the left, yours on the right.
-    fn agent_head(&self, e: &Entry, show_channel: bool, extra: Option<AnyElement>) -> gpui::Div {
-        let t = self.theme;
-        let label = words::place_label(&self.ws, e.channel);
-        // One line however narrow the channel: the task's title gives way, the time stays.
-        div()
-            .flex()
-            .items_baseline()
-            .gap(zpx(6.))
-            .min_w_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_xs()
-            .text_color(t.muted)
-            .when(show_channel, |d| d.child(div().flex_none().child(label)))
-            .children(extra)
-            .child(
-                div()
-                    .flex_none()
-                    .child(hoomate_core::time::ago(e.message.at, now_ms())),
-            )
-    }
-
-    /// An agent's words in a bubble on the left: five lines at most, list items as bullets
-    /// (`hoomate_core::bubble`). "More" opens the whole reply in Inkuno's reader.
-    pub(super) fn agent_bubble(
-        &self,
-        id: (&'static str, usize),
-        channel: &str,
-        text: &str,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let t = self.theme;
-        let short = hoomate_core::bubble::short_reply(text);
-        let lines = short.lines.into_iter().map(|l| {
-            div()
-                .flex()
-                .gap(zpx(6.))
-                .when(l.bullet, |d| {
-                    d.child(div().flex_none().text_color(t.muted).child("•"))
-                })
-                .child(div().flex_1().min_w_0().child(l.text))
-        });
-        let (channel, full) = (channel.to_string(), text.to_string());
-        div()
-            .max_w(gpui::relative(0.8))
-            .px(zpx(12.))
-            .py(zpx(8.))
-            .rounded(zpx(12.))
-            .bg(t.panel)
-            .flex()
-            .flex_col()
-            .gap(zpx(2.))
-            .text_sm()
-            .text_color(t.text)
-            .children(lines)
-            .when(short.more, |d| {
-                d.child(
-                    div()
-                        .id(id)
-                        .mt(zpx(2.))
-                        .text_xs()
-                        .text_color(t.accent)
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(t.text))
-                        .child("More ›")
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.show_full_reply(channel.clone(), full.clone(), window, cx);
-                        })),
-                )
-            })
-    }
-
-    /// The small time under a bubble: "5m", "Yesterday".
-    pub(super) fn bubble_time(&self, at: i64) -> gpui::Div {
-        div()
-            .px(zpx(4.))
-            .text_xs()
-            .text_color(self.theme.muted)
-            .child(hoomate_core::time::ago(at, now_ms()))
-    }
-
-    /// The Files list: every file sent (input) and made (output), newest first, each with its
-    /// icon on the left and where it came from. A click opens it in the viewer.
-    fn files_list(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let t = self.theme;
-        let open = self.document.as_ref().map(|v| v.read(cx).doc.clone());
-        hoomate_core::files::list(&self.ws)
-            .into_iter()
-            .enumerate()
-            .map(|(i, f)| {
-                let shown = open.as_ref().is_some_and(|o| o.is(&f.channel_id, &f.path));
-                let (channel, task, path) =
-                    (f.channel_id.clone(), f.task_id.clone(), f.path.clone());
-                div()
-                    .id(("file-row", i))
-                    .px(zpx(10.))
-                    .py(zpx(8.))
-                    .flex()
-                    .items_center()
-                    .gap(zpx(10.))
-                    .rounded(zpx(8.))
-                    .border_1()
-                    .border_color(if shown { t.accent } else { t.border })
-                    .bg(t.surface)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(t.hover))
-                    .child(div().flex_none().text_lg().child(f.kind.icon()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(t.text)
-                                    .child(f.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(t.muted)
-                                    .child(format!(
-                                        "{} · {} · {}",
-                                        f.way.label(),
-                                        f.kind.label(),
-                                        f.origin
-                                    )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(t.muted)
-                            .child(hoomate_core::time::ago(f.at, now_ms())),
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.open_document(channel.clone(), task.clone(), path.clone(), window, cx);
-                    }))
-                    .into_any_element()
-            })
-            .collect()
-    }
-
-    fn avatar(&self, channel: &str) -> gpui::Div {
-        let t = self.theme;
-        let emoji = self
-            .ws
-            .channel(channel)
-            .map(|c| Workspace::channel_emoji(c).to_string())
-            .unwrap_or_else(|| "🤖".into());
-        div()
-            .size(zpx(28.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(zpx(8.))
-            .bg(t.panel)
-            .text_sm()
-            .child(emoji)
-    }
-
-    fn render_entry(
-        &self,
-        i: usize,
-        e: &Entry,
-        show_channel: bool,
-        keys_for: Option<&str>,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let t = self.theme;
-        let m = e.message;
-        match m.author {
-            // With every step the caller folds these into "▸ Activity · N steps"; alone, one
-            // quiet line, as on the iPhone.
-            Author::Activity => Some(
-                div()
-                    .pl(zpx(12.))
-                    .text_xs()
-                    .text_color(t.muted)
-                    .child(shown::text(&self.ws, m).into_owned())
-                    .into_any_element(),
-            ),
-            Author::You => {
-                let to = m.task_id.as_ref().and_then(|id| self.ws.task(id));
-                let files = self.sent_files(i, e.channel, m.task_id.as_deref(), &m.attachments, cx);
-                Some(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_end()
-                        .gap(zpx(3.))
-                        .child(
-                            div()
-                                .max_w(gpui::relative(0.8))
-                                .px(zpx(12.))
-                                .py(zpx(8.))
-                                .rounded(zpx(12.))
-                                .bg(t.selection)
-                                .flex()
-                                .flex_col()
-                                .gap(zpx(2.))
-                                .when_some(to, |d, to| {
-                                    d.child(div().text_xs().text_color(t.muted).child(format!(
-                                        "↳ to {} {}",
-                                        state_emoji(to.state),
-                                        to.title
-                                    )))
-                                })
-                                .when(!m.text.is_empty(), |d| {
-                                    d.child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(t.text)
-                                            .child(shown::text(&self.ws, m).into_owned()),
-                                    )
-                                })
-                                .children(files),
-                        )
-                        .child(self.bubble_time(m.at))
-                        .into_any_element(),
-                )
-            }
-            Author::Coordinator | Author::Worker => match &e.item {
-                // An ask, a result or a stop: a card on the left, as wide as it needs.
-                Some(_) => Some(
-                    div()
-                        .max_w(gpui::relative(0.9))
-                        .child(self.render_item(i, e, show_channel, keys_for, cx)?)
-                        .into_any_element(),
-                ),
-                None => {
-                    let row = e.task.map(|task| self.task_row(i, task, cx));
-                    let label = show_channel.then(|| words::place_label(&self.ws, e.channel));
-                    let docs =
-                        self.document_chips(i, e.channel, m.task_id.as_deref(), &m.documents, cx);
-                    Some(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_start()
-                            .gap(zpx(4.))
-                            .when_some(label, |d, l| {
-                                d.child(div().text_xs().text_color(t.muted).child(l))
-                            })
-                            .child(self.agent_bubble(
-                                ("feed-more", i),
-                                e.channel,
-                                &shown::text(&self.ws, m),
-                                cx,
-                            ))
-                            .children(docs)
-                            .children(row)
-                            .child(self.bubble_time(m.at))
-                            .into_any_element(),
-                    )
-                }
-            },
-        }
-    }
-
-    /// A task as a row: its state emoji, title, what it is on, and its steps done.
-    fn task_row(&self, i: usize, task: &Task, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let steps = words::steps_short(task);
-        let id = task.id.clone();
-        let open = self.task.as_ref() == Some(&task.id);
-        div()
-            .id(("task-row", i))
-            .mt(zpx(4.))
-            .px(zpx(10.))
-            .h(zpx(34.))
-            .flex()
-            .items_center()
-            .gap(zpx(8.))
-            .rounded(zpx(8.))
-            .border_1()
-            .border_color(if open { t.accent } else { t.border })
-            .bg(t.surface)
-            .cursor_pointer()
-            .hover(|s| s.bg(t.hover))
-            .child(
-                div()
-                    .flex_none()
-                    .opacity(if task.closed { 0.5 } else { 1. })
-                    .child(state_emoji(task.state)),
-            )
-            .child(
-                div().flex_1().min_w_0().truncate().text_sm().child(
-                    div()
-                        .flex()
-                        .gap(zpx(4.))
-                        .child(
-                            div()
-                                .flex_none()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(t.text)
-                                .child(task.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(t.muted)
-                                .child(format!("· {}", words::task_line(task))),
-                        ),
-                ),
-            )
-            .when_some(steps, |d, steps| {
+            .child(self.main_band(cx))
+            .when(self.offline(), |d| {
                 d.child(
                     div()
                         .flex_none()
-                        .text_xs()
+                        .px(zpx(16.))
+                        .py(zpx(6.))
+                        .bg(t.surface)
+                        .text_size(fs(12.))
                         .text_color(t.muted)
-                        .child(format!("{steps} ›")),
+                        .child(hoomate_core::words::OFFLINE),
                 )
-            })
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.open_task(id.clone(), false);
-                cx.notify();
-            }))
-            .into_any_element()
-    }
-
-    /// A task item: its head ("· Needs you · Pick seed kits"), its box with the ask, the result
-    /// or the stop, the settled line once acted on, and ↩ Reply and Details ›.
-    fn render_item(
-        &self,
-        i: usize,
-        e: &Entry,
-        show_channel: bool,
-        keys_for: Option<&str>,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let t = self.theme;
-        let item = e.item.as_ref()?;
-        let m = e.message;
-        let word = words::item_word(
-            item.kind,
-            item.settled.is_some(),
-            cx.global::<crate::device::DeviceSettings>().emoji_states,
-        );
-        let title = e.task.map(|t| t.title.clone());
-        let head_extra = div()
-            .flex()
-            .gap(zpx(6.))
-            .min_w_0()
-            .overflow_hidden()
-            // The dot parts it from "in 🌱 Garden plan"; with no place before it, none.
-            .when(show_channel, |d| d.child("·"))
-            .child(word)
-            .when_some(title, |d, title| {
-                let id = e.task.map(|t| t.id.clone()).unwrap_or_default();
-                d.child("·").child(
-                    div()
-                        .id(("item-title", i))
-                        .min_w_0()
-                        .truncate()
-                        .text_color(t.text)
-                        .cursor_pointer()
-                        .hover(|s| s.underline())
-                        .child(title)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.open_task(id.clone(), false);
-                            cx.notify();
-                        })),
-                )
-            })
-            .into_any_element();
-        let mut boxed = div()
-            .mt(zpx(6.))
-            .px(zpx(12.))
-            .py(zpx(10.))
-            .rounded(zpx(9.))
-            .flex()
-            .flex_col()
-            .gap(zpx(8.))
-            .text_sm()
-            .text_color(t.text);
-        match item.kind {
-            ItemKind::Ask => {
-                boxed = boxed.bg(t.amber_soft);
-                let owner = match &m.task_id {
-                    Some(id) => AskOwner::Task(id.clone()),
-                    None => AskOwner::Channel(e.channel.to_string()),
-                };
-                match item.ask {
-                    Some(ask) => {
-                        let keys = keys_for == Some(ask.id.as_str());
-                        boxed = boxed.child(self.ask_block(i, &owner, ask, keys, cx));
-                    }
-                    None => boxed = boxed.child(div().child(shown::text(&self.ws, m).into_owned())),
-                }
-            }
-            ItemKind::Result => {
-                boxed = boxed
-                    .bg(t.panel)
-                    .child(
+            });
+        match &self.view {
+            View::Place(p) => {
+                let page = self.render_place(*p, cx);
+                let wide = *p == PlaceId::Artefacts;
+                main.child(
+                    self.scrolled(
+                        "page",
+                        &self.place_scroll,
                         div()
-                            .line_clamp(2)
-                            .child(shown::text(&self.ws, m).into_owned()),
-                    )
-                    .children(self.document_chips(
-                        i,
-                        e.channel,
-                        e.task.map(|t| t.id.as_str()),
-                        item.documents,
+                            .px(zpx(24.))
+                            .pt(zpx(22.))
+                            .pb(zpx(18.))
+                            .child(page.mx_auto().max_w(zpx(if wide { WIDE } else { COLUMN }))),
                         cx,
-                    ));
-                if item.live
-                    && let Some(task) = e.task
-                {
-                    let id = task.id.clone();
-                    boxed = boxed.child(div().flex().gap(zpx(8.)).child(self.button(
-                        SharedString::from(format!("close-{i}")),
-                        "✅ Close task",
-                        OptionStyle::Default,
-                        cx,
-                        move |this, _, _| {
-                            this.send(ClientMessage::Close {
-                                task_id: id.clone(),
-                            })
-                        },
-                    )));
-                }
+                    ),
+                )
+                .child(if *p == PlaceId::Chat {
+                    self.main_box_view(cx).into_any_element()
+                } else {
+                    self.ask_bar(cx).into_any_element()
+                })
             }
-            ItemKind::Stop => {
-                boxed = boxed
-                    .bg(t.panel)
-                    .child(div().child(shown::text(&self.ws, m).into_owned()));
-                if item.live
-                    && let Some(task) = e.task
-                {
-                    boxed =
-                        boxed.child(self.stop_buttons(&format!("item-{i}"), task, "Restart", cx));
-                }
+            View::Channel(c) => {
+                let lines = self.feed_lines(c, cx);
+                main.child(
+                    self.scrolled(
+                        "feed",
+                        &self.feed_scroll,
+                        div()
+                            .min_h_full()
+                            .px(zpx(18.))
+                            .pt(zpx(16.))
+                            .pb(zpx(10.))
+                            .flex()
+                            .flex_col()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .max_w(zpx(COLUMN))
+                                    .mx_auto()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(zpx(7.))
+                                    .children(lines),
+                            ),
+                        cx,
+                    ),
+                )
+                .child(self.main_box_view(cx))
             }
         }
-        let settled = item.settled.clone();
-        // Once acted on, the item is one line: its head and what came of it.
-        let folded = settled.is_some();
-        let task = e.task;
-        let reply_id = task.filter(|t| !t.closed).map(|t| t.id.clone());
-        let details_id = task.map(|t| t.id.clone());
+    }
+
+    /// A part that scrolls, with its thumb. A click in it gives the keys back to the window.
+    pub(super) fn scrolled(
+        &self,
+        id: &'static str,
+        handle: &gpui::ScrollHandle,
+        body: Div,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .child(
+                div()
+                    .id(id)
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(handle)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)),
+                    )
+                    .child(body),
+            )
+            .child(chrome::scroll_thumb(id, handle.clone(), self.theme))
+    }
+
+    // ---- the header -------------------------------------------------------------------------
+
+    fn main_band(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let channel = match &self.view {
+            View::Channel(c) => self.ws.channel(c),
+            View::Place(_) => None,
+        };
+        let can_go_back = self.history.can_go_back();
+        let title = div().flex().items_center().gap(zpx(6.)).min_w_0();
+        let title = match (&self.view, channel) {
+            (View::Place(p), _) => title.child(strong(p.name()).font_weight(FontWeight::SEMIBOLD)),
+            (_, Some(c)) => {
+                let node = Node::Channel(c.id.clone());
+                let line = if c.chat {
+                    String::new()
+                } else {
+                    sidebar::channel_line(&self.ws, &c.id)
+                };
+                title
+                    .when(!c.chat, |d| {
+                        d.child(emoji(Workspace::channel_emoji(c), 15.))
+                    })
+                    .child(if self.renames_in_header(&node) {
+                        self.rename_box(13.5).w(zpx(220.))
+                    } else {
+                        strong(c.name.clone())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .flex_shrink_0()
+                    })
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .ml(zpx(4.))
+                            .text_size(fs(12.5))
+                            .text_color(t.muted)
+                            .child(line),
+                    )
+            }
+            (_, None) => title.child(strong("New chat").font_weight(FontWeight::SEMIBOLD)),
+        };
+        self.band("main-band", Pane::Main)
+            .children(self.sidebar_button(Pane::Main, cx))
+            .child(
+                chrome::icon_button(
+                    "go-back",
+                    "back.svg",
+                    false,
+                    format!("Back  {}", key("⌘[")),
+                    t,
+                )
+                .when(!can_go_back, |d| d.opacity(0.35))
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.go(false, window, cx)),
+                ),
+            )
+            .child(title.flex_1())
+            .children(self.zoom_pill(cx))
+            .when(self.view == View::Place(PlaceId::Artefacts), |d| {
+                d.child(
+                    self.small_button("add-files", "plus.svg", "Add", cx, |this, _, cx| {
+                        this.add_files(cx)
+                    }),
+                )
+            })
+            .when(self.view == View::Place(PlaceId::Scheduled), |d| {
+                d.child(self.small_button(
+                    "new-schedule",
+                    "plus.svg",
+                    "New",
+                    cx,
+                    |this, window, cx| this.new_schedule(String::new(), None, None, window, cx),
+                ))
+            })
+            .when_some(channel, |d, c| {
+                let files = artefacts::list(&self.ws, Some(&c.id)).len();
+                let known = c.context.items.len();
+                d.child(self.count_button(
+                    "channel-artefacts",
+                    "artefacts.svg",
+                    files,
+                    "Artefacts made here".into(),
+                    Side::Artefacts,
+                    cx,
+                ))
+                .child(self.count_button(
+                    "channel-context",
+                    "context.svg",
+                    known,
+                    format!("Context: {}", context::line(&c.context)),
+                    Side::Context,
+                    cx,
+                ))
+            })
+            .child(
+                chrome::icon_button("options", "more-l.svg", false, "Options", t).on_click(
+                    cx.listener(|this, e: &ClickEvent, _, cx| {
+                        this.open_options(e.position(), cx);
+                    }),
+                ),
+            )
+            .child(self.alone_button(Alone::Main, cx))
+            .when(channel.is_none(), |d| {
+                d.child(
+                    chrome::icon_button(
+                        "settings",
+                        "gear.svg",
+                        false,
+                        format!("Settings  {}", key("⌘,")),
+                        t,
+                    )
+                    .on_click(|_, _, cx| crate::settings::open(cx)),
+                )
+            })
+    }
+
+    /// An icon with a number that opens a pane on the right.
+    fn count_button(
+        &self,
+        id: &'static str,
+        name: &'static str,
+        n: usize,
+        tip: String,
+        side: Side,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let t = self.theme;
+        let on = self.side.as_ref() == Some(&side) && self.viewer.is_none();
+        let color = if on { t.accent } else { t.muted };
+        let el = div()
+            .id(id)
+            .h(zpx(28.))
+            .px(zpx(7.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(zpx(4.))
+            .rounded(zpx(6.))
+            .cursor_pointer()
+            .when(on, |d| d.bg(t.selection))
+            .hover(|s| s.bg(t.hover))
+            .text_size(fs(12.))
+            .text_color(color)
+            .child(icon(name, 17., color))
+            .child(n.to_string())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.toggle_side(side.clone());
+                cx.notify();
+            }));
+        Self::tip(el, tip)
+    }
+
+    // ---- the feed ---------------------------------------------------------------------------
+
+    fn feed_lines(&self, channel: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let lines = feed::lines(&self.ws, channel, self.now(), &self.zone);
+        if lines.is_empty() {
+            let text = if self.ws.channel(channel).is_none() {
+                "Starting…"
+            } else {
+                feed::empty(self.ws.is_chat(channel))
+            };
+            return vec![super::parts::quiet(self.theme, text).into_any_element()];
+        }
+        lines
+            .iter()
+            .map(|l| self.feed_line(channel, l, cx))
+            .collect()
+    }
+
+    /// The person's words, on the right.
+    pub(super) fn your_words(&self, text: &str, to: &str) -> Div {
+        let t = self.theme;
+        div()
+            .max_w(gpui::relative(0.76))
+            .px(zpx(11.))
+            .py(zpx(7.))
+            .rounded(zpx(14.))
+            .rounded_br(zpx(4.))
+            .bg(mix(t.bg, t.accent, 0.13))
+            .text_size(fs(13.5))
+            .line_height(gpui::relative(1.5))
+            .when(!to.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_size(fs(11.5))
+                        .text_color(t.muted)
+                        .child(to.to_string()),
+                )
+            })
+            .children(text.lines().map(|l| {
+                div().child(if l.is_empty() {
+                    " ".to_string()
+                } else {
+                    l.to_string()
+                })
+            }))
+    }
+
+    /// An agent's words, on the left.
+    pub(super) fn agent_words(
+        &self,
+        key: &str,
+        channel: &str,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let t = self.theme;
+        div()
+            .max_w_full()
+            .min_w_0()
+            .px(zpx(11.))
+            .py(zpx(7.))
+            .rounded(zpx(14.))
+            .rounded_bl(zpx(4.))
+            .bg(t.surface)
+            .child(self.rich_text(key, channel, text, cx))
+    }
+
+    pub(super) fn time_line(&self, text: &str) -> Div {
+        div()
+            .self_center()
+            .mt(zpx(8.))
+            .mb(zpx(2.))
+            .text_size(fs(11.5))
+            .text_color(self.theme.faint)
+            .child(text.to_string())
+    }
+
+    /// The files that went with the person's words.
+    fn sent_files(
+        &self,
+        key: &str,
+        channel: &str,
+        files: &[SentFile],
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if files.is_empty() {
+            return None;
+        }
+        let chips: Vec<AnyElement> = files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let (channel, path) = (channel.to_string(), f.path.clone());
+                self.chip(
+                    SharedString::from(format!("sent-{key}-{i}")),
+                    cx,
+                    move |this, window, cx| {
+                        this.open_file(channel.clone(), path.clone(), window, cx)
+                    },
+                )
+                .child(emoji(if f.picture { "🖼️" } else { "📎" }, 12.))
+                .child(div().min_w_0().truncate().child(f.name.clone()))
+                .into_any_element()
+            })
+            .collect();
         Some(
             div()
+                .mt(zpx(2.))
                 .flex()
-                .flex_col()
-                .child(self.agent_head(e, show_channel, Some(head_extra)))
-                .when(!folded, |d| d.child(boxed))
-                .when_some(settled, |d, s| {
-                    d.child(div().mt(zpx(4.)).text_xs().text_color(t.muted).child(s))
-                })
-                .child(
-                    div()
-                        .mt(zpx(6.))
-                        .flex()
-                        .gap(zpx(14.))
-                        .when_some(reply_id.filter(|_| !folded), |d, id| {
-                            d.child(self.link(
-                                SharedString::from(format!("reply-{i}")),
-                                "↩ Reply",
-                                cx,
-                                move |this, window, cx| {
-                                    this.reply_to = Some(id.clone());
-                                    let f = this.composer.focus_handle(cx);
-                                    window.focus(&f, cx);
-                                },
-                            ))
-                        })
-                        .when_some(details_id, |d, id| {
-                            d.child(self.link(
-                                SharedString::from(format!("details-{i}")),
-                                "Details ›",
-                                cx,
-                                move |this, _, _| this.open_task(id.clone(), false),
-                            ))
-                        }),
-                )
-                .into_any_element(),
+                .flex_wrap()
+                .justify_end()
+                .gap(zpx(6.))
+                .children(chips),
         )
     }
 
-    /// 📄 chips for a result's documents. A click opens one in the viewer, read through the host,
-    /// so it works on any computer; the chip of the open document has the accent border.
-    pub(super) fn document_chips(
-        &self,
-        i: usize,
-        channel: &str,
-        task: Option<&str>,
-        documents: &[Document],
-        cx: &mut Context<Self>,
-    ) -> Option<gpui::Div> {
-        if documents.is_empty() {
-            return None;
-        }
+    fn feed_line(&self, channel: &str, line: &Line, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let folder = self
-            .ws
-            .channel(channel)
-            .map(|c| c.folder.clone())
-            .unwrap_or_default();
-        let mut chips = div().flex().flex_wrap().gap(zpx(6.));
-        let open = self.document.as_ref().map(|v| v.read(cx).doc.clone());
-        for (j, doc) in documents.iter().enumerate() {
-            let shown = open.as_ref().is_some_and(|o| o.is(channel, &doc.path));
-            let (channel, task, rel) = (
-                channel.to_string(),
-                task.map(str::to_string),
-                doc.path.clone(),
-            );
-            let path = std::path::Path::new(&folder).join(&doc.path);
-            let tip = tilde(&path.to_string_lossy());
-            let name = if doc.title.is_empty() {
-                path.file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| doc.path.clone())
-            } else {
-                doc.title.clone()
-            };
-            chips = chips.child(
-                div()
-                    .id(SharedString::from(format!("doc-{i}-{j}")))
-                    .px(zpx(8.))
-                    .h(zpx(24.))
+        let key = line.id.as_str();
+        let id = |w: &str| SharedString::from(format!("{w}-{key}"));
+        match &line.kind {
+            LineKind::Time { text } => self.time_line(text).into_any_element(),
+            LineKind::You { text, to, files } => div()
+                .mt(zpx(2.))
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(zpx(4.))
+                .when(!text.is_empty() || !to.is_empty(), |d| {
+                    d.child(self.your_words(text, to))
+                })
+                .children(self.sent_files(key, channel, files, cx))
+                .into_any_element(),
+            LineKind::Say {
+                text,
+                question_id,
+                pinned,
+                artefacts,
+                turn,
+            } => {
+                let node = Node::Talk {
+                    channel: channel.to_string(),
+                    id: question_id.clone(),
+                };
+                let hover = id("say-hover");
+                let pin = (!question_id.is_empty()).then(|| {
+                    div()
+                        .flex_none()
+                        .when(!*pinned, |d| {
+                            d.opacity(0.).group_hover(hover.clone(), |s| s.opacity(1.))
+                        })
+                        .child(self.pin_button(id("pin"), node.clone(), *pinned, cx))
+                });
+                let block = div()
+                    .id(id("say"))
+                    .group(hover)
+                    .max_w(gpui::relative(0.86))
+                    .min_w_0()
+                    .mt(zpx(2.))
                     .flex()
-                    .items_center()
-                    .gap(zpx(4.))
-                    .rounded(zpx(6.))
-                    .border_1()
-                    .border_color(if shown { t.accent } else { t.border })
-                    .bg(t.bg)
-                    .text_xs()
-                    .text_color(t.text)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(t.hover))
-                    .tooltip(move |_, cx| {
-                        let s = tip.clone();
-                        cx.new(|_| Tip(s)).into()
+                    .flex_col()
+                    .items_start()
+                    .gap(zpx(6.))
+                    .when(!text.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .max_w_full()
+                                .flex()
+                                .items_end()
+                                .gap(zpx(4.))
+                                .child(self.agent_words(key, channel, text, cx).flex_shrink_1())
+                                .children(pin),
+                        )
                     })
-                    .child("📄")
-                    .child(name)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.open_document(channel.clone(), task.clone(), rel.clone(), window, cx);
-                    })),
-            );
+                    .children(
+                        self.artefact_list(key, artefacts, cx)
+                            .map(|l| l.min_w(zpx(340.))),
+                    )
+                    .when_some(turn.as_ref(), |d, turn| {
+                        d.child(
+                            self.card(true)
+                                .w(zpx(520.))
+                                .max_w_full()
+                                .child(self.turn_block("feed", turn, false, cx)),
+                        )
+                    });
+                let block = if question_id.is_empty() {
+                    block
+                } else {
+                    self.with_menu(block, node, cx)
+                };
+                div().flex().child(block).into_any_element()
+            }
+            LineKind::Thinking => div()
+                .flex()
+                .child(
+                    div()
+                        .px(zpx(13.))
+                        .py(zpx(9.))
+                        .rounded(zpx(14.))
+                        .rounded_bl(zpx(4.))
+                        .bg(t.surface)
+                        .flex()
+                        .gap(zpx(4.))
+                        .children(
+                            [0.35, 0.6, 0.85]
+                                .map(|a| div().size(zpx(5.)).rounded_full().bg(t.muted.opacity(a))),
+                        ),
+                )
+                .into_any_element(),
+            LineKind::Task { card } => self.task_card(channel, card, cx),
+            LineKind::Schedule {
+                schedule_id,
+                title,
+                detail,
+            } => self.schedule_card(key, schedule_id, title, detail, cx),
+            LineKind::Offer {
+                text,
+                channel_id,
+                channel_name,
+                settled,
+            } => {
+                let (chat, message) = (channel.to_string(), line.id.clone());
+                let (chat2, message2, to) = (chat.clone(), message.clone(), channel_id.clone());
+                let open = settled.is_empty() && !channel_id.is_empty();
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(zpx(4.))
+                    .child(
+                        self.agent_words(key, channel, text, cx)
+                            .max_w(gpui::relative(0.86))
+                            .when(open, |d| {
+                                d.child(
+                                    div()
+                                        .mt(zpx(9.))
+                                        .mb(zpx(3.))
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap(zpx(7.))
+                                        .child(self.button(
+                                            id("offer"),
+                                            format!("Do it in {channel_name}"),
+                                            Look::Main,
+                                            None,
+                                            cx,
+                                            move |this, _, _| {
+                                                this.take_offer(&chat2, &message2, &to)
+                                            },
+                                        ))
+                                        .child(self.button(
+                                            id("offer-other"),
+                                            "Another channel",
+                                            Look::Plain,
+                                            None,
+                                            cx,
+                                            move |this, _, _| {
+                                                this.pick_offer(chat.clone(), message.clone())
+                                            },
+                                        )),
+                                )
+                            }),
+                    )
+                    .when(!settled.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .pl(zpx(4.))
+                                .text_size(fs(12.))
+                                .text_color(t.faint)
+                                .child(settled.clone()),
+                        )
+                    })
+                    .into_any_element()
+            }
+            LineKind::Fresh {
+                text,
+                checkpoint_id,
+                see,
+            } => {
+                let (c, p) = (channel.to_string(), checkpoint_id.clone());
+                div()
+                    .mt(zpx(12.))
+                    .mb(zpx(8.))
+                    .pt(zpx(11.))
+                    .border_t_1()
+                    .border_color(t.border)
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(zpx(8.))
+                    .text_size(fs(12.5))
+                    .text_color(t.muted)
+                    .child(text.clone())
+                    .when(!checkpoint_id.is_empty(), |d| {
+                        d.child(self.link(id("go-back"), "Go back", cx, move |this, _, _| {
+                            this.ask_host(ClientMessage::GoBack {
+                                channel_id: c.clone(),
+                                checkpoint_id: p.clone(),
+                            })
+                        }))
+                    })
+                    .when(*see, |d| {
+                        d.child(self.link(id("see"), "See", cx, |this, _, _| {
+                            if this.side != Some(Side::Context) {
+                                this.toggle_side(Side::Context);
+                            }
+                        }))
+                    })
+                    .into_any_element()
+            }
+            LineKind::Quiet { text, task_id } => {
+                let task = task_id.clone();
+                div()
+                    .id(id("quiet"))
+                    .self_center()
+                    .max_w(gpui::relative(0.9))
+                    .text_size(fs(12.))
+                    .text_color(t.faint)
+                    .child(text.clone())
+                    .when(!task_id.is_empty(), |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.text_color(t.text))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.open_task(task.clone(), false, cx);
+                            }))
+                    })
+                    .into_any_element()
+            }
         }
-        Some(chips)
     }
 
-    /// An ask with its buttons: 🔐 an approval (the host's Approve, Approve for this task,
-    /// Decline) or ❓ a question whose options are rows, numbered for the keys 1 2 3, with the
-    /// suggested one marked.
-    pub(super) fn ask_block(
-        &self,
-        i: usize,
-        owner: &AskOwner,
-        ask: &Ask,
-        keys: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    pub(super) fn take_offer(&mut self, chat: &str, message: &str, channel: &str) {
+        self.ask_host(ClientMessage::TakeOffer {
+            chat_id: chat.into(),
+            message_id: message.into(),
+            channel_id: channel.into(),
+        });
+        self.show_channel(channel.into());
+    }
+
+    /// The box around a card. `waits`: its edge says that it waits on the person.
+    pub(super) fn card(&self, waits: bool) -> Div {
         let t = self.theme;
-        let icon = if ask.kind == AskKind::Approval {
-            "🔐"
-        } else {
-            "❓"
+        div()
+            .px(zpx(14.))
+            .pt(zpx(9.))
+            .pb(zpx(13.))
+            .rounded(zpx(14.))
+            .border_1()
+            .border_color(if waits {
+                mix(t.border, t.amber_line, 0.55)
+            } else {
+                t.border
+            })
+            .bg(t.card)
+    }
+
+    /// One task in the feed. It changes in place: at work, a question, stopped, or its result.
+    fn task_card(&self, channel: &str, c: &TaskCard, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let id = |w: &str| SharedString::from(format!("{w}-{}", c.task_id));
+        let node = Node::Task(c.task_id.clone());
+        let on = self.viewer.is_none() && self.side == Some(Side::Task(c.task_id.clone()));
+        let task = c.task_id.clone();
+        let open = move |this: &mut Self, cx: &mut Context<Self>| {
+            this.open_task(task.clone(), false, cx);
         };
-        let mut d = div().flex().flex_col().gap(zpx(8.)).child(
-            div()
+        let reply = {
+            let task = c.task_id.clone();
+            let el = div()
+                .id(id("reply-to"))
+                .size(zpx(26.))
                 .flex()
-                .gap(zpx(6.))
-                .child(div().flex_none().child(icon))
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(zpx(7.))
+                .cursor_pointer()
+                .hover(|s| s.bg(t.hover))
+                .child(icon("reply.svg", 15., t.faint))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.reply_to = Some(task.clone());
+                    this.focus_composer(window, cx);
+                    cx.notify();
+                }));
+            Self::tip(el, "Reply to this task")
+        };
+        if let Some(turn) = &c.turn {
+            let word = if turn.stopped { "Stopped" } else { "Needs you" };
+            let name = if c.title.is_empty() {
+                word.to_string()
+            } else {
+                c.title.clone()
+            };
+            let el = self
+                .card(!turn.stopped)
+                .id(id("task-card"))
+                .w(zpx(520.))
+                .max_w_full()
+                .when(on, |d| d.border_color(t.accent))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(5.))
+                        .text_size(fs(12.5))
+                        .text_color(t.muted)
+                        .child(state_mark(t, c.mark, self.emoji_on(cx), 12.5))
+                        .child(
+                            div()
+                                .id(id("task-name"))
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(t.text))
+                                .child(name)
+                                .on_click(
+                                    cx.listener(move |this, _: &ClickEvent, _, cx| open(this, cx)),
+                                ),
+                        )
+                        .child(reply),
+                )
+                .child(self.turn_block("feed", turn, false, cx));
+            return div()
+                .mt(zpx(3.))
+                .flex()
+                .child(self.with_menu(el, node, cx))
+                .into_any_element();
+        }
+        if matches!(c.mark, StateMark::Working | StateMark::InLine) {
+            let el = div()
+                .id(id("task-card"))
+                .mt(zpx(3.))
+                .w(zpx(440.))
+                .max_w_full()
+                .px(zpx(13.))
+                .py(zpx(10.))
+                .flex()
+                .items_center()
+                .gap(zpx(10.))
+                .rounded(zpx(14.))
+                .border_1()
+                .border_color(if on { t.accent } else { t.border })
+                .bg(t.card)
+                .text_size(fs(13.5))
+                .cursor_pointer()
+                .hover(|s| s.bg(t.hover))
+                .child(self.task_ring(c.progress, c.mark))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(ask.question.clone()),
-                ),
-        );
-        // The raw command or files stay behind "Show details ›", closed by default.
-        if !ask.detail.is_empty() {
-            let open = self.details_open.contains(&ask.id);
-            let aid = ask.id.clone();
-            d = d.child(div().flex().child(self.link(
-                SharedString::from(format!("ask-detail-{i}-{}", ask.id)),
-                if open {
-                    "Hide details"
-                } else {
-                    "Show details ›"
-                },
-                cx,
-                move |this, _, _| {
-                    if !this.details_open.remove(&aid) {
-                        this.details_open.insert(aid.clone());
-                    }
-                },
-            )));
-            if open {
-                d = d.child(
-                    div()
-                        .p(zpx(8.))
-                        .rounded(zpx(6.))
-                        .border_1()
-                        .border_color(t.border)
-                        .bg(t.bg)
-                        .text_xs()
-                        .font_family(mono())
-                        .text_color(t.text)
-                        .child(ask.detail.clone()),
-                );
-            }
-        }
-        if ask.kind == AskKind::Approval {
-            let mut row = div().flex().flex_wrap().gap(zpx(8.));
-            for (n, o) in ask.options.iter().enumerate() {
-                let (owner, aid, oid) = (owner.clone(), ask.id.clone(), o.id.clone());
-                let label = if keys && n < 3 {
-                    format!("{}  {}", n + 1, o.label)
-                } else {
-                    o.label.clone()
-                };
-                row = row.child(self.button(
-                    SharedString::from(format!("opt-{i}-{}", o.id)),
-                    label,
-                    o.style,
-                    cx,
-                    move |this, _, _| this.answer(&owner, &aid, &oid),
-                ));
-            }
-            d = d.child(row);
-        } else {
-            let mut rows = div().flex().flex_col().gap(zpx(6.));
-            for (n, o) in ask.options.iter().enumerate() {
-                let (owner, aid, oid) = (owner.clone(), ask.id.clone(), o.id.clone());
-                let suggested = o.style == OptionStyle::Primary;
-                rows = rows.child(
-                    div()
-                        .id(SharedString::from(format!("opt-{i}-{}", o.id)))
-                        .px(zpx(10.))
-                        .py(zpx(7.))
-                        .flex()
-                        .items_center()
-                        .gap(zpx(8.))
-                        .rounded(zpx(8.))
-                        .border_1()
-                        .border_color(if suggested { t.accent } else { t.border })
-                        .bg(t.bg)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(t.hover))
-                        .when(keys && n < 3, |d| {
-                            d.child(
-                                div()
-                                    .flex_none()
-                                    .w(zpx(18.))
-                                    .h(zpx(18.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(zpx(4.))
-                                    .border_1()
-                                    .border_color(t.border)
-                                    .text_xs()
-                                    .text_color(t.muted)
-                                    .child((n + 1).to_string()),
-                            )
+                        .when(!c.title.is_empty(), |d| {
+                            d.child(strong(c.title.clone()).font_weight(FontWeight::SEMIBOLD))
                         })
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(if o.style == OptionStyle::Danger {
-                                    t.red
-                                } else {
-                                    t.text
-                                })
-                                .child(o.label.clone()),
-                        )
-                        .when(suggested, |d| {
-                            d.child(
-                                div()
-                                    .flex_none()
-                                    .px(zpx(6.))
-                                    .rounded_full()
-                                    .bg(t.accent.opacity(0.15))
-                                    .text_xs()
-                                    .text_color(t.accent)
-                                    .child("Suggested"),
-                            )
-                        })
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.answer(&owner, &aid, &oid);
-                            cx.notify();
-                        })),
-                );
-            }
-            d = d.child(rows);
-        }
-        d
-    }
-
-    /// Resume and Restart for a stopped task.
-    pub(super) fn stop_buttons(
-        &self,
-        key: &str,
-        task: &Task,
-        restart_label: &'static str,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let (a, b) = (task.id.clone(), task.id.clone());
-        div()
-            .flex()
-            .gap(zpx(8.))
-            .child(self.button(
-                SharedString::from(format!("resume-{key}")),
-                "Resume",
-                OptionStyle::Primary,
-                cx,
-                move |this, _, _| this.send(ClientMessage::Resume { task_id: a.clone() }),
-            ))
-            .child(self.button(
-                SharedString::from(format!("restart-{key}")),
-                restart_label,
-                OptionStyle::Default,
-                cx,
-                move |this, _, _| this.send(ClientMessage::Restart { task_id: b.clone() }),
-            ))
-    }
-
-    /// The Active tray: the channel's live tasks as chips, above the composer.
-    fn render_tray(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let t = self.theme;
-        let channel = self.composer_channel()?;
-        let tasks = feed::active(&self.ws, &channel);
-        if tasks.is_empty() {
-            return None;
-        }
-        let mut row = div()
-            .id("tray")
-            .px(zpx(24.))
-            .pt(zpx(8.))
-            .flex()
-            .items_center()
-            .gap(zpx(6.))
-            .overflow_x_scroll()
-            .child(
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.muted)
-                    .child("Active"),
-            );
-        for (i, task) in tasks.iter().enumerate() {
-            let id = task.id.clone();
-            let label = state_label(task);
-            row = row.child(
-                div()
-                    .id(("tray-chip", i))
-                    .flex_none()
-                    .max_w(zpx(220.))
-                    .h(zpx(26.))
-                    .px(zpx(8.))
-                    .flex()
-                    .items_center()
-                    .gap(zpx(5.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(if self.task.as_ref() == Some(&task.id) {
-                        t.accent
-                    } else {
-                        t.border
-                    })
-                    .bg(t.surface)
-                    .text_xs()
-                    .text_color(t.text)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(t.hover))
-                    .tooltip(move |_, cx| {
-                        let s = label.to_string();
-                        cx.new(|_| Tip(s)).into()
-                    })
-                    .child(state_emoji(task.state))
-                    .child(div().min_w_0().truncate().child(task.title.clone()))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.open_task(id.clone(), false);
-                        cx.notify();
-                    })),
-            );
-        }
-        Some(row)
-    }
-
-    /// The composer: "↩ Replying to …" when an item's Reply was pressed, the field, the override
-    /// menu (hidden while replying), and Send.
-    fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme;
-        let offline = self.client_offline();
-        let reply_to = self
-            .reply_to
-            .as_ref()
-            .and_then(|id| self.ws.task(id))
-            .cloned();
-        let replying = reply_to.is_some();
-        let menu = self.mode_menu && !replying;
-        div().px(zpx(24.)).pb(zpx(12.)).pt(zpx(8.)).child(
-            self.drop_files(div(), Composer::Channel, cx)
-                .relative()
-                .flex()
-                .flex_col()
-                .gap(zpx(6.))
-                .px(zpx(12.))
-                .py(zpx(8.))
-                .rounded(zpx(10.))
-                .border_1()
-                .border_color(t.border)
-                .bg(t.surface)
-                .text_sm()
-                .text_color(t.text)
-                .when_some(reply_to, |d, task| {
+                                .truncate()
+                                .when(!c.title.is_empty(), |d| d.text_color(t.muted))
+                                .child(c.line.clone()),
+                        ),
+                )
+                .when(c.mark == StateMark::Working, |d| {
                     d.child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(zpx(6.))
-                            .text_xs()
-                            .text_color(t.muted)
-                            .child("↩ Replying to")
-                            .child(state_emoji(task.state))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t.text)
-                                    .child(task.title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .id("reply-clear")
-                                    .px(zpx(4.))
-                                    .cursor_pointer()
-                                    .hover(|s| s.text_color(t.text))
-                                    .child("✕")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.reply_to = None;
-                                        cx.notify();
-                                    })),
-                            ),
+                            .flex_none()
+                            .text_size(fs(12.))
+                            .text_color(t.faint)
+                            .child(c.progress.short()),
                     )
                 })
-                .children(self.picked_row(Composer::Channel, cx))
-                .child(self.composer.clone())
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(zpx(8.))
-                        .child(self.attach_button(Composer::Channel, cx))
-                        .when(!replying, |d| {
-                            d.child(
-                                div()
-                                    .id("mode")
-                                    .h(zpx(26.))
-                                    .px(zpx(8.))
-                                    .flex()
-                                    .items_center()
-                                    .gap(zpx(4.))
-                                    .rounded(zpx(6.))
-                                    .text_xs()
-                                    .text_color(if self.mode == AskMode::Auto {
-                                        t.muted
-                                    } else {
-                                        t.accent
-                                    })
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(t.hover))
-                                    .child(mode_label(self.mode))
-                                    .child("▾")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.mode_menu = !this.mode_menu;
-                                        cx.notify();
-                                    })),
-                            )
-                        })
-                        .child(div().flex_1())
-                        .child(div().text_xs().text_color(t.muted).child("Enter to send"))
-                        .child(self.button(
-                            "send",
-                            if offline { "Offline" } else { "Send" },
-                            OptionStyle::Primary,
-                            cx,
-                            |this, _, cx| this.send_ask(cx),
-                        )),
-                )
-                .when(menu, |d| d.child(self.mode_menu_box(cx))),
-        )
-    }
-
-    /// The override menu, above the composer's bar.
-    fn mode_menu_box(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme;
-        let mut menu = div()
-            .absolute()
-            .bottom(zpx(44.))
-            .left(zpx(8.))
-            .w(zpx(220.))
-            .py(zpx(4.))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| open(this, cx)));
+            return div()
+                .flex()
+                .child(self.with_menu(el, node, cx))
+                .into_any_element();
+        }
+        // Done: its result, with what it made.
+        let hover = id("task-hover");
+        let el = div()
+            .id(id("task-card"))
+            .group(hover.clone())
+            .mt(zpx(3.))
+            .max_w(gpui::relative(0.86))
+            .min_w_0()
             .flex()
             .flex_col()
-            .rounded(zpx(8.))
-            .border_1()
-            .border_color(t.border)
-            .bg(t.surface)
-            .shadow_lg();
-        for (i, (mode, label)) in MODES.iter().enumerate() {
-            let mode = *mode;
-            let on = mode == self.mode;
-            menu = menu.child(
+            .items_start()
+            .gap(zpx(6.))
+            .child(
                 div()
-                    .id(("mode-row", i))
-                    .mx(zpx(4.))
-                    .px(zpx(8.))
-                    .h(zpx(30.))
+                    .max_w_full()
+                    .flex()
+                    .items_end()
+                    .gap(zpx(2.))
+                    .child(
+                        div()
+                            .id(id("task-result"))
+                            .flex_shrink_1()
+                            .min_w_0()
+                            .px(zpx(12.))
+                            .py(zpx(8.))
+                            .rounded(zpx(14.))
+                            .rounded_bl(zpx(4.))
+                            .border_1()
+                            .border_color(if on { t.accent } else { t.surface })
+                            .bg(t.surface)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(t.hover))
+                            .when(!c.title.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .text_size(fs(13.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(c.title.clone()),
+                                )
+                            })
+                            .child(self.rich_text(&c.task_id, channel, &c.line, cx))
+                            .on_click(
+                                cx.listener(move |this, _: &ClickEvent, _, cx| open(this, cx)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .when(!c.pinned, |d| {
+                                d.opacity(0.).group_hover(hover, |s| s.opacity(1.))
+                            })
+                            .child(self.pin_button(id("task-pin"), node.clone(), c.pinned, cx))
+                            .child(reply),
+                    ),
+            )
+            .children(
+                self.artefact_list(&c.task_id, &c.artefacts, cx)
+                    .map(|l| l.w(zpx(460.)).max_w_full()),
+            );
+        div()
+            .flex()
+            .child(self.with_menu(el, node, cx))
+            .into_any_element()
+    }
+
+    // ---- the box ----------------------------------------------------------------------------
+
+    /// On the places the box opens Ask or find.
+    fn ask_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        div()
+            .flex_none()
+            .px(zpx(16.))
+            .pt(zpx(8.))
+            .pb(zpx(14.))
+            .child(
+                div()
+                    .id("ask-bar")
+                    .w_full()
+                    .max_w(zpx(COLUMN))
+                    .mx_auto()
+                    .h(zpx(42.))
+                    .px(zpx(14.))
                     .flex()
                     .items_center()
-                    .gap(zpx(8.))
-                    .rounded(zpx(6.))
-                    .text_sm()
-                    .text_color(t.text)
+                    .gap(zpx(9.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.card)
+                    .text_size(fs(14.))
+                    .text_color(t.muted)
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(t.accent))
+                    .child(icon("find.svg", 18., t.muted))
+                    .child(div().flex_1().child("Ask, find or schedule"))
+                    .child(key_cap(t, key("⌘K"), t.faint))
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| this.ask_open(window, cx)),
+                    ),
+            )
+    }
+
+    /// A round button in the box.
+    fn box_button(&self, id: &'static str, name: &'static str, on: bool) -> Stateful<Div> {
+        let t = self.theme;
+        div()
+            .id(id)
+            .size(zpx(30.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .cursor_pointer()
+            .hover(|s| s.bg(t.hover))
+            .child(icon(name, 17., if on { t.accent } else { t.muted }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    }
+
+    fn send_button(
+        &self,
+        id: &'static str,
+        name: &'static str,
+        tip: &'static str,
+    ) -> Stateful<Div> {
+        let t = self.theme;
+        let el = div()
+            .id(id)
+            .size(zpx(30.))
+            .ml(zpx(2.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(t.accent)
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.9))
+            .when(self.offline(), |d| d.opacity(0.45))
+            .child(icon(name, 15., t.on_accent))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        Self::tip(el, if self.offline() { "Offline" } else { tip })
+    }
+
+    /// The rounded frame of a box, with its field between the buttons.
+    fn box_frame(&self, field: &gpui::Entity<crate::field::Field>, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let focus = field.clone();
+        div()
+            .w_full()
+            .px(zpx(5.))
+            .py(zpx(5.))
+            .flex()
+            .items_end()
+            .gap(zpx(2.))
+            .rounded(zpx(21.))
+            .border_1()
+            .border_color(t.border)
+            .bg(t.card)
+            .text_size(fs(14.))
+            .line_height(zpx(20.))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |_, _, window, cx| {
+                    let f = gpui::Focusable::focus_handle(&focus, cx);
+                    window.focus(&f, cx);
+                }),
+            )
+    }
+
+    fn field_in_box(&self, field: &gpui::Entity<crate::field::Field>) -> Div {
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h(zpx(30.))
+            .max_h(zpx(160.))
+            .overflow_hidden()
+            .px(zpx(4.))
+            .py(zpx(5.))
+            .child(field.clone())
+    }
+
+    /// Something chosen for the next words, over the box: a click on × takes it back.
+    fn choice_chip(
+        &self,
+        id: &'static str,
+        accent: bool,
+        cx: &mut Context<Self>,
+        undo: impl Fn(&mut Self) + 'static,
+        body: impl IntoElement,
+    ) -> Div {
+        let t = self.theme;
+        div()
+            .h(zpx(28.))
+            .pl(zpx(11.))
+            .pr(zpx(6.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(zpx(6.))
+            .rounded_full()
+            .border_1()
+            .text_size(fs(12.))
+            .map(|d| {
+                if accent {
+                    d.border_color(t.selection)
+                        .bg(t.selection)
+                        .text_color(t.accent)
+                        .font_weight(FontWeight::SEMIBOLD)
+                } else {
+                    d.border_color(t.border).bg(t.bg)
+                }
+            })
+            .child(body)
+            .child(
+                div()
+                    .id(id)
+                    .size(zpx(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
                     .cursor_pointer()
                     .hover(|s| s.bg(t.hover))
-                    .child(div().w(zpx(12.)).text_color(t.accent).child(if on {
-                        "✓"
-                    } else {
-                        ""
-                    }))
-                    .child(*label)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.mode = mode;
-                        this.mode_menu = false;
-                        let f = this.composer.focus_handle(cx);
-                        window.focus(&f, cx);
+                    .child(icon("close.svg", 13., t.muted))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        undo(this);
                         cx.notify();
                     })),
+            )
+    }
+
+    /// The box of a channel or a chat, and of a new chat.
+    fn main_box_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let chat = self.box_is_chat();
+        let time = self.box_time(cx);
+        let to = self
+            .reply_to
+            .as_ref()
+            .and_then(|r| self.ws.task(r))
+            .map(|t| t.title.clone());
+        let mut over: Vec<AnyElement> = Vec::new();
+        if let Some(to) = &to {
+            over.push(
+                self.choice_chip(
+                    "reply-clear",
+                    false,
+                    cx,
+                    |this| this.reply_to = None,
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .gap(zpx(4.))
+                        .child(div().text_color(t.muted).child("To:"))
+                        .child(strong(to.clone())),
+                )
+                .into_any_element(),
             );
         }
-        menu
+        if let Some(rule) = time {
+            let words = when::rule_label(rule, self.now(), &self.zone);
+            over.push(
+                self.choice_chip(
+                    "send-now",
+                    true,
+                    cx,
+                    |this| {
+                        this.when.insert(this.composer_of.clone(), super::When::Now);
+                    },
+                    div()
+                        .id("time-chosen")
+                        .flex()
+                        .items_center()
+                        .gap(zpx(6.))
+                        .cursor_pointer()
+                        .child(icon("clock-l.svg", 14., t.accent))
+                        .child(words)
+                        .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
+                            this.open_when_menu(e.position(), cx);
+                        })),
+                )
+                .into_any_element(),
+            );
+        } else if !chat && to.is_none() && self.mode != AskMode::Auto {
+            over.push(
+                self.choice_chip(
+                    "mode-clear",
+                    false,
+                    cx,
+                    |this| this.mode = AskMode::Auto,
+                    mode_label(self.mode),
+                )
+                .into_any_element(),
+            );
+        }
+        let plus = self
+            .box_button("plus", "plus.svg", false)
+            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                if chat {
+                    this.pick_files(Composer::Channel, cx);
+                } else {
+                    this.open_plus_menu(e.position(), cx);
+                }
+            }));
+        let plus = Self::tip(
+            plus,
+            if chat {
+                "Attach a file"
+            } else {
+                "Attach, or choose who decides"
+            },
+        );
+        let clock = (!chat && to.is_none()).then(|| {
+            Self::tip(
+                self.box_button("schedule-it", "clock-l.svg", time.is_some())
+                    .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
+                        this.open_when_menu(e.position(), cx);
+                    })),
+                "Schedule",
+            )
+        });
+        let (send_icon, send_tip) = if time.is_some() {
+            ("check-l.svg", "Schedule it")
+        } else {
+            ("send.svg", "Send")
+        };
+        div()
+            .flex_none()
+            .px(zpx(16.))
+            .pt(zpx(8.))
+            .pb(zpx(14.))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(zpx(COLUMN))
+                    .mx_auto()
+                    .flex()
+                    .flex_col()
+                    .gap(zpx(7.))
+                    .when(!over.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .mx(zpx(4.))
+                                .flex()
+                                .flex_wrap()
+                                .gap(zpx(6.))
+                                .children(over),
+                        )
+                    })
+                    .children(self.picked_row(Composer::Channel, cx))
+                    .child(
+                        self.drop_files(
+                            self.box_frame(&self.composer, cx)
+                                .child(plus)
+                                .child(self.field_in_box(&self.composer))
+                                .children(clock)
+                                .child(self.send_button("send", send_icon, send_tip).on_click(
+                                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.send_ask(window, cx)
+                                    }),
+                                )),
+                            Composer::Channel,
+                            cx,
+                        ),
+                    ),
+            )
+    }
+
+    /// The box under a task or an artefact.
+    pub(super) fn side_box_view(&self, wide: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let files = self.viewer.is_none();
+        let frame = self
+            .box_frame(&self.reply, cx)
+            .child(div().w(zpx(8.)).flex_none())
+            .child(self.field_in_box(&self.reply))
+            .child(
+                self.send_button("send-reply", "send.svg", "Send")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send_reply(cx))),
+            );
+        div()
+            .flex_none()
+            .px(zpx(16.))
+            .pt(zpx(8.))
+            .pb(zpx(14.))
+            .child(
+                div()
+                    .w_full()
+                    .when(wide, |d| d.max_w(zpx(COLUMN)).mx_auto())
+                    .flex()
+                    .flex_col()
+                    .gap(zpx(7.))
+                    .when(files, |d| d.children(self.picked_row(Composer::Task, cx)))
+                    .child(if files {
+                        self.drop_files(frame, Composer::Task, cx)
+                    } else {
+                        frame
+                    }),
+            )
+    }
+
+    /// What was said about the open artefact, over its box.
+    pub(super) fn artefact_talk(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.theme;
+        let channel = self.ws.artefact(id)?.channel_id.clone();
+        let lines = feed::artefact_talk(&self.ws, id);
+        if lines.is_empty() {
+            return None;
+        }
+        let rows: Vec<AnyElement> = lines
+            .iter()
+            .map(|l| self.feed_line(&channel, l, cx))
+            .collect();
+        Some(
+            div()
+                .id("artefact-talk")
+                .flex_none()
+                .max_h(zpx(200.))
+                .overflow_y_scroll()
+                .px(zpx(16.))
+                .pt(zpx(10.))
+                .border_t_1()
+                .border_color(t.border)
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(zpx(COLUMN))
+                        .mx_auto()
+                        .flex()
+                        .flex_col()
+                        .gap(zpx(5.))
+                        .children(rows),
+                )
+                .into_any_element(),
+        )
     }
 }

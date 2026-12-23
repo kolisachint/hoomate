@@ -80,7 +80,7 @@ pub struct DeviceSettings {
     pub notify: Notify,
     /// Settings › General › On open, show: an index into `hoomate_core::choices::OPEN_TO`.
     pub open_to: usize,
-    /// The channel shown last, for "Last channel".
+    /// The channel shown last, for "Where you were".
     pub last_channel: Option<String>,
     /// The sidebar's width as the person dragged it; none: `hoomate_core::panes::SIDEBAR`'s.
     pub sidebar_width: Option<u16>,
@@ -100,7 +100,7 @@ impl Default for DeviceSettings {
             density: Density::Comfortable,
             text_size: TextSize::Default,
             notify: Notify::default(),
-            open_to: 1,
+            open_to: 0,
             last_channel: None,
             sidebar_width: None,
             pane_width: None,

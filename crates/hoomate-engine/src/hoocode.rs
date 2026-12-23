@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 use crate::appserver::{Connection, Incoming};
 use crate::{
     APPROVE, APPROVE_TASK, DECLINE, Engine, EngineError, EngineEvent, REOPEN_FAILED, Role,
-    TaskBrief, approval_options, channel_tools,
+    TaskBrief, approval_options, channel_tools, chat_tools,
 };
 
 /// An ask the person has not answered yet.
@@ -669,13 +669,19 @@ impl HoocodeEngine {
         let mut limits = session_params(brief, self.supports_once());
         // hoocode keeps a session's instructions in memory only, so they go with every resume too.
         limits["developerInstructions"] = json!(instructions(brief));
-        if brief.role == Role::Coordinator
+        // A chat's agent writes in its own folder, and the host declines anything more it asks.
+        let tools = match brief.role {
+            Role::Worker => None,
+            Role::Coordinator => Some((channel_tools(), "read-only")),
+            Role::Chat => Some((chat_tools(), "workspace-write")),
+        };
+        if let Some((tools, sandbox)) = tools
             && let Some(o) = limits.as_object_mut()
         {
             o.extend(
                 json!({
-                    "dynamicTools": channel_tools(),
-                    "sandbox": "read-only",
+                    "dynamicTools": tools,
+                    "sandbox": sandbox,
                     "approvalPolicy": "on-request",
                 })
                 .as_object()
@@ -784,14 +790,18 @@ fn instructions(brief: &TaskBrief) -> String {
     // for a few plain sentences, and more words there pulled it away from starting tasks.
     let mut base = match brief.role {
         Role::Worker => format!("{} {SHORT_REPLY}", role_instructions(brief)),
-        Role::Coordinator => role_instructions(brief),
+        Role::Coordinator | Role::Chat => role_instructions(brief),
     };
     if brief.settings.post == PostToChannel::ResultsAndAsks {
         let line = match brief.role {
             Role::Worker => FINAL_ANSWER,
             Role::Coordinator => FINAL_ANSWER_CHANNEL,
+            // A chat may well be about code: its words stay as they are.
+            Role::Chat => "",
         };
-        base = format!("{base} {line}");
+        if !line.is_empty() {
+            base = format!("{base} {line}");
+        }
     }
     match brief.settings.approvals.always_ask.instruction() {
         Some(line) if brief.role == Role::Worker => format!("{base} {line}"),
@@ -884,6 +894,18 @@ fn role_instructions(brief: &TaskBrief) -> String {
              another folder than this channel's, give task_start that folder's absolute path and \
              write absolute paths in the brief.",
             brief.title, brief.folder
+        ),
+        Role::Chat => format!(
+            "You are hoomate in a chat with the person. A chat is a plain conversation: you answer, \
+             and you write files when the person wants something to keep. Your folder is {}: write \
+             files there and nowhere else. Answer in a few plain sentences. When the answer is \
+             long, or the person asks for a document, a page, a table or a plan, write it to a \
+             file with a short clear name (.md for text, .html for a page, .csv for a table), say \
+             so in one sentence, and do not repeat what is in it: the person opens it from the \
+             chat. To change a file, change it under the same name. When the person wants \
+             something done that is more than that, call offer_channel and end your turn. Ask \
+             questions in your answer, in words, not with a question tool.",
+            brief.folder
         ),
     }
 }

@@ -1,6 +1,8 @@
 //! A document the person opened in the viewer (a result file in a channel's folder): its name
 //! and where its text stands. Both apps keep one of these for the open viewer.
 
+use crate::artefacts::{FileKind, rows_as_markdown, table_as_markdown};
+
 /// Where an opened document stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DocState {
@@ -71,6 +73,54 @@ pub fn is_markdown(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_page_opened_outside_has_its_scripts_off() {
+        let p =
+            super::page_without_scripts("<!DOCTYPE html><html lang=\"en\"><HEAD><title>A</title>");
+        assert!(p.starts_with("<!DOCTYPE html><meta http-equiv"), "{p}");
+        assert!(p.ends_with("<title>A</title>"));
+        assert!(super::page_without_scripts("<p>Hi</p>").starts_with("<meta"));
+        // Nothing in the page comes before it, nor hides it.
+        for page in [
+            "<!-- <head> --><script>go()</script>",
+            "\n<script>go()</script><head></head>",
+            "<!--><script>go()</script><!doctype html>-->",
+        ] {
+            let p = super::page_without_scripts(page);
+            assert!(p.trim_start().starts_with("<meta"), "{p}");
+        }
+        // On a phone, as wide as the screen; a page that says how wide it is keeps that.
+        let phone = super::page_for_phone("<!doctype html><title>A</title>");
+        assert!(
+            phone.starts_with("<!doctype html><meta name=\"viewport\""),
+            "{phone}"
+        );
+        assert!(phone.contains("script-src 'none'"));
+        let own = "<head><meta name=\"viewport\" content=\"width=600\">";
+        assert_eq!(super::page_for_phone(own).matches("viewport").count(), 1);
+    }
+
+    #[test]
+    fn a_table_in_a_page_stays_a_table() {
+        let html = "<h1>Beds</h1><table class=\"x\"><thead><tr><th>Bed</th><th>What</th></tr>\
+                    </thead><tr><td>1</td><td><p>Peas | <b>beans</b></p></td></tr></table><p>End</p>";
+        assert_eq!(
+            super::html_as_markdown(html),
+            "# Beds\n\n| Bed | What |\n| ---: | --- |\n| 1 | Peas \\| **beans** |\n\nEnd\n"
+        );
+        let layout = "<table><tr><td><table><tr><td>In</td></tr></table></td></tr></table>";
+        assert_eq!(super::html_as_markdown(layout), "In\n");
+    }
+
+    #[test]
+    fn a_table_reads_as_a_page() {
+        assert!(super::reads_as_page("costs.csv") && super::reads_as_page("a/b.tsv"));
+        assert_eq!(
+            super::text_to_show("costs.csv", "Item,Price\nSeed,4\n"),
+            "| Item | Price |\n| --- | ---: |\n| Seed | 4 |\n"
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -102,17 +152,67 @@ pub fn is_html(path: &str) -> bool {
     name.ends_with(".html") || name.ends_with(".htm")
 }
 
-/// True for a file the reader draws as a page (Markdown, or HTML turned into Markdown); other
-/// text shows as its source.
-pub fn reads_as_page(path: &str) -> bool {
-    is_markdown(path) || is_html(path)
+/// An HTML page with its scripts off, for opening it outside the app: the page says so itself,
+/// first thing in its head.
+pub fn page_without_scripts(html: &str) -> String {
+    in_head(
+        html,
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'\">",
+    )
 }
 
+/// An HTML page for a phone's web view: its scripts off, and as wide as the screen unless the page
+/// says how wide it is.
+pub fn page_for_phone(html: &str) -> String {
+    let page = page_without_scripts(html);
+    if html.to_ascii_lowercase().contains("name=\"viewport\"") {
+        return page;
+    }
+    in_head(
+        &page,
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
+    )
+}
+
+/// Puts a line before anything the page holds, right after its doctype. The browser makes the head
+/// around it. Further down, a script could run before a policy, or a comment could swallow it.
+fn in_head(html: &str, line: &str) -> String {
+    let start = html.len()
+        - html
+            .trim_start_matches([' ', '\t', '\r', '\n', '\u{feff}'])
+            .len();
+    let doctype = html[start..]
+        .get(..9)
+        .is_some_and(|d| d.eq_ignore_ascii_case("<!doctype"));
+    let at = match html[start..].find('>') {
+        Some(end) if doctype => start + end + 1,
+        _ => start,
+    };
+    format!("{}{line}{}", &html[..at], &html[at..])
+}
+
+/// True for a file of rows: `.csv` and `.tsv`.
+pub fn is_table(path: &str) -> bool {
+    FileKind::of(path) == FileKind::Table
+}
+
+/// True for a file the reader draws as a page (Markdown, or HTML or a table turned into
+/// Markdown); other text shows as its source.
+pub fn reads_as_page(path: &str) -> bool {
+    is_markdown(path) || is_html(path) || is_table(path)
+}
+
+/// The most rows of a table the reader draws.
+const TABLE_ROWS: usize = 500;
+
 /// The text the reader shows for a file: an HTML page as Markdown (headings, paragraphs, lists,
-/// links, bold and code kept; scripts, styles and other tags left out), any other file as it is.
+/// links, bold and code kept; scripts, styles and other tags left out), a table as a Markdown
+/// table, any other file as it is.
 pub fn text_to_show(path: &str, text: &str) -> String {
     if is_html(path) {
         html_as_markdown(text)
+    } else if is_table(path) {
+        table_as_markdown(path, text, TABLE_ROWS)
     } else {
         text.to_string()
     }
@@ -167,6 +267,12 @@ pub fn html_as_markdown(html: &str) -> String {
                 if !body.ends_with('/') {
                     rest = past_end_tag(rest, &name);
                 }
+            }
+            ("table", false) if let Some((rows, after)) = table_rows(rest) => {
+                block(&mut out);
+                out.push_str(&rows_as_markdown(&rows));
+                block(&mut out);
+                rest = after;
             }
             ("p" | "div", false) if list_depth > 0 => {
                 if !(out.ends_with("- ") || out.ends_with(". ")) {
@@ -279,6 +385,53 @@ pub fn html_as_markdown(html: &str) -> String {
     tidy.trim_end().to_string() + "\n"
 }
 
+/// The rows of the table that `html` starts in (after its `<table>`), and what follows it.
+/// Nothing for a table that lays out the page: one with another table in it, or a single cell.
+fn table_rows(html: &str) -> Option<(Vec<Vec<String>>, &str)> {
+    let low = html.to_ascii_lowercase();
+    let end = low.find("</table")?;
+    if low[..end].contains("<table") {
+        return None;
+    }
+    let after = html[end..].find('>').map_or("", |gt| &html[end + gt + 1..]);
+    /// Where each `<tr>` (or `<td>` and `<th>`) starts.
+    fn starts(low: &str, names: &[&str]) -> Vec<usize> {
+        low.match_indices('<')
+            .filter(|(at, _)| {
+                names.iter().any(|n| {
+                    low[at + 1..].strip_prefix(n).is_some_and(|r| {
+                        r.starts_with(|c: char| c == '>' || c.is_ascii_whitespace())
+                    })
+                })
+            })
+            .map(|(at, _)| at)
+            .collect()
+    }
+    let pieces = |from: usize, to: usize, names: &[&str]| -> Vec<(usize, usize)> {
+        let at: Vec<usize> = starts(&low[from..to], names)
+            .iter()
+            .map(|a| a + from)
+            .collect();
+        let ends = at.iter().skip(1).copied().chain([to]).collect::<Vec<_>>();
+        at.into_iter().zip(ends).collect()
+    };
+    let rows: Vec<Vec<String>> = pieces(0, end, &["tr"])
+        .into_iter()
+        .map(|(from, to)| {
+            pieces(from, to, &["td", "th"])
+                .into_iter()
+                .map(|(from, to)| {
+                    let words = html_as_markdown(&html[from..to]);
+                    words.split_whitespace().collect::<Vec<_>>().join(" ")
+                })
+                .collect()
+        })
+        .filter(|r: &Vec<String>| !r.is_empty())
+        .collect();
+    let cells = rows.iter().map(Vec::len).max()?;
+    (cells > 1).then_some((rows, after))
+}
+
 /// Ends the paragraph: a blank line after what came before.
 fn block(out: &mut String) {
     let trimmed = out.trim_end_matches([' ', '\t']).len();
@@ -365,7 +518,7 @@ mod html_tests {
     fn only_html_is_turned_into_markdown() {
         assert!(is_html("out/report.HTML"));
         assert!(reads_as_page("notes.md") && reads_as_page("page.htm"));
-        assert!(!reads_as_page("data.csv"));
+        assert!(reads_as_page("data.csv"), "a table is a page too");
         assert_eq!(text_to_show("a.txt", "<b>x</b>"), "<b>x</b>");
         assert_eq!(text_to_show("a.html", "<b>x</b>"), "**x**\n");
     }

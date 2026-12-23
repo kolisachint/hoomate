@@ -56,7 +56,6 @@ impl Host {
         done.err()
     }
 
-    /// A group that takes channels: it exists and is not archived.
     /// A refusal when `m` would start or wake work in an archived channel. An archived channel
     /// keeps its history; Settings › Channels restores it.
     pub(super) fn archived_target(&self, m: &ClientMessage) -> Option<String> {
@@ -71,20 +70,26 @@ impl Host {
             | ClientMessage::Restart { task_id: t }
             | ClientMessage::Reopen { task_id: t } => ws.task(t)?.channel_id.clone(),
             ClientMessage::Ask { channel_id, .. }
-            | ClientMessage::AnswerChannel { channel_id, .. } => channel_id.clone(),
+            | ClientMessage::AnswerChannel { channel_id, .. }
+            | ClientMessage::StartFresh { channel_id }
+            | ClientMessage::GoBack { channel_id, .. }
+            | ClientMessage::AddArtefacts { channel_id, .. } => channel_id.clone(),
             _ => return None,
         };
         let c = ws.channel(&channel_id)?;
-        (!ws.is_live(&channel_id)).then(|| {
-            format!(
-                "{} is archived. Restore it in Settings › Channels first.",
-                c.name
-            )
+        let place = if c.chat {
+            "Chat"
+        } else {
+            "Settings › Channels"
+        };
+        (!ws.is_live(&channel_id)).then(|| match c.deleted_at {
+            Some(_) => format!("{} was deleted.", c.name),
+            None => format!("{} is archived. Restore it in {place} first.", c.name),
         })
     }
 
     /// A group that takes channels: it exists and is not archived.
-    fn group_or_refuse(&self, group_id: &str) -> Result<Group, String> {
+    pub(super) fn group_or_refuse(&self, group_id: &str) -> Result<Group, String> {
         let g = self.store.ws.group(group_id).cloned().ok_or_else(|| {
             "That group is gone. It may have changed on another device.".to_string()
         })?;
@@ -98,13 +103,16 @@ impl Host {
         let c = self.store.ws.channel(channel_id).cloned().ok_or_else(|| {
             "That channel is gone. It may have changed on another device.".to_string()
         })?;
+        if c.chat {
+            return Err("A chat is in no group.".into());
+        }
         if c.home {
-            return Err("Home stays where it is.".into());
+            return Err("General stays where it is.".into());
         }
         Ok(c)
     }
 
-    fn channel_name_free(&self, group_id: &str, name: &str, except: &str) -> Done {
+    pub(super) fn channel_name_free(&self, group_id: &str, name: &str, except: &str) -> Done {
         let taken = self
             .store
             .ws
@@ -186,16 +194,21 @@ impl Host {
         self.say(
             Place::Channel(id),
             Author::Coordinator,
-            "Tell me what you want done here. Tasks work in this channel's own folder; Channel settings shows where it is.",
+            "Tell me what you want done here. Work happens in this channel's own folder, which its settings show.",
             None,
         );
         Ok(())
     }
 
-    /// A folder for a new channel that no other channel uses. A renamed channel keeps its
-    /// folder, so a new channel with its old name gets `-2`.
-    fn free_folder(&self, name: &str) -> String {
-        let used = |f: &str| self.store.ws.channels.iter().any(|c| c.folder == f);
+    /// A folder for a new channel that no other channel uses and that holds nothing: a renamed
+    /// channel keeps its folder, and a deleted one leaves its artefacts. The next one gets `-2`.
+    pub(super) fn free_folder(&self, name: &str) -> String {
+        let used = |f: &str| {
+            let ws = &self.store.ws;
+            ws.channels.iter().any(|c| c.folder == f)
+                || ws.artefacts.iter().any(|a| a.folder == f)
+                || std::fs::read_dir(f).is_ok_and(|mut d| d.next().is_some())
+        };
         let name = match (1..)
             .map(|n| match n {
                 1 => name.to_string(),

@@ -1,6 +1,6 @@
 [package]
 name = "hoomate-core"
-description = "The client core shared by the desktop and iOS apps: the workspace a client holds, the sidebar rows both apps draw and their keyboard moves (no window, no network)"
+description = "What both apps say and allow: the workspace a client holds, every page worked out as data, the menus, times and words (no window, no network)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,8 @@ repository.workspace = true
 
 [dependencies]
 hoomate-protocol.workspace = true
+# Local time: when a schedule runs, and the times people type.
+jiff = "0.2.46"
 
 [lints]
 workspace = true

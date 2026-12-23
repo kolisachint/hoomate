@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed: hoomate v9.2, on the desktop and the iPhone (2026-12-23)
+- **Update the host, the desktop app and the iPhone app together.** They speak a new version of the
+  protocol. Your groups, channels, tasks and files stay.
+- Both apps have the same places in the same order: Home, Chat, Channels, Artefacts. The desktop
+  has Scheduled in its sidebar; on the iPhone it is on Home.
+- Home shows what waits for you with its answer buttons, what is new, what works now, what runs
+  next, and what was decided. The old Home channel is now called General.
+- On the iPhone the bar at the top is gone. A bar at the bottom has the places; on a page it has
+  Back, what is open, and its options. The round button is Now: what your agents are doing.
+
+### Added: chats, artefacts, schedules and contexts (2026-12-23)
+- **Chat**: ask anything without a channel, and get an answer or an artefact. A chat can become a
+  channel, and archives itself after a month without a message (Settings, Agents).
+- **Artefacts**: every document, table, page and picture your agents made or you added, by day or by
+  channel. Each opens at full size. Ask about it, or ask for a change. Rename, move and remove act on
+  the real file, links to it follow, and a removed one can be put back.
+- **Schedules**: write a time in a channel ("every weekday at 7, make a tech digest"), or use the
+  clock. Each run is a task whose result is waiting for you.
+- **Context**: see what an agent remembers. Start fresh in one tap; pinned things stay, and
+  checkpoints take you back.
+- **One box**: Cmd K on the desktop and the pill over the bar on the iPhone ask, find and schedule.
+- **Undo** for what you delete, remove, archive or start fresh.
+- A new result stays marked until you have looked at it.
+- Agents' words show their bold text, lists and links in every bubble.
+- CLI: `hoomate chat` starts a chat and `hoomate add` adds files as artefacts.
+
 ### Fixed: review fixes for the core, the desktop and the iPhone (2026-12-17)
 - A task's earlier plans are no longer repeated each time its session reopens.
 - Dropping a folder on a composer says "Folders can't be attached." instead of adding it.

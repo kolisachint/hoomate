@@ -12,8 +12,10 @@ use hoomate_protocol::{Change, Snapshot};
 use serde::{Deserialize, Serialize};
 
 /// The state.json format this hoomate writes. Format 1 (v0.1) is read and brought up to date:
-/// its done tasks are closed, since v0.1 had no open done tasks.
-pub const FORMAT: u32 = 2;
+/// its done tasks are closed, since v0.1 had no open done tasks. State from before format 3
+/// (v0.1.18 and older) has no artefacts, contexts or schedules: the host makes them from the
+/// messages when it starts ([`Store::before_artefacts`]).
+pub const FORMAT: u32 = 3;
 
 /// The most messages kept per channel feed or task thread.
 pub const KEEP: usize = 2000;
@@ -34,6 +36,8 @@ pub struct Store {
     path: Option<PathBuf>,
     outbox: Vec<(u64, Change)>,
     dirty: bool,
+    /// The file was from before format 3, and the host has not brought it up to date yet.
+    pub before_artefacts: bool,
 }
 
 impl Store {
@@ -45,6 +49,7 @@ impl Store {
             path: None,
             outbox: Vec::new(),
             dirty: false,
+            before_artefacts: false,
         }
     }
 
@@ -75,6 +80,7 @@ impl Store {
                     }
                     s.dirty = true;
                 }
+                s.before_artefacts = saved.format < 3;
                 s.ws = Workspace::from_snapshot(saved.rev, saved.snapshot);
                 s.next_id = saved.next_id.max(1);
             }
@@ -110,6 +116,15 @@ impl Store {
     fn trim(&mut self) {
         let rev = self.ws.rev;
         self.ws = Workspace::from_snapshot(rev, self.ws.to_snapshot(KEEP - KEEP / 4));
+    }
+
+    /// Leaves out entries made while old state is brought up to date (before any client joined).
+    pub fn drop_artefacts(&mut self, ids: &[String]) {
+        self.ws.artefacts.retain(|a| !ids.contains(&a.id));
+        self.outbox.retain(
+            |(_, c)| !matches!(c, Change::Artefact { artefact } if ids.contains(&artefact.id)),
+        );
+        self.dirty = true;
     }
 
     /// The changes since the last call.

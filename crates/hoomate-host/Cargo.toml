@@ -1,6 +1,6 @@
 [package]
 name = "hoomate-host"
-description = "The hoomate host: keeps the workspace, runs a coordinator per channel and a hoocode worker per task, and serves clients"
+description = "The hoomate host: keeps the workspace, runs an agent per channel and chat, a hoocode worker per task and the schedules, and serves clients"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

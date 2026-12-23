@@ -1,6 +1,6 @@
 //! The document viewer: a result file from a channel's folder, drawn by Inkuno's read-only
-//! Markdown view (Read, Live or Source), with an outline of its headings. It takes the task pane's
-//! place, as in the v2 prototype; the band above it (name, modes, outline, copy, back) is the app's.
+//! Markdown view, with an outline of its headings. It takes the whole space; the bar above it (Back,
+//! name, outline, options) is the app's.
 //!
 //! The host reads the file (`open_document`); the view shows "Opening…" until the text comes, or
 //! the host's reason when it refuses. A file that is not Markdown shows as Source.
@@ -42,14 +42,16 @@ pub fn bindings() -> Vec<gpui::KeyBinding> {
         }
     };
     let doc = Some("Document");
+    // With the text's focus, or with the window's own: a picture has no text to focus.
+    let zoom = Some("Document || Keys");
     let text = Some("Document > Editor");
     vec![
         KeyBinding::new("escape", Back, doc),
-        KeyBinding::new(w("cmd-=", "ctrl-="), ZoomIn, doc),
-        KeyBinding::new(w("cmd-+", "ctrl-+"), ZoomIn, doc),
-        KeyBinding::new(w("cmd-shift-=", "ctrl-shift-="), ZoomIn, doc),
-        KeyBinding::new(w("cmd--", "ctrl--"), ZoomOut, doc),
-        KeyBinding::new(w("cmd-0", "ctrl-0"), ZoomFit, doc),
+        KeyBinding::new(w("cmd-=", "ctrl-="), ZoomIn, zoom),
+        KeyBinding::new(w("cmd-+", "ctrl-+"), ZoomIn, zoom),
+        KeyBinding::new(w("cmd-shift-=", "ctrl-shift-="), ZoomIn, zoom),
+        KeyBinding::new(w("cmd--", "ctrl--"), ZoomOut, zoom),
+        KeyBinding::new(w("cmd-0", "ctrl-0"), ZoomFit, zoom),
         KeyBinding::new(w("cmd-c", "ctrl-c"), editor::Copy, text),
         KeyBinding::new(w("cmd-a", "ctrl-a"), editor::SelectAll, text),
     ]
@@ -64,7 +66,11 @@ fn inkuno_theme(t: Theme, zoom: f32) -> inkuno_ui::theme::Theme {
     };
     let mut prefs = inkuno_logic::prefs::Prefs::parse("");
     prefs.size = (prefs.size * zoom).clamp(11., 32.);
-    inkuno_ui::theme::Theme::of(&prefs, appearance)
+    inkuno_ui::theme::Theme {
+        // A page to read, not a file to edit.
+        line_numbers: false,
+        ..inkuno_ui::theme::Theme::of(&prefs, appearance)
+    }
 }
 
 /// The text size the keys chose, on this machine.
@@ -82,8 +88,6 @@ pub struct DocumentView {
     reader: Entity<Reader>,
     /// The outline shows beside the text (when there is more than one heading and not in Source).
     pub outline: bool,
-    /// The text was copied (the button shows a check until the next document).
-    pub copied: bool,
     /// The last file shown was not Markdown, so the mode was set to Source for it.
     forced_source: bool,
     /// The open picture, drawn by Inkuno's picture viewer (fit, zoom, pan, caption), made once
@@ -111,7 +115,6 @@ impl DocumentView {
             doc: OpenDocument::new("", ""),
             reader,
             outline: true,
-            copied: false,
             forced_source: false,
             picture: None,
             theme,
@@ -125,7 +128,6 @@ impl DocumentView {
     /// Shows another document (or the same one again, read afresh).
     pub fn open(&mut self, doc: OpenDocument, cx: &mut Context<Self>) {
         self.doc = doc;
-        self.copied = false;
         let state = self.doc.state.clone();
         self.answer(state, cx);
     }
@@ -175,6 +177,7 @@ impl DocumentView {
         self.reader.read(cx).mode()
     }
 
+    #[cfg(test)]
     pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         self.reader.update(cx, |r, cx| r.set_mode(mode, cx));
         cx.notify();
@@ -191,8 +194,6 @@ impl DocumentView {
             return false;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-        self.copied = true;
-        cx.notify();
         true
     }
 
@@ -212,7 +213,7 @@ impl DocumentView {
 
     /// Zooms the open picture (nothing for text: Inkuno's reader has its own size).
     /// Without a picture the keys go on to the app: they size the text.
-    fn zoom(&mut self, step: Zoom, cx: &mut Context<Self>) {
+    pub fn zoom(&mut self, step: Zoom, cx: &mut Context<Self>) {
         if self.picture.is_none() || !matches!(self.doc.state, DocState::Picture { .. }) {
             cx.propagate();
             return;
@@ -224,6 +225,13 @@ impl DocumentView {
                 Zoom::Fit => p.fit(cx),
             });
         }
+    }
+
+    /// The open file was renamed or moved: the same words, at another path.
+    pub fn moved(&mut self, channel: &str, path: &str) {
+        let state = std::mem::replace(&mut self.doc.state, DocState::Loading);
+        self.doc = OpenDocument::new(channel, path);
+        self.doc.state = state;
     }
 
     /// The text's focus: with it, copy and the arrows work there.
@@ -288,7 +296,8 @@ impl DocumentView {
 }
 
 /// A zoom step for the open picture.
-enum Zoom {
+#[derive(Clone, Copy)]
+pub enum Zoom {
     In,
     Out,
     Fit,
@@ -354,52 +363,6 @@ impl Render for DocumentView {
             .bg(t.bg)
             .child(body)
     }
-}
-
-/// Read, Live and Source as one segmented control; the pressed one stands out.
-pub fn modes(view: &Entity<DocumentView>, t: Theme, cx: &gpui::App) -> impl IntoElement {
-    let current = view.read(cx).mode(cx);
-    let source_only = !hoomate_core::document::reads_as_page(&view.read(cx).doc.path);
-    let mut seg = div()
-        .flex()
-        .flex_none()
-        .p(zpx(2.))
-        .rounded(zpx(7.))
-        .bg(t.hover)
-        .text_size(zpx(12.));
-    for mode in Mode::ALL {
-        let on = mode == current;
-        let label = match mode {
-            Mode::Read => "Read",
-            Mode::Live => "Live",
-            Mode::Source => "Source",
-        };
-        // A file that is not Markdown has only its source to show.
-        let off = source_only && mode != Mode::Source;
-        let view = view.clone();
-        seg = seg.child(
-            div()
-                .id(label)
-                .debug_selector(move || format!("mode-{label}"))
-                .px(zpx(9.))
-                .py(zpx(3.))
-                .rounded(zpx(5.))
-                .when(on, |d| {
-                    d.bg(t.bg)
-                        .text_color(t.text)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                })
-                .when(!on, |d| d.text_color(t.muted))
-                .when(off, |d| d.opacity(0.5))
-                .when(!off, |d| {
-                    d.cursor_pointer().on_click(move |_, _, cx| {
-                        view.update(cx, |v, cx| v.set_mode(mode, cx));
-                    })
-                })
-                .child(label),
-        );
-    }
-    seg
 }
 
 #[cfg(test)]
@@ -532,7 +495,6 @@ mod tests {
                 cx,
             );
             assert!(v.copy(cx));
-            assert!(v.copied);
         });
         assert_eq!(
             cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text())),

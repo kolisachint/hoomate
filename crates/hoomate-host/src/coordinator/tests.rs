@@ -4,6 +4,9 @@ use hoomate_protocol::{AskOption, OptionStyle, SessionRef};
 use serde_json::json;
 use std::sync::mpsc;
 
+#[path = "more_tests.rs"]
+mod more;
+
 fn host_with(settings: Settings) -> (Host, mpsc::Receiver<EngineCmd>) {
     let (tx, rx) = mpsc::channel();
     let mut h = Host::new(Store::in_memory(), tx, Box::new(Silent), Box::new(|| 1000))
@@ -235,7 +238,7 @@ fn a_task_the_agent_says_nothing_about_still_gets_its_card() {
         result: Ok(()),
     });
     let f = feed(&h, &c);
-    assert_eq!(f.last().unwrap().text, "On it. Running this as a task.");
+    assert_eq!(f.last().unwrap().text, "");
     assert!(f.last().unwrap().task_id.is_some());
 }
 
@@ -584,9 +587,7 @@ fn a_task_waits_is_answered_and_finishes_with_a_result() {
         .into_iter()
         .find(|m| m.id == result.id)
         .unwrap();
-    let shown = hoomate_core::feed::entry(&h.store.ws, &c, &reopened);
-    let item = shown.item.unwrap();
-    assert_eq!((item.live, item.settled), (true, None));
+    assert_eq!(reopened.item.unwrap().settled, None);
 
     // A reply to a done task asks for a change: it works again in the same session.
     h.client(ClientMessage::Reply {
@@ -636,35 +637,26 @@ fn reopening_a_closed_wait_keeps_its_ask_closed() {
     assert_eq!(h.store.ws.task(&id).unwrap().state, TaskState::NeedsYou);
     let ask_item = feed(&h, &c).last().unwrap().clone();
 
-    // Closing a task that waits on an ask settles the ask "Closed.".
+    // Dropping a task that waits on an ask settles the ask, and stops the task.
     h.client(ClientMessage::Close {
         task_id: id.clone(),
     });
-    let closed = feed(&h, &c)
-        .into_iter()
-        .find(|m| m.id == ask_item.id)
-        .unwrap();
-    assert_eq!(closed.item.unwrap().settled.as_deref(), Some("Closed."));
+    let settled = |h: &Host| {
+        feed(h, &c)
+            .into_iter()
+            .find(|m| m.id == ask_item.id)
+            .and_then(|m| m.item.unwrap().settled)
+    };
+    assert_eq!(settled(&h).as_deref(), Some("Dropped."));
+    let t = h.store.ws.task(&id).unwrap();
+    assert!(t.closed && t.state == TaskState::Stopped);
 
-    // Reopening only un-settles a result, so the ask stays "Closed." and never reads "Answered".
+    // Undo only un-settles a result, so the ask stays over.
     h.client(ClientMessage::Reopen {
         task_id: id.clone(),
     });
     assert!(!h.store.ws.task(&id).unwrap().closed);
-    let reopened = feed(&h, &c)
-        .into_iter()
-        .find(|m| m.id == ask_item.id)
-        .unwrap();
-    assert_eq!(
-        reopened.item.as_ref().unwrap().settled.as_deref(),
-        Some("Closed.")
-    );
-    let shown = hoomate_core::feed::entry(&h.store.ws, &c, &reopened);
-    let item = shown.item.unwrap();
-    assert_eq!(
-        (item.kind, item.live, item.settled.as_deref()),
-        (ItemKind::Ask, false, Some("Closed."))
-    );
+    assert_eq!(settled(&h).as_deref(), Some("Dropped."));
 }
 
 #[test]
@@ -878,7 +870,9 @@ fn slash_task_and_slash_new() {
             task_id: channel_key(&c)
         }
     );
-    assert!(h.store.ws.channel(&c).unwrap().session.is_none());
+    let ch = h.store.ws.channel(&c).unwrap();
+    assert!(ch.session.is_none() && ch.context.items.is_empty());
+    assert_eq!(ch.context.checkpoints[0].name, "Plan the trip");
     ask(&mut h, &c, "hello");
     assert_eq!(turn(&eng).resume, None);
 }
@@ -1075,7 +1069,7 @@ fn channels_move_within_and_between_groups() {
             group_id: code.clone(),
             to_index: 0,
         })),
-        "Home stays where it is."
+        "General stays where it is."
     );
     // Groups move too.
     h.client(ClientMessage::MoveGroup {
@@ -1645,6 +1639,8 @@ fn without_a_turn_a_plan_with_no_step_in_common_is_new() {
         started_by: None,
         folder: String::new(),
         past_plans: Vec::new(),
+        seen: false,
+        schedule_id: None,
     };
     assert!(super::keep_old_plan(
         &mut t,

@@ -2,36 +2,31 @@ import HoomateCore
 import SwiftUI
 import UIKit
 
-/// The desktop theme's colours: one accent (indigo) and one needs-you colour (amber).
+/// The colours of hoomate v9, light and dark: the same as the desktop's (`theme.rs`). One accent
+/// (indigo) and one colour for what waits on the person (amber).
 enum Palette {
     static let accent = Color("AccentColor")
-    static let needsYou = Color(red: 0.85, green: 0.47, blue: 0.02)
-    static let working = Color(red: 0.31, green: 0.27, blue: 0.90)
-    static let stopped = Color(red: 0.86, green: 0.15, blue: 0.15)
-    static let done = Color(red: 0.09, green: 0.64, blue: 0.29)
-    /// The text and icons on the accent (--on-accent): white in light, the deep navy in dark.
-    static let onAccent = dynamic(light: 0xFFFFFF, dark: 0x0F0F23)
+    /// The text and icons on the accent.
+    static let onAccent = pair(0xFFFFFF, 0x15132E)
+    static let bg = pair(0xFDFCFA, 0x18181B)
+    static let panel = pair(0xF6F4EF, 0x1D1D21)
+    /// The agent's bubble.
+    static let surface = pair(0xEFECE5, 0x242429)
+    /// The person's bubble, and what is picked.
+    static let selection = pair(0xE9E7F6, 0x2D2B45)
+    /// Cards, lists and the boxes.
+    static let card = pair(0xFFFEFC, 0x1E1E22)
+    static let border = pair(0xE4E0D7, 0x303037)
+    static let text = pair(0x1C1D20, 0xECECEF)
+    static let muted = pair(0x6A6B72, 0x9D9DA7)
+    static let faint = pair(0x706F68, 0x93939D)
+    static let amber = pair(0xB45309, 0xFBBF24)
+    static let amberSoft = pair(0xFEF6E0, 0x2E2310)
+    static let amberLine = pair(0xC07A10, 0xE3A33B)
+    static let green = pair(0x15803D, 0x4ADE80)
+    static let red = pair(0xB91C1C, 0xF87171)
 
-    // The prototype's (hoomate v6.2) neutral roles, light and dark, so the phone matches it.
-    /// The page: the feed, the task and the composer sit on it.
-    static let bg = Color(uiColor: .systemBackground)
-    /// Cards on the page: item boxes, task cards, the list groups, tray chips (--panel).
-    static let panel = dynamic(light: 0xF7F7F8, dark: 0x1B1B1E)
-    /// The agent's grey bubble (--surface).
-    static let surface = dynamic(light: 0xF2F2F5, dark: 0x232327)
-    /// Your bubble: a light tint of the accent (--you-bg).
-    static let youBubble = dynamic(light: 0xE7E6FC, dark: 0x2C2B57)
-    /// Hairlines: chips, the task row, the composer box (--border).
-    static let border = dynamic(light: 0xE4E4E9, dark: 0x2F2F35)
-    /// The faint grey of times and counts (--faint).
-    static let faint = dynamic(light: 0xA0A0AA, dark: 0x66666F)
-    /// The muted grey of group headers (--muted).
-    static let muted = dynamic(light: 0x6B6B76, dark: 0x9C9CA7)
-    /// An ask's soft amber box (--amber-soft) and its text colour (--amber).
-    static let amberSoft = dynamic(light: 0xFEF6E0, dark: 0x2E2310)
-    static let amberText = dynamic(light: 0xB45309, dark: 0xFBBF24)
-
-    private static func dynamic(light: UInt32, dark: UInt32) -> Color {
+    static func pair(_ light: UInt32, _ dark: UInt32) -> Color {
         Color(uiColor: UIColor { traits in
             let hex = traits.userInterfaceStyle == .dark ? dark : light
             return UIColor(
@@ -42,50 +37,23 @@ enum Palette {
         })
     }
 
-    static func color(_ status: TaskStatus) -> Color {
-        switch status {
-        case .working: working
-        case .needsYou: needsYou
-        case .stopped: stopped
-        case .done: done
+    /// The colour of a kind of artefact, for its tag.
+    static func color(_ kind: FileKind) -> Color {
+        switch kind {
+        case .document: accent
+        case .page: pair(0xC2410C, 0xF59E6B)
+        case .table: pair(0x0B6477, 0x66D9E8)
+        case .picture: pair(0x2B8A3E, 0x7BD88F)
+        case .other: muted
         }
     }
 
-    /// A task's colour from the shared words: grey once closed or stopped by the person.
-    static func color(_ tone: TaskTone) -> Color {
-        switch tone {
-        case .muted: .secondary
-        case .needsYou: needsYou
-        case .working: working
-        case .failed: stopped
-        case .done: done
+    static func color(_ mark: StateMark) -> Color {
+        switch mark {
+        case .working, .inLine, .new: accent
+        case .needsYou: amberLine
+        case .stopped: red
+        case .finished: faint
         }
-    }
-}
-
-/// A task's state as a small dot.
-struct StatusDot: View {
-    let status: TaskStatus
-
-    var body: some View {
-        Circle()
-            .fill(Palette.color(status))
-            .frame(width: 9, height: 9)
-            .accessibilityHidden(true)
-    }
-}
-
-/// The amber needs-you count.
-struct Badge: View {
-    let count: Int
-
-    var body: some View {
-        Text("\(count)")
-            .font(.caption.weight(.bold).monospacedDigit())
-            .foregroundStyle(Palette.amberText)
-            .padding(.horizontal, 7)
-            .frame(minWidth: 22, minHeight: 22)
-            .background(Capsule().fill(Palette.amberSoft))
-            .accessibilityLabel("\(count) need you")
     }
 }

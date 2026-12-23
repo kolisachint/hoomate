@@ -1,6 +1,7 @@
 //! A fake engine for demos and tests. A worker reads, asks to write two files, and finishes;
 //! replies are answered with one line. A channel's agent hands every ask to a task with the
-//! `task_start` tool, the way the real one hands over real work. Steps are spaced by `pace` so a demo can be watched.
+//! `task_start` tool, the way the real one hands over real work. A chat's agent answers, writes a
+//! file when asked to write something, and offers a channel for real work. Steps are spaced by `pace` so a demo can be watched.
 
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
@@ -160,6 +161,16 @@ impl ScriptedEngine {
             Some((c, words)) => (c, words.trim()),
             None => ("", brief.prompt.trim()),
         };
+        // Words about an artefact come with the file they are about, and what to do with it.
+        let asked = match asked.strip_prefix("About the file ") {
+            Some(rest) => rest
+                .split_once(": ")
+                .map_or(rest, |(_, words)| words)
+                .split("\n\nWhen this asks for a change")
+                .next()
+                .unwrap_or(rest),
+            None => asked,
+        };
         let asked = asked.to_string();
         if context.contains(ANSWER_ONLY) {
             return self.say(&key, format!("Here's a short answer about \"{asked}\"."));
@@ -205,6 +216,88 @@ impl ScriptedEngine {
             ),
             _ => self.start_task(&key, &asked),
         }
+    }
+
+    /// The demo chat agent.
+    fn chat(&mut self, brief: TaskBrief) -> Result<(), EngineError> {
+        let key = brief.task_id.clone();
+        if !self.open.contains_key(&key) {
+            self.open.insert(key.clone(), (None, String::new()));
+            let _ = self.events.send(EngineEvent::Started {
+                task_id: key.clone(),
+                session: SessionRef {
+                    id: format!("demo-{key}"),
+                    cwd: brief.folder.clone(),
+                    thread: format!("demo-{key}"),
+                },
+            });
+        }
+        let remembers = brief.prompt.contains("</context>");
+        let asked = match brief.prompt.split_once("</context>") {
+            Some((_, words)) => words.trim(),
+            None => brief.prompt.trim(),
+        };
+        let first = asked.split_whitespace().next().unwrap_or("").to_lowercase();
+        let last = self.open.get(&key).map(|o| o.1.clone()).unwrap_or_default();
+        match first.as_str() {
+            "fix" | "build" | "run" | "install" | "send" | "book" | "deploy" | "buy" => self.call(
+                &key,
+                tools::OFFER_CHANNEL,
+                json!({"work": asked}),
+                "I've offered a channel.",
+            ),
+            "write" | "make" | "draft" | "list" | "compare" | "plan" => {
+                let words: Vec<String> = asked
+                    .split_whitespace()
+                    .skip(1)
+                    .map(|w| {
+                        w.chars()
+                            .filter(|c| c.is_alphanumeric())
+                            .collect::<String>()
+                    })
+                    .filter(|w| {
+                        !matches!(w.to_lowercase().as_str(), "" | "a" | "an" | "the" | "me")
+                    })
+                    .take(4)
+                    .collect();
+                let name = format!("{}.md", words.join("-").to_lowercase());
+                let text = format!("# {}\n\n{}", words.join(" "), demo_note(asked));
+                self.write(&key, &brief.folder, &name, &text, "Here it is.")
+            }
+            "add" | "change" | "shorten" | "update" | "remove" if !last.is_empty() => {
+                let path = std::path::Path::new(&brief.folder).join(&last);
+                let old = std::fs::read_to_string(&path).unwrap_or_default();
+                let text = format!("{}\n\n## Changed\n\n- {asked}\n", old.trim_end());
+                self.write(&key, &brief.folder, &last, &text, "Changed as you asked.")
+            }
+            _ if remembers => self.say(
+                &key,
+                format!("Here's a short answer about \"{asked}\", with what you kept in mind."),
+            ),
+            _ => self.say(&key, format!("Here's a short answer about \"{asked}\".")),
+        }
+    }
+
+    fn write(
+        &mut self,
+        key: &str,
+        folder: &str,
+        name: &str,
+        text: &str,
+        say: &str,
+    ) -> Result<(), EngineError> {
+        let _ = std::fs::write(std::path::Path::new(folder).join(name), text);
+        self.open.insert(key.to_string(), (None, name.to_string()));
+        let _ = self.events.send(EngineEvent::Wrote {
+            task_id: key.to_string(),
+            files: vec![Document {
+                path: format!("{folder}/{name}"),
+                kind: "markdown".into(),
+                title: name.to_string(),
+            }],
+            chosen: false,
+        });
+        self.say(key, say.to_string())
     }
 
     fn start_task(&mut self, key: &str, asked: &str) -> Result<(), EngineError> {
@@ -256,6 +349,7 @@ impl Engine for ScriptedEngine {
     fn send(&mut self, brief: TaskBrief) -> Result<(), EngineError> {
         match brief.role {
             Role::Coordinator => self.coordinate(brief),
+            Role::Chat => self.chat(brief),
             Role::Worker if self.open.contains_key(&brief.task_id) => {
                 self.reply(&brief.task_id, &brief.prompt)
             }
@@ -389,6 +483,13 @@ impl Engine for ScriptedEngine {
         }
         Ok(())
     }
+}
+
+fn demo_note(asked: &str) -> String {
+    format!(
+        "You asked: *{asked}*\n\n## In short\n\nA first version from the demo agent.\n\n\
+         - One point\n- Another point\n"
+    )
 }
 
 /// The plan the demo writes: headings for the outline, a list, a table and a task list.

@@ -1,29 +1,67 @@
-//! Where the apps open, and Back and Forward through the places seen. (The sidebar's keyboard
-//! moves are in [`crate::sidebar`].)
+//! Where the apps open, and Back and Forward through the places seen. (The tree's keyboard moves
+//! are in [`crate::sidebar`].)
 
 use crate::Workspace;
+use crate::places::PlaceId;
 
-/// Where the Mac app opens (Settings › General › On open, show), from
-/// [`crate::choices::OPEN_TO`].
+/// Where an app opens (Settings › General), from [`crate::choices::OPEN_TO`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Start {
-    Home,
-    NeedsYou,
+    Place(PlaceId),
+    /// The chat or channel that was open last.
     Channel(String),
 }
 
-/// What to show when the app opens: `open_to` indexes [`crate::choices::OPEN_TO`]. "Last
-/// channel" opens `last` while it is still live and not Home; anything else opens Home.
+/// What to show when the app opens: `open_to` indexes [`crate::choices::OPEN_TO`]. "Where you
+/// were" opens `last` while it is still there; anything else opens Home.
 pub fn start(ws: &Workspace, open_to: usize, last: Option<&str>) -> Start {
-    match crate::choices::OPEN_TO.get(open_to).copied() {
-        Some("Needs you") => Start::NeedsYou,
-        Some("Last channel") => match last {
-            Some(c) if ws.is_live(c) && ws.home().is_none_or(|h| h.id != c) => {
-                Start::Channel(c.to_string())
-            }
-            _ => Start::Home,
+    match open_to {
+        1 => Start::Place(PlaceId::Chat),
+        2 => Start::Place(PlaceId::Channels),
+        3 => Start::Place(PlaceId::Artefacts),
+        4 => match last {
+            Some(c) if ws.is_live(c) => Start::Channel(c.to_string()),
+            _ => Start::Place(PlaceId::Home),
         },
-        _ => Start::Home,
+        _ => Start::Place(PlaceId::Home),
+    }
+}
+
+/// An id for a new chat, made by the app so that it can open the chat at once. `moment` is
+/// anything that never comes twice, such as the clock's nanoseconds.
+pub fn new_chat_id(mut moment: u128) -> String {
+    let mut out = String::from("q");
+    while moment > 0 && out.len() < 24 {
+        let digit = (moment % 36) as u32;
+        out.push(char::from_digit(digit, 36).unwrap_or('0'));
+        moment /= 36;
+    }
+    out
+}
+
+/// A channel the app asked for: the host names it with an id of its own, so the app waits for
+/// it here and opens it once it is there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComingChannel {
+    name: String,
+    known: Vec<String>,
+}
+
+impl ComingChannel {
+    /// Asked for as `name`, while the workspace holds these channels.
+    pub fn new(ws: &Workspace, name: &str) -> Self {
+        ComingChannel {
+            name: name.to_string(),
+            known: ws.channels.iter().map(|c| c.id.clone()).collect(),
+        }
+    }
+
+    /// Its id, once it is there.
+    pub fn found(&self, ws: &Workspace) -> Option<String> {
+        ws.channels
+            .iter()
+            .find(|c| c.name == self.name && !self.known.contains(&c.id))
+            .map(|c| c.id.clone())
     }
 }
 
@@ -120,20 +158,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_app_opens_where_settings_say() {
+    fn the_app_opens_where_the_setting_says() {
         let ws = crate::workspace::tests::sample();
-        assert_eq!(start(&ws, 0, Some("garden")), Start::Home);
-        assert_eq!(start(&ws, 2, None), Start::NeedsYou);
-        let live = ws
-            .channels
-            .iter()
-            .find(|c| !c.home)
-            .map(|c| c.id.clone())
-            .unwrap();
-        assert_eq!(start(&ws, 1, Some(&live)), Start::Channel(live.clone()));
-        assert_eq!(start(&ws, 1, Some("gone")), Start::Home);
-        assert_eq!(start(&ws, 1, None), Start::Home);
-        assert_eq!(start(&ws, 9, Some(&live)), Start::Home);
+        let place = |i, last| start(&ws, i, last);
+        assert_eq!(place(0, Some("garden")), Start::Place(PlaceId::Home));
+        assert_eq!(place(1, None), Start::Place(PlaceId::Chat));
+        assert_eq!(place(3, None), Start::Place(PlaceId::Artefacts));
+        assert_eq!(place(4, Some("garden")), Start::Channel("garden".into()));
+        assert_eq!(place(4, Some("gone")), Start::Place(PlaceId::Home));
+        assert_eq!(place(9, Some("garden")), Start::Place(PlaceId::Home));
+    }
+
+    #[test]
+    fn a_new_channel_is_found_once_it_is_there() {
+        let mut ws = crate::workspace::tests::sample();
+        let old = ws.channels[0].clone();
+        let coming = ComingChannel::new(&ws, &old.name);
+        assert_eq!(coming.found(&ws), None, "one of that name was there before");
+        ws.channels.push(hoomate_protocol::Channel {
+            id: "made".into(),
+            ..old
+        });
+        assert_eq!(coming.found(&ws).as_deref(), Some("made"));
     }
 
     #[test]

@@ -2599,6 +2599,7 @@ name = "hoomate-core"
 version = "0.1.18"
 dependencies = [
  "hoomate-protocol",
+ "jiff",
 ]
 
 [[package]]

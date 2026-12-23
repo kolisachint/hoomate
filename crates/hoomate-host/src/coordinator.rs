@@ -26,13 +26,15 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
-use hoomate_core::attach;
+use hoomate_core::when::Zone;
+use hoomate_core::{attach, context};
 use hoomate_engine::{
     ANSWER_ONLY, ASK_FIRST, DECLINE, EngineEvent, Role, TaskBrief, channel_key, channel_of, tools,
 };
 use hoomate_protocol::{
-    Ask, AskKind, AskMode, Attachment, Author, Change, Channel, ClientMessage, Document, FeedItem,
-    HostMessage, ItemKind, Message, Place, StartedBy, Task, TaskState, Workstation,
+    Ask, AskKind, AskMode, Attachment, Author, Change, Channel, ClientMessage, ContextKind,
+    Document, FeedItem, HostMessage, ItemKind, Message, Note, Place, StartedBy, Task, TaskState,
+    Workstation,
 };
 use serde_json::Value;
 
@@ -44,6 +46,12 @@ use crate::store::Store;
 
 /// The line a close leaves on the task's item in its channel's feed.
 const CLOSED: &str = "Closed.";
+/// The same for a stopped task that the person dropped.
+const DROPPED: &str = "Dropped.";
+/// The channel that is always there: where work goes that fits no other channel.
+const GENERAL: &str = "General";
+const GENERAL_EMOJI: &str = "📥";
+const GENERAL_ABOUT: &str = "Work that fits no other channel";
 
 /// Work for the engine thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +110,26 @@ impl Default for Settings {
     }
 }
 
+/// Where a new task comes from.
+struct Origin<'a> {
+    author: Author,
+    files: &'a [String],
+    /// Another folder than its channel's.
+    folder: Option<String>,
+    schedule_id: Option<&'a str>,
+}
+
+impl Default for Origin<'_> {
+    fn default() -> Self {
+        Origin {
+            author: Author::You,
+            files: &[],
+            folder: None,
+            schedule_id: None,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Made {
     chosen: Vec<Document>,
@@ -134,6 +162,14 @@ pub struct Host {
     written: HashMap<String, Made>,
     /// The turn each task's last plan came from, so a plan from a new turn keeps the old one.
     plan_turns: HashMap<String, String>,
+    /// channel id -> the person's message its agent answers now.
+    asked: HashMap<String, String>,
+    /// Chats whose agent offered a channel in its running turn: its words add nothing then.
+    offered: std::collections::HashSet<String>,
+    /// channel id -> its context before the last change, for Undo.
+    before: HashMap<String, memory::Before>,
+    /// The time zone schedules run in: the laptop's.
+    pub(crate) zone: Zone,
     /// Where Settings are kept (`settings.json`), and the old `ntfy` from config.json to copy
     /// into them once.
     pub(crate) settings_file: Option<PathBuf>,
@@ -160,6 +196,10 @@ impl Host {
             restarting: Default::default(),
             written: HashMap::new(),
             plan_turns: HashMap::new(),
+            asked: HashMap::new(),
+            offered: Default::default(),
+            before: HashMap::new(),
+            zone: Zone::system(),
             settings_file: None,
             legacy_ntfy: None,
         }
@@ -179,7 +219,7 @@ impl Host {
         self
     }
 
-    fn now(&self) -> i64 {
+    pub(crate) fn now(&self) -> i64 {
         (self.clock)()
     }
 
@@ -208,18 +248,16 @@ impl Host {
         }
         if self.store.ws.home().is_none() {
             let id = self.store.id("c");
-            let folder = self.folder_for("Home");
+            let folder = self.folder_for(GENERAL);
             self.store.commit(Change::Channel {
                 channel: Channel {
                     id: id.clone(),
                     group_id: String::new(),
-                    name: "Home".into(),
+                    name: GENERAL.into(),
                     folder,
                     home: true,
-                    session: None,
-                    emoji: "🏠".into(),
-                    description: "What comes back from every channel".into(),
-                    ask: None,
+                    emoji: GENERAL_EMOJI.into(),
+                    description: GENERAL_ABOUT.into(),
                     ..Default::default()
                 },
             });
@@ -227,12 +265,12 @@ impl Host {
                 Place::Channel(id),
                 Author::Coordinator,
                 "Hi, I'm hoomate. Ask me anything here. I answer small things myself and hand real \
-                 work to a task you can follow on its own. Type /task to start one yourself, or \
-                 /new for a fresh conversation. Add a channel for each area of your life or work \
-                 so each gets its own folder.",
+                 work to a task you can follow. Add a channel for each part of your life or work, \
+                 so each has its own folder and memory. For a quick question, start a chat.",
                 None,
             );
         }
+        self.bring_up_to_date();
         // A channel agent's question died with its turn.
         let asked: Vec<Channel> = self
             .store
@@ -290,6 +328,102 @@ impl Host {
         self.pump();
     }
 
+    /// State from before v0.1.19: Home becomes General, and the messages give the artefacts, what
+    /// each agent remembers, and when each channel was last used.
+    fn bring_up_to_date(&mut self) {
+        let old_home = self
+            .store
+            .ws
+            .home()
+            .filter(|c| c.name == "Home")
+            .map(|c| c.id.clone());
+        if let Some(id) = old_home {
+            self.change_channel(&id, |c| {
+                c.name = GENERAL.into();
+                c.description = GENERAL_ABOUT.into();
+                if matches!(c.emoji.as_str(), "" | "🏠") {
+                    c.emoji = GENERAL_EMOJI.into();
+                }
+            });
+        }
+        if !std::mem::take(&mut self.store.before_artefacts) {
+            return;
+        }
+        self.collect_artefacts();
+        let now = self.now();
+        let done: Vec<Task> = self
+            .store
+            .ws
+            .tasks()
+            .iter()
+            .filter(|t| t.state == TaskState::Done && !t.closed)
+            .filter(|t| now - t.updated_at > 24 * 3_600_000)
+            .cloned()
+            .collect();
+        for mut t in done {
+            t.seen = true;
+            self.put_as_is(t);
+        }
+        let channels: Vec<Channel> = self.store.ws.channels.clone();
+        for c in channels {
+            let list = self
+                .store
+                .ws
+                .messages(&Place::Channel(c.id.clone()))
+                .to_vec();
+            let used = list.last().map_or(0, |m| m.at);
+            // Only what its session still holds: since the last fresh conversation.
+            let since = list
+                .iter()
+                .rposition(|m| {
+                    m.author == Author::Activity && m.text.starts_with("Started a fresh")
+                })
+                .map_or(0, |i| i + 1);
+            let mut items = Vec::new();
+            if c.session.is_some() {
+                for m in &list[since..] {
+                    let item = match (&m.task_id, m.author) {
+                        (Some(t), _) => (ContextKind::Task, t),
+                        (None, Author::You) if !m.text.is_empty() => (ContextKind::Talk, &m.id),
+                        _ => continue,
+                    };
+                    if items.contains(&item) {
+                        continue;
+                    }
+                    // A task takes the place of the words it was started from.
+                    if item.0 == ContextKind::Task
+                        && items.last().is_some_and(|i| i.0 == ContextKind::Talk)
+                    {
+                        items.pop();
+                    }
+                    items.push(item);
+                }
+            }
+            let items: Vec<_> = items
+                .into_iter()
+                .filter_map(|(kind, id)| context::item_for(&self.store.ws, &c.id, kind, id))
+                .collect();
+            self.change_channel(&c.id, |c| {
+                c.used_at = used;
+                for i in items {
+                    context::add(&mut c.context, i);
+                }
+            });
+        }
+    }
+
+    /// Now and then: what is due runs, unused chats archive themselves, deleted channels go.
+    pub fn tick(&mut self) {
+        self.run_due();
+        self.tidy_channels();
+    }
+
+    /// The person wrote here.
+    fn used(&mut self, channel_id: &str) {
+        let now = self.now();
+        self.change_channel(channel_id, |c| c.used_at = now);
+    }
+
     /// Where a channel called `name` keeps its folder, made if missing.
     pub(crate) fn folder_for(&self, name: &str) -> String {
         let path = self.folder_path(name);
@@ -314,7 +448,13 @@ impl Host {
     }
 
     /// The person's words with the files they sent (saved, relative to the channel folder).
-    fn say_with_files(&mut self, place: Place, text: &str, files: &[String]) -> String {
+    fn say_with_files(
+        &mut self,
+        place: Place,
+        text: &str,
+        files: &[String],
+        note: Option<Note>,
+    ) -> String {
         let id = self.store.id("m");
         let message = Message {
             id: id.clone(),
@@ -325,6 +465,7 @@ impl Host {
             item: None,
             attachments: files.to_vec(),
             step: false,
+            note,
             documents: Vec::new(),
         };
         self.store.commit(Change::Message { place, message });
@@ -388,6 +529,7 @@ impl Host {
             item,
             attachments: Vec::new(),
             step,
+            note: None,
             documents: Vec::new(),
         };
         self.store.commit(Change::Message { place, message });
@@ -663,7 +805,7 @@ impl Host {
                 mode,
                 attachments,
             } => match self.save_files(&channel_id, &attachments) {
-                Ok(files) => self.ask(&channel_id, &text, mode, &files),
+                Ok(files) => self.ask(&channel_id, &text, mode, &files, None),
                 Err(reason) => return Some(HostMessage::Refused { reason }),
             },
             ClientMessage::Ask {
@@ -693,7 +835,8 @@ impl Host {
                                 Some(&task_id),
                             );
                         }
-                        self.reply(&task_id, &text, Author::You, &files)
+                        self.used(&t.channel_id);
+                        self.reply(&task_id, &text, Author::You, &files, None)
                     }
                     Err(reason) => return Some(HostMessage::Refused { reason }),
                 }
@@ -708,7 +851,10 @@ impl Host {
                     .map(|t| t.channel_id)
                     .unwrap_or_default();
                 match self.save_files(&channel_id, &attachments) {
-                    Ok(files) => self.reply(&task_id, &text, Author::You, &files),
+                    Ok(files) => {
+                        self.used(&channel_id);
+                        self.reply(&task_id, &text, Author::You, &files, None)
+                    }
                     Err(reason) => return Some(HostMessage::Refused { reason }),
                 }
             }
@@ -729,6 +875,7 @@ impl Host {
                 {
                     t.closed = false;
                     self.unsettle_task_item(&t, CLOSED);
+                    self.unsettle_task_item(&t, DROPPED);
                     self.activity(&task_id, "You reopened this task.");
                     self.put(t);
                 }
@@ -741,7 +888,7 @@ impl Host {
                     .task(&task_id)
                     .is_some_and(|t| t.state == TaskState::Stopped)
                 {
-                    self.reply(&task_id, "Go on.", Author::You, &[]);
+                    self.reply(&task_id, "Go on.", Author::You, &[], None);
                 }
             }
             ClientMessage::Restart { task_id } => self.restart(&task_id),
@@ -753,6 +900,41 @@ impl Host {
                     .reorganise(m)
                     .map(|reason| HostMessage::Refused { reason });
             }
+            ClientMessage::Seen { task_ids } => {
+                for id in task_ids {
+                    if let Some(mut t) = self.task(&id)
+                        && t.state == TaskState::Done
+                        && !t.seen
+                    {
+                        t.seen = true;
+                        self.put_as_is(t);
+                    }
+                }
+            }
+            m @ (ClientMessage::NewChat { .. }
+            | ClientMessage::BranchChat { .. }
+            | ClientMessage::MakeChannel { .. }
+            | ClientMessage::Delete { .. }
+            | ClientMessage::Undelete { .. }
+            | ClientMessage::TakeOffer { .. }) => return refusal(self.chats(m)),
+            m @ (ClientMessage::StartFresh { .. }
+            | ClientMessage::SaveCheckpoint { .. }
+            | ClientMessage::GoBack { .. }
+            | ClientMessage::RenameCheckpoint { .. }
+            | ClientMessage::DeleteCheckpoint { .. }
+            | ClientMessage::Pin { .. }
+            | ClientMessage::Remember { .. }
+            | ClientMessage::UndoContext { .. }) => return refusal(self.memory(m)),
+            m @ (ClientMessage::SetSchedule { .. }
+            | ClientMessage::TurnSchedule { .. }
+            | ClientMessage::RunSchedule { .. }
+            | ClientMessage::DeleteSchedule { .. }) => return refusal(self.schedules(m)),
+            m @ (ClientMessage::RenameArtefact { .. }
+            | ClientMessage::MoveArtefact { .. }
+            | ClientMessage::RemoveArtefact { .. }
+            | ClientMessage::RestoreArtefact { .. }
+            | ClientMessage::AddArtefacts { .. }
+            | ClientMessage::AskArtefact { .. }) => return refusal(self.artefacts(m)),
             m @ (ClientMessage::SetSettings { .. }
             | ClientMessage::AddGroup { .. }
             | ClientMessage::EditGroup { .. }
@@ -767,7 +949,15 @@ impl Host {
         None
     }
 
-    fn ask(&mut self, channel_id: &str, text: &str, mode: AskMode, files: &[String]) {
+    /// The person's words in a channel or a chat. `note`: they are about an artefact.
+    fn ask(
+        &mut self,
+        channel_id: &str,
+        text: &str,
+        mode: AskMode,
+        files: &[String],
+        note: Option<Note>,
+    ) {
         let text = text.trim();
         let Some(channel) = self.store.ws.channel(channel_id).cloned() else {
             return;
@@ -775,50 +965,39 @@ impl Host {
         if text.is_empty() && files.is_empty() {
             return;
         }
-        self.say_with_files(Place::Channel(channel.id.clone()), text, files);
-        if text == "/new" {
-            self.engine(EngineCmd::Forget {
-                task_id: channel_key(&channel.id),
-            });
-            let id = channel.id.clone();
-            let dropped = channel.ask.is_some();
-            self.store.commit(Change::Channel {
-                channel: Channel {
-                    session: None,
-                    ask: None,
-                    ..channel
-                },
-            });
-            if dropped {
-                self.settle(
-                    &Place::Channel(id.clone()),
-                    None,
-                    "Dropped for a fresh conversation.",
-                );
+        if context::asks_fresh(text) {
+            if let Err(why) = self.start_fresh(channel_id) {
+                self.say(Place::Channel(channel.id), Author::Activity, &why, None);
             }
-            self.say(
-                Place::Channel(id),
-                Author::Activity,
-                "Started a fresh conversation. Tasks keep their own sessions.",
-                None,
-            );
             return;
         }
+        let place = Place::Channel(channel.id.clone());
+        let message = self.say_with_files(place.clone(), text, files, note.clone());
+        self.used(&channel.id);
+        self.sent_by_you(&channel.id, files);
         let slash = text.strip_prefix("/task").map(str::trim);
-        if let Some(rest) = slash.or((mode == AskMode::Task).then_some(text)) {
+        if let Some(rest) = slash
+            .or((mode == AskMode::Task).then_some(text))
+            .filter(|_| !channel.chat)
+        {
             if !rest.is_empty() || !files.is_empty() {
                 let title = if rest.is_empty() {
                     format!("Look at {}", attach::shown_name(&files[0]))
                 } else {
                     title_of(rest)
                 };
-                let id = self.start_task(&channel, &title, rest, Author::You, files, None);
-                self.say(
-                    Place::Channel(channel.id.clone()),
-                    Author::Coordinator,
-                    "On it. Running this as a task.",
-                    Some(&id),
+                let id = self.start_task(
+                    &channel,
+                    &title,
+                    rest,
+                    Origin {
+                        files,
+                        ..Default::default()
+                    },
                 );
+                self.asked.remove(&channel.id);
+                self.became_task(&channel.id, &id);
+                self.say(place, Author::Coordinator, "", Some(&id));
             }
             return;
         }
@@ -827,13 +1006,8 @@ impl Host {
             if ask.kind == AskKind::Approval {
                 return;
             }
-            self.store.commit(Change::Channel {
-                channel: Channel {
-                    ask: None,
-                    ..channel.clone()
-                },
-            });
-            self.settle(&Place::Channel(channel.id.clone()), None, "You answered.");
+            self.change_channel(&channel.id, |c| c.ask = None);
+            self.settle(&place, None, "You answered.");
             self.engine(EngineCmd::AnswerText {
                 task_id: channel_key(&channel.id),
                 ask_id: ask.id,
@@ -841,22 +1015,60 @@ impl Host {
             });
             return;
         }
-        let words = attach::with_note(text, files);
-        let prompt = format!("{}\n\n{words}", self.context(&channel.id, mode));
+        let title = if text.is_empty() {
+            attach::shown_name(&files[0])
+        } else {
+            text
+        };
+        if channel.chat
+            && files.is_empty()
+            && let Some(rule) = self.repeats(text, true)
+        {
+            // The agent never hears this, so it isn't in what it remembers.
+            self.offer(&channel.id, text, Some(rule));
+            return;
+        }
+        self.heard(&channel.id, &message, title);
+        let words = attach::with_note(&self.words_about(note.as_ref(), text), files);
+        let remembered = self.take_hand_over(&channel.id, &message);
+        let mut prompt = self.context(&channel, mode, &remembered);
+        if !prompt.is_empty() {
+            prompt.push_str("\n\n");
+        }
+        prompt.push_str(&words);
+        // The hand-over may have dropped its session: read it as it stands now.
+        let resume = self
+            .store
+            .ws
+            .channel(&channel.id)
+            .and_then(|c| c.session.as_ref())
+            .map(|s| s.thread.clone());
         self.engine(EngineCmd::Turn(TaskBrief {
             task_id: channel_key(&channel.id),
             title: channel.name.clone(),
             folder: channel.folder.clone(),
             prompt,
-            role: Role::Coordinator,
-            resume: channel.session.as_ref().map(|s| s.thread.clone()),
+            role: if channel.chat {
+                Role::Chat
+            } else {
+                Role::Coordinator
+            },
+            resume,
             settings: self.store.ws.settings.for_channel(&channel),
         }));
     }
 
-    /// What the channel agent should know before each turn: the channel's open tasks, and how
-    /// free it is to start new ones.
-    fn context(&self, channel_id: &str, mode: AskMode) -> String {
+    /// What the agent should know before each turn: what it is to remember (once, for a new
+    /// session), and in a channel the open tasks and how free it is to start new ones. A chat has
+    /// no tasks, so its context is empty most times.
+    fn context(&self, channel: &Channel, mode: AskMode, remembered: &str) -> String {
+        if channel.chat {
+            return match remembered {
+                "" => String::new(),
+                r => format!("<context>\n{r}\n</context>"),
+            };
+        }
+        let channel_id = channel.id.as_str();
         let mut tasks: Vec<&Task> = self
             .store
             .ws
@@ -866,6 +1078,10 @@ impl Host {
             .collect();
         tasks.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
         let mut out = String::from("<context>\n");
+        if !remembered.is_empty() {
+            out.push_str(remembered);
+            out.push_str("\n\n");
+        }
         if tasks.is_empty() {
             out.push_str("This channel has no open tasks.\n");
         } else {
@@ -906,10 +1122,14 @@ impl Host {
         channel: &Channel,
         title: &str,
         prompt: &str,
-        author: Author,
-        files: &[String],
-        folder: Option<String>,
+        origin: Origin<'_>,
     ) -> String {
+        let Origin {
+            author,
+            files,
+            folder,
+            schedule_id,
+        } = origin;
         let task_id = self.store.id("t");
         let folder = folder.unwrap_or_default();
         let now = self.now();
@@ -929,6 +1149,8 @@ impl Host {
             failure: None,
             named_by_you: false,
             past_plans: Vec::new(),
+            seen: false,
+            schedule_id: schedule_id.map(str::to_string),
             started_by: Some(if author == Author::You {
                 StartedBy::You
             } else {
@@ -939,7 +1161,7 @@ impl Host {
         if files.is_empty() {
             self.say(Place::Task(task_id.clone()), author, prompt, None);
         } else {
-            self.say_with_files(Place::Task(task_id.clone()), prompt, files);
+            self.say_with_files(Place::Task(task_id.clone()), prompt, files, None);
         }
         self.put(task);
         self.worker_turn(TaskBrief {
@@ -960,7 +1182,14 @@ impl Host {
 
     /// Words for a task's session: the person's reply, or a follow-up the agent passes on. A
     /// reply to a finished task asks for a change: it opens again.
-    fn reply(&mut self, task_id: &str, text: &str, author: Author, files: &[String]) {
+    fn reply(
+        &mut self,
+        task_id: &str,
+        text: &str,
+        author: Author,
+        files: &[String],
+        note: Option<Note>,
+    ) {
         let text = text.trim();
         let Some(mut t) = self.task(task_id) else {
             return;
@@ -968,13 +1197,17 @@ impl Host {
         if text.is_empty() && files.is_empty() {
             return;
         }
-        if files.is_empty() {
+        if files.is_empty() && note.is_none() {
             self.say(Place::Task(t.id.clone()), author, text, None);
         } else {
-            self.say_with_files(Place::Task(t.id.clone()), text, files);
+            self.say_with_files(Place::Task(t.id.clone()), text, files, note.clone());
+            self.sent_by_you(&t.channel_id, files);
         }
         let base = self.folder_of(&t.channel_id);
-        let words = attach::with_note(text, &files_for(&t.folder, &base, files));
+        let words = attach::with_note(
+            &self.words_about(note.as_ref(), text),
+            &files_for(&t.folder, &base, files),
+        );
         // Waiting in line: the words go with the turn that starts it.
         if t.queued {
             if let Some(b) = self.queue.iter_mut().find(|b| b.task_id == t.id) {
@@ -1007,6 +1240,7 @@ impl Host {
         }
         t.state = TaskState::Working;
         t.closed = false;
+        t.seen = false;
         t.failure = None;
         let settings = self.settings_for(&t.channel_id);
         let brief = TaskBrief {
@@ -1066,12 +1300,7 @@ impl Host {
         };
         let chose = chose(&ask, option);
         let id = channel.id.clone();
-        self.store.commit(Change::Channel {
-            channel: Channel {
-                ask: None,
-                ..channel
-            },
-        });
+        self.change_channel(&id, |c| c.ask = None);
         self.settle(&Place::Channel(id.clone()), None, &chose);
         self.engine(EngineCmd::Answer {
             task_id: channel_key(&id),
@@ -1114,7 +1343,8 @@ impl Host {
         true
     }
 
-    /// Closes a task: done and put away. A task that is not done yet stops first.
+    /// Puts a task away. One that is not done is dropped: it stops first, and can be picked up
+    /// again.
     fn close(&mut self, task_id: &str) {
         let Some(mut t) = self.task(task_id) else {
             return;
@@ -1122,7 +1352,8 @@ impl Host {
         if t.closed {
             return;
         }
-        if t.state != TaskState::Done {
+        let dropped = t.state != TaskState::Done;
+        if dropped {
             if t.queued {
                 self.queue.retain(|b| b.task_id != task_id);
                 t.queued = false;
@@ -1132,12 +1363,19 @@ impl Host {
                     task_id: task_id.into(),
                 });
             }
-            t.state = TaskState::Done;
+            t.state = TaskState::Stopped;
             t.ask = None;
         }
         t.closed = true;
-        self.settle_task_item(&t, CLOSED);
-        self.activity(task_id, "You closed this task.");
+        self.settle_task_item(&t, if dropped { DROPPED } else { CLOSED });
+        self.activity(
+            task_id,
+            if dropped {
+                "You dropped this task."
+            } else {
+                "You closed this task."
+            },
+        );
         self.put(t);
         self.pump();
     }
@@ -1166,6 +1404,7 @@ impl Host {
         t.state = TaskState::Working;
         t.failure = None;
         t.closed = false;
+        t.seen = false;
         t.summary = STARTING.into();
         // The old session's plan stays in the history; the new session starts its own list.
         if !t.steps.is_empty() {
@@ -1289,17 +1528,7 @@ impl Host {
                     return;
                 };
                 let folder = self.folder_of(&t.channel_id);
-                let made = self.written.entry(task_id).or_default();
-                let list = if chosen {
-                    &mut made.chosen
-                } else {
-                    &mut made.wrote
-                };
-                for mut d in files {
-                    d.path = relative(&d.path, &folder);
-                    list.retain(|o| o.path != d.path);
-                    list.push(d);
-                }
+                self.wrote(&folder, task_id, files, chosen);
             }
             EngineEvent::ToolCall {
                 task_id, call_id, ..
@@ -1337,6 +1566,62 @@ impl Host {
         }
     }
 
+    /// Files a conversation made in its running turn.
+    fn wrote(&mut self, folder: &str, key: String, files: Vec<Document>, chosen: bool) {
+        let made = self.written.entry(key).or_default();
+        let list = if chosen {
+            &mut made.chosen
+        } else {
+            &mut made.wrote
+        };
+        for mut d in files {
+            d.path = relative(&d.path, folder);
+            list.retain(|o| o.path != d.path);
+            list.push(d);
+        }
+    }
+
+    /// The files a chat's turn made go under its last words.
+    fn chat_made(&mut self, channel: &Channel) {
+        let Some(made) = self.written.remove(&channel_key(&channel.id)) else {
+            return;
+        };
+        let (docs, chosen) = if made.chosen.is_empty() {
+            (made.wrote, false)
+        } else {
+            (made.chosen, true)
+        };
+        let docs = self.made(&channel.id, None, docs, chosen);
+        if docs.is_empty() {
+            return;
+        }
+        let names: Vec<String> = docs
+            .iter()
+            .map(|d| hoomate_core::document::file_name(&d.path))
+            .collect();
+        self.answered(&channel.id, &format!("Wrote {}", names.join(", ")));
+        let place = Place::Channel(channel.id.clone());
+        let last = self
+            .store
+            .ws
+            .messages(&place)
+            .last()
+            .filter(|m| m.author == Author::Coordinator && m.note.is_none())
+            .cloned();
+        let mut m = last.unwrap_or_else(|| Message {
+            id: String::new(),
+            author: Author::Coordinator,
+            text: "Here it is.".into(),
+            at: self.now(),
+            ..Default::default()
+        });
+        if m.id.is_empty() {
+            m.id = self.store.id("m");
+        }
+        m.documents = docs;
+        self.store.commit(Change::Message { place, message: m });
+    }
+
     fn finished(&mut self, task_id: &str, result: Result<(), String>) {
         let Some(mut t) = self.task(task_id) else {
             return;
@@ -1349,13 +1634,17 @@ impl Host {
         match result {
             Ok(()) => {
                 let made = self.written.remove(task_id).unwrap_or_default();
-                let docs = if made.chosen.is_empty() {
-                    made.wrote
-                } else {
-                    made.chosen
+                // In a project of the person's own, the files it changed are not results: only
+                // what the agent names is.
+                let (docs, chosen) = match made.chosen.is_empty() {
+                    true if t.folder.is_empty() => (made.wrote, false),
+                    true => (Vec::new(), false),
+                    false => (made.chosen, true),
                 };
+                let docs = self.made(&t.channel_id, Some(task_id), docs, chosen);
                 t.state = TaskState::Done;
                 t.closed = false;
+                t.seen = false;
                 t.failure = None;
                 let text = if t.summary.is_empty() || t.summary == "Working on it." {
                     format!("{} is done.", t.title)
@@ -1397,14 +1686,11 @@ impl Host {
         let place = Place::Channel(channel.id.clone());
         match e {
             EngineEvent::Started { session, .. } => {
-                self.store.commit(Change::Channel {
-                    channel: Channel {
-                        session: Some(session),
-                        ..channel
-                    },
-                });
+                self.change_channel(&channel.id, |c| c.session = Some(session));
             }
+            EngineEvent::Said { .. } if self.offered.contains(&channel.id) => {}
             EngineEvent::Said { text, .. } => {
+                self.answered(&channel.id, &text);
                 // One hand-over: the agent's words carry the task's card, so the channel gets
                 // one line, not two that say the same.
                 let cards = self.cards.remove(&channel.id).unwrap_or_default();
@@ -1439,6 +1725,11 @@ impl Host {
             EngineEvent::Note { text, .. } => {
                 self.say(place, Author::Activity, &text, None);
             }
+            EngineEvent::Wrote {
+                task_id,
+                files,
+                chosen,
+            } if channel.chat => self.wrote(&channel.folder, task_id, files, chosen),
             EngineEvent::Wrote { .. } | EngineEvent::Plan { .. } => {}
             EngineEvent::Asks { task_id, ask } => {
                 if ask.kind == AskKind::Approval {
@@ -1457,12 +1748,7 @@ impl Host {
                 self.settle(&place, None, "Moved on.");
                 let ask_id = ask.id.clone();
                 let text = ask.question.clone();
-                self.store.commit(Change::Channel {
-                    channel: Channel {
-                        ask: Some(ask),
-                        ..channel
-                    },
-                });
+                self.change_channel(&channel.id, |c| c.ask = Some(ask));
                 self.post(
                     place,
                     Author::Coordinator,
@@ -1478,27 +1764,21 @@ impl Host {
             }
             EngineEvent::AskSettled { ask_id, .. } => {
                 if channel.ask.as_ref().is_some_and(|a| a.id == ask_id) {
-                    self.store.commit(Change::Channel {
-                        channel: Channel {
-                            ask: None,
-                            ..channel
-                        },
-                    });
+                    self.change_channel(&channel.id, |c| c.ask = None);
                     self.settle(&place, None, "Settled.");
                 }
             }
             EngineEvent::Finished { result, .. } => {
+                self.offered.remove(&channel.id);
+                if channel.chat {
+                    self.chat_made(&channel);
+                }
                 // Tasks it started but said nothing about still get their card.
                 for (task_id, line) in self.cards.remove(&channel.id).unwrap_or_default() {
                     self.say(place.clone(), Author::Coordinator, &line, Some(&task_id));
                 }
                 if channel.ask.is_some() {
-                    self.store.commit(Change::Channel {
-                        channel: Channel {
-                            ask: None,
-                            ..channel
-                        },
-                    });
+                    self.change_channel(&channel.id, |c| c.ask = None);
                     self.settle(&place, None, "The question ended.");
                 }
                 if let Err(reason) = result
@@ -1527,6 +1807,35 @@ impl Host {
         // A task the agent names must be one of this channel's.
         let own = |h: &Host, id: &str| h.task(id).filter(|t| t.channel_id == channel.id);
         match tool {
+            tools::OFFER_CHANNEL if channel.chat => {
+                let (said, files) = self
+                    .asked
+                    .get(&channel.id)
+                    .and_then(|id| {
+                        self.store
+                            .ws
+                            .messages(&Place::Channel(channel.id.clone()))
+                            .iter()
+                            .find(|m| m.id == *id)
+                    })
+                    .map(|m| (m.text.clone(), !m.attachments.is_empty()))
+                    .unwrap_or_default();
+                let words = if said.is_empty() { arg("work") } else { said };
+                if words.is_empty() {
+                    return ("offer_channel needs work.".into(), false);
+                }
+                // A schedule keeps words only: with a file, the work is done once.
+                let rule = self.repeats(&words, false).filter(|_| !files);
+                self.offer(&channel.id, &words, rule);
+                self.answered(&channel.id, "Offered to a channel.");
+                self.offered.insert(channel.id.clone());
+                (
+                    "The person sees a button that hands this to a channel. End your turn now."
+                        .into(),
+                    true,
+                )
+            }
+            _ if channel.chat => (format!("A chat has no tool {tool}."), false),
             tools::TASK_START => {
                 let brief = arg("brief");
                 if brief.is_empty() {
@@ -1544,8 +1853,18 @@ impl Host {
                         Err(why) => return (why, false),
                     },
                 };
-                let id = self.start_task(channel, &title, &brief, Author::Coordinator, &[], folder);
-                let line = "On it. Running this as a task.".to_string();
+                let id = self.start_task(
+                    channel,
+                    &title,
+                    &brief,
+                    Origin {
+                        author: Author::Coordinator,
+                        folder,
+                        ..Default::default()
+                    },
+                );
+                self.became_task(&channel.id, &id);
+                let line = String::new();
                 self.cards
                     .entry(channel.id.clone())
                     .or_default()
@@ -1566,8 +1885,9 @@ impl Host {
                 if text.is_empty() {
                     return ("task_message needs text.".into(), false);
                 }
-                self.reply(&t.id, &text, Author::Coordinator, &[]);
-                let line = format!("I passed that to the task: {}.", t.title);
+                self.reply(&t.id, &text, Author::Coordinator, &[], None);
+                self.became_task(&channel.id, &t.id);
+                let line = String::new();
                 self.cards
                     .entry(channel.id.clone())
                     .or_default()
@@ -1627,7 +1947,12 @@ impl Host {
     /// An engine call failed (hoocode missing, a crashed server).
     pub fn engine_failed(&mut self, task_id: &str, error: &str) {
         if let Some(channel) = channel_of(task_id) {
+            self.offered.remove(channel);
             if self.store.ws.channel(channel).is_some() {
+                // What it was to remember may not have reached it: say it again next time.
+                self.change_channel(channel, |c| {
+                    c.context.hand_over = c.session.is_none() && !c.context.items.is_empty();
+                });
                 self.say(
                     Place::Channel(channel.to_string()),
                     Author::Activity,
@@ -1665,6 +1990,10 @@ impl Host {
         self.item(&t, ItemKind::Ask, &text, Some(&ask_id), Vec::new());
         self.put(t);
     }
+}
+
+fn refusal(done: Result<(), String>) -> Option<HostMessage> {
+    done.err().map(|reason| HostMessage::Refused { reason })
 }
 
 /// Told to the channel agent, with the open tasks, before each ask.
@@ -1790,7 +2119,11 @@ pub fn slug(name: &str) -> String {
     if s.is_empty() { "channel".into() } else { s }
 }
 
+mod artefacts;
+mod chats;
+mod memory;
 mod reorganise;
+mod schedules;
 
 /// A checklist line that came from an agent's command or file change before v0.1.12.
 fn is_old_activity_step(text: &str) -> bool {

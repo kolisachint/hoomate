@@ -40,6 +40,10 @@ pub struct HostSettings {
     pub max_running: u32,
     /// 0: never.
     pub idle_minutes: u32,
+    /// An index into `keep_chats_labels()`.
+    pub keep_chats: u32,
+    /// An index into `missed_labels()`.
+    pub missed: u32,
     // 🛡️ Approvals
     pub ask: AskChoice,
     /// On or off for each line of `always_ask_labels()`, in that order.
@@ -110,19 +114,6 @@ pub struct HostVersions {
     pub hoocode: String,
 }
 
-/// The lines at the top of a task's view.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct TaskHeadInfo {
-    /// "Needs you", "Queued"…, drawn in the state's colour.
-    pub state: String,
-    /// " · in 🪶 Inkuno · started by the agent · 6m".
-    pub rest: String,
-    /// "↩ Results and asks go back to …".
-    pub back: String,
-    /// "Progress · 2 of 5".
-    pub progress: String,
-}
-
 /// One Settings page the phone shows.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SettingsPage {
@@ -131,7 +122,7 @@ pub struct SettingsPage {
     pub name: String,
 }
 
-/// The Settings pages the phone shows, in order (the Mac also has General and Keyboard).
+/// The Settings pages the phone shows, in order (the Mac also has Keyboard).
 #[uniffi::export]
 pub fn phone_settings_pages() -> Vec<SettingsPage> {
     choices::SECTIONS
@@ -214,6 +205,27 @@ pub fn idle_choices() -> Vec<IdleChoice> {
         .collect()
 }
 
+/// "A chat archives itself after", in order.
+#[uniffi::export]
+pub fn keep_chats_labels() -> Vec<String> {
+    choices::KEEP_CHATS
+        .iter()
+        .map(|(_, l)| l.to_string())
+        .collect()
+}
+
+/// "When the laptop was asleep at a schedule's time", in order.
+#[uniffi::export]
+pub fn missed_labels() -> Vec<String> {
+    choices::MISSED.iter().map(|(_, l)| l.to_string()).collect()
+}
+
+/// "On open, show", in order.
+#[uniffi::export]
+pub fn open_to_labels() -> Vec<String> {
+    choices::OPEN_TO.iter().map(|l| l.to_string()).collect()
+}
+
 #[uniffi::export]
 impl HoomateClient {
     /// The host's settings, as the host last sent them.
@@ -268,13 +280,10 @@ impl HoomateClient {
             .with_workspace(|ws| ws.groups.iter().map(group_edit).collect())
     }
 
-    /// One channel, for its settings page (Home has none).
+    /// One channel or chat, for its settings page.
     pub fn channel_edit(&self, channel_id: String) -> Option<ChannelEdit> {
-        self.client.with_workspace(|ws| {
-            ws.channel(&channel_id)
-                .filter(|c| !c.home)
-                .map(channel_edit)
-        })
+        self.client
+            .with_workspace(|ws| ws.channel(&channel_id).map(channel_edit))
     }
 
     /// The archived channels, to restore.
@@ -282,7 +291,7 @@ impl HoomateClient {
         self.client.with_workspace(|ws| {
             ws.channels
                 .iter()
-                .filter(|c| c.archived && !c.home)
+                .filter(|c| c.archived && !c.home && !c.chat && c.deleted_at.is_none())
                 .map(channel_edit)
                 .collect()
         })
@@ -330,6 +339,10 @@ impl HoomateClient {
     pub fn write_instructions(&self, channel_id: String, text: String) -> Result<(), HoomateError> {
         self.send(ClientMessage::WriteInstructions { channel_id, text })
     }
+}
+
+fn index(at: Option<usize>) -> u32 {
+    at.and_then(|i| u32::try_from(i).ok()).unwrap_or(0)
 }
 
 fn sentence(w: &str) -> String {
@@ -387,6 +400,12 @@ pub(crate) fn from_settings(s: &Settings) -> HostSettings {
         effort: a.effort.clone(),
         max_running: a.max_running,
         idle_minutes: a.idle_minutes,
+        keep_chats: index(
+            choices::KEEP_CHATS
+                .iter()
+                .position(|(k, _)| *k == a.keep_chats),
+        ),
+        missed: index(choices::MISSED.iter().position(|(m, _)| *m == a.missed)),
         ask: ask_choice(p.ask),
         always_ask: p.always_ask.items().iter().map(|(_, on)| *on).collect(),
         files: files_choice(p.files),
@@ -410,6 +429,12 @@ pub(crate) fn to_settings(mut base: Settings, h: HostSettings) -> Result<Setting
     a.effort = h.effort.filter(|e| !e.trim().is_empty());
     a.max_running = h.max_running;
     a.idle_minutes = h.idle_minutes;
+    if let Some((keep, _)) = choices::KEEP_CHATS.get(h.keep_chats as usize) {
+        a.keep_chats = *keep;
+    }
+    if let Some((missed, _)) = choices::MISSED.get(h.missed as usize) {
+        a.missed = *missed;
+    }
     let p = &mut base.approvals;
     p.ask = match h.ask {
         AskChoice::Always => AskWhen::Always,

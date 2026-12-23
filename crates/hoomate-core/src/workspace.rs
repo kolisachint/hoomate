@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use hoomate_protocol::{
-    Change, Channel, Group, Message, ModelChoice, Place, Settings, Snapshot, Task, TaskState,
-    Workstation,
+    Artefact, Change, Channel, Group, Message, ModelChoice, Place, Schedule, Settings, Snapshot,
+    Task, TaskState, Workstation,
 };
 
 /// A change came out of order: the client missed one and must ask for a fresh snapshot
@@ -34,6 +34,8 @@ pub struct Workspace {
     pub settings: Settings,
     /// The models hoocode offers.
     pub models: Vec<ModelChoice>,
+    pub artefacts: Vec<Artefact>,
+    pub schedules: Vec<Schedule>,
 }
 
 impl Workspace {
@@ -42,7 +44,19 @@ impl Workspace {
     pub fn shape(&self) -> Workspace {
         Workspace {
             groups: self.groups.clone(),
-            channels: self.channels.clone(),
+            channels: self
+                .channels
+                .iter()
+                .map(|c| Channel {
+                    id: c.id.clone(),
+                    group_id: c.group_id.clone(),
+                    home: c.home,
+                    archived: c.archived,
+                    chat: c.chat,
+                    deleted_at: c.deleted_at,
+                    ..Default::default()
+                })
+                .collect(),
             ..Workspace::default()
         }
     }
@@ -57,6 +71,8 @@ impl Workspace {
             messages: s.messages.into_iter().collect(),
             settings: s.settings,
             models: s.models,
+            artefacts: s.artefacts,
+            schedules: s.schedules,
         };
         ws.sort_tasks();
         ws
@@ -78,6 +94,8 @@ impl Workspace {
             messages,
             settings: self.settings.clone(),
             models: self.models.clone(),
+            artefacts: self.artefacts.clone(),
+            schedules: self.schedules.clone(),
         }
     }
 
@@ -124,6 +142,27 @@ impl Workspace {
                 reorder(&mut self.groups, &groups, |g| &g.id);
                 reorder(&mut self.channels, &channels, |c| &c.id);
             }
+            Change::Artefact { artefact } => upsert(&mut self.artefacts, artefact, |a| &a.id),
+            Change::Schedule { schedule } => upsert(&mut self.schedules, schedule, |s| &s.id),
+            Change::Gone {
+                channels,
+                tasks,
+                schedules,
+                messages,
+            } => {
+                self.channels.retain(|c| !channels.contains(&c.id));
+                self.tasks.retain(|t| !tasks.contains(&t.id));
+                self.schedules.retain(|s| !schedules.contains(&s.id));
+                self.messages.retain(|place, _| match place {
+                    Place::Channel(c) => !channels.contains(c),
+                    Place::Task(t) => !tasks.contains(t),
+                });
+                for (place, id) in messages {
+                    if let Some(list) = self.messages.get_mut(&place) {
+                        list.retain(|m| m.id != id);
+                    }
+                }
+            }
         }
     }
 
@@ -154,12 +193,54 @@ impl Workspace {
         &self.tasks
     }
 
-    /// The channels of a group, in the order the host keeps them (the home channel is shown on
-    /// its own, above the groups, and left out here, and so are archived channels).
-    pub fn channels_in<'a>(&'a self, group_id: &'a str) -> impl Iterator<Item = &'a Channel> + 'a {
-        self.channels
+    pub fn artefact(&self, id: &str) -> Option<&Artefact> {
+        self.artefacts.iter().find(|a| a.id == id)
+    }
+
+    pub fn schedule(&self, id: &str) -> Option<&Schedule> {
+        self.schedules.iter().find(|s| s.id == id)
+    }
+
+    /// The person's chats, the newest said in first.
+    pub fn chats(&self) -> Vec<&Channel> {
+        self.chats_where(|c| !c.archived)
+    }
+
+    /// The chats that archived themselves or were archived by hand, newest first.
+    pub fn archived_chats(&self) -> Vec<&Channel> {
+        self.chats_where(|c| c.archived)
+    }
+
+    fn chats_where(&self, keep: impl Fn(&Channel) -> bool) -> Vec<&Channel> {
+        let mut out: Vec<&Channel> = self
+            .channels
             .iter()
-            .filter(move |c| c.group_id == group_id && !c.home && !c.archived)
+            .filter(|c| c.chat && c.deleted_at.is_none() && keep(c))
+            .collect();
+        out.sort_by(|a, b| b.used_at.cmp(&a.used_at).then_with(|| b.id.cmp(&a.id)));
+        out
+    }
+
+    /// Whether `channel_id` is a chat.
+    pub fn is_chat(&self, channel_id: &str) -> bool {
+        self.channel(channel_id).is_some_and(|c| c.chat)
+    }
+
+    /// Every channel that takes work, in the order the lists show them: General first, then each
+    /// group's.
+    pub fn work_channels(&self) -> Vec<&Channel> {
+        self.home()
+            .into_iter()
+            .chain(self.live_groups().flat_map(|g| self.channels_in(&g.id)))
+            .collect()
+    }
+
+    /// The channels of a group, in the order the host keeps them (the home channel is shown on
+    /// its own, above the groups, and left out here, and so are archived channels and chats).
+    pub fn channels_in<'a>(&'a self, group_id: &'a str) -> impl Iterator<Item = &'a Channel> + 'a {
+        self.channels.iter().filter(move |c| {
+            c.group_id == group_id && !c.home && !c.archived && !c.chat && c.deleted_at.is_none()
+        })
     }
 
     /// The channels of a group that every app lists (the desktop sidebar and the iPhone list
@@ -176,15 +257,18 @@ impl Workspace {
         self.groups.iter().filter(|g| !g.archived)
     }
 
-    /// The tasks of a channel, newest first.
-    /// A channel the sidebar shows: it exists, is not archived, and its group is not archived.
-    /// Home is always live.
+    /// A channel or chat the person can open: it exists, is not archived or deleted, and its group
+    /// is not archived. Home is always live.
     pub fn is_live(&self, channel_id: &str) -> bool {
         self.channel(channel_id).is_some_and(|c| {
-            c.home || (!c.archived && self.group(&c.group_id).is_none_or(|g| !g.archived))
+            c.home
+                || (!c.archived
+                    && c.deleted_at.is_none()
+                    && self.group(&c.group_id).is_none_or(|g| !g.archived))
         })
     }
 
+    /// The tasks of a channel, newest first.
     pub fn tasks_in<'a>(&'a self, channel_id: &'a str) -> impl Iterator<Item = &'a Task> + 'a {
         self.tasks
             .iter()
@@ -200,41 +284,13 @@ impl Workspace {
         self.messages.get(place).map(Vec::as_slice).unwrap_or(&[])
     }
 
-    /// The Home feed: Home's own messages, with every other channel's task items (asks,
-    /// results, stops) mixed in by time. The copies are the channel's own messages, so an item
-    /// settled in its channel reads settled here too, and an answer from here reaches the task.
-    pub fn home_feed(&self) -> Vec<&Message> {
-        let Some(home) = self.home() else {
-            return Vec::new();
-        };
-        let mut feed: Vec<&Message> = self
-            .messages(&Place::Channel(home.id.clone()))
-            .iter()
-            .collect();
-        for c in self
-            .channels
-            .iter()
-            .filter(|c| !c.home && self.is_live(&c.id))
-        {
-            feed.extend(
-                self.messages(&Place::Channel(c.id.clone()))
-                    .iter()
-                    .filter(|m| m.item.is_some()),
-            );
-        }
-        // A stable sort keeps each feed's own order for messages with the same time.
-        feed.sort_by_key(|m| m.at);
-        feed
-    }
-
-    /// How many asks wait on the person in a channel: its tasks that need you, and the channel
-    /// agent's own question.
+    /// How many things wait on the person in a channel: its open decisions (the channel agent's own
+    /// question too) and its stopped tasks. The amber number, the same everywhere.
     pub fn needs_you_in_channel(&self, channel_id: &str) -> usize {
-        let agent = self.channel(channel_id).is_some_and(|c| c.ask.is_some());
-        self.tasks_in(channel_id)
-            .filter(|t| t.state == TaskState::NeedsYou && !t.closed)
-            .count()
-            + usize::from(agent)
+        let agent = self
+            .channel(channel_id)
+            .is_some_and(|c| c.ask.is_some() && !c.chat);
+        self.tasks_in(channel_id).filter(|t| waits(t)).count() + usize::from(agent)
     }
 
     /// A channel's tasks still on the person's list (not closed), newest first.
@@ -276,6 +332,11 @@ impl Workspace {
             &g.emoji
         }
     }
+}
+
+/// Whether a task waits on the person: a decision, or a stop to resume or drop.
+pub fn waits(t: &Task) -> bool {
+    !t.closed && matches!(t.state, TaskState::NeedsYou | TaskState::Stopped)
 }
 
 fn place_key(p: &Place) -> (u8, &str) {
@@ -324,6 +385,8 @@ pub(crate) mod tests {
             failure: None,
             named_by_you: false,
             past_plans: Vec::new(),
+            seen: false,
+            schedule_id: None,
             started_by: None,
             folder: String::new(),
         }
@@ -438,6 +501,7 @@ pub(crate) mod tests {
             item: None,
             attachments: Vec::new(),
             step: false,
+            note: None,
             documents: Vec::new(),
         };
         ws.apply_unchecked(Change::Message {
@@ -471,37 +535,5 @@ pub(crate) mod tests {
         ws.apply_unchecked(Change::Channel { channel: c });
         assert_eq!(ws.home().unwrap().id, "paperwork");
         assert_eq!(ws.channels.iter().filter(|c| c.home).count(), 1);
-    }
-
-    #[test]
-    fn home_repeats_every_channels_items() {
-        use hoomate_protocol::{FeedItem, ItemKind};
-        let msg = |id: &str, at: i64, item: Option<ItemKind>| Message {
-            id: id.into(),
-            author: Author::Coordinator,
-            text: id.into(),
-            at,
-            task_id: item.map(|_| "t2".into()),
-            item: item.map(|kind| FeedItem {
-                kind,
-                ask_id: None,
-                documents: vec![],
-                settled: None,
-            }),
-            attachments: Vec::new(),
-            step: false,
-            documents: Vec::new(),
-        };
-        let mut ws = sample();
-        ws.messages.insert(
-            Place::Channel("home".into()),
-            vec![msg("hello", 1, None), msg("later", 9, None)],
-        );
-        ws.messages.insert(
-            Place::Channel("garden".into()),
-            vec![msg("chat", 2, None), msg("ask", 5, Some(ItemKind::Ask))],
-        );
-        let ids: Vec<&str> = ws.home_feed().iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, vec!["hello", "ask", "later"]);
     }
 }

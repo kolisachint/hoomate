@@ -2,7 +2,7 @@
 # Usage: scripts/demo-host.sh [HOOMATE_HOME]      (default: a new temporary folder)
 #
 # Starts `hoomate host --demo` (the scripted worker, no hoocode needed) in the background with a
-# few channels and asks seeded, and prints two lines: the pairing line, then the host's pid.
+# few channels, asks, chats and artefacts seeded, and prints two lines: the pairing line, then the host's pid.
 # The iPhone UI walk (CI apple job) and the desktop screenshots run against it. Stop it with
 # `kill <pid>`. Needs a built `hoomate` (cargo build -p hoomate-cli); HOOMATE_BIN overrides it.
 set -euo pipefail
@@ -29,6 +29,44 @@ done
     >/dev/null
 "$bin" channel add "Code/hoomate" --emoji "🦉" --group-emoji "💻" \
     --description "This app: host, apps, releases" >/dev/null
+# A few artefacts of each kind, and two chats.
+files="$HOOMATE_HOME/demo-files"
+mkdir -p "$files"
+cat >"$files/planting-calendar.md" <<'EOF'
+# Planting calendar
+
+Sow **indoors** first, then plant out after the last frost.
+
+## March
+
+- Tomatoes and peppers, indoors
+- Peas, outdoors
+
+## April
+
+- [x] Order seeds
+- [ ] Turn the compost
+- [ ] Beans, under cover
+EOF
+cat >"$files/seed-costs.csv" <<'EOF'
+Seed,Packets,Cost
+Tomato,2,£4.20
+Pea,3,£5.10
+Bean,1,£2.40
+EOF
+cat >"$files/bed-plan.html" <<'EOF'
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Bed plan</title>
+<style>body{font:16px/1.5 system-ui;margin:2rem;max-width:36rem}td{border:1px solid #bbb;padding:.6rem 1rem}</style></head>
+<body><h1>Bed plan</h1><p>Two beds, each 1 m by 2 m.</p>
+<table><tr><td>Tomatoes</td><td>Basil</td></tr><tr><td>Peas</td><td>Beans</td></tr></table>
+</body></html>
+EOF
+"$bin" add --channel "Garden plan" "$files"/planting-calendar.md "$files"/seed-costs.csv \
+    "$files"/bed-plan.html >/dev/null
+"$bin" chat "What grows well next to tomatoes?" >/dev/null
+"$bin" chat "Make a one page list of easy dinners" >/dev/null
+
 "$bin" ask --channel "Garden plan" "Plan a small vegetable garden for the spring" >/dev/null
 "$bin" ask --channel "hoomate" "Write the release notes for v0.1" >/dev/null
 "$bin" ask "Find a dentist open on Saturdays" >/dev/null

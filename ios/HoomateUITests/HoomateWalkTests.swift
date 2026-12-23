@@ -1,9 +1,10 @@
 import XCTest
 
 /// A walk through every screen against a real host: `scripts/demo-host.sh` starts
-/// `hoomate host --demo` with seeded channels and asks, and its pairing line reaches this runner as
-/// HOOMATE_PAIRING (xcodebuild passes TEST_RUNNER_HOOMATE_PAIRING through). Each step asserts what
-/// it relies on and attaches a screenshot named `NN-screen-light` or `NN-screen-dark`.
+/// `hoomate host --demo` with seeded channels, chats, artefacts and asks, and its pairing line
+/// reaches this runner as HOOMATE_PAIRING (xcodebuild passes TEST_RUNNER_HOOMATE_PAIRING through).
+/// Each step asserts what it relies on and attaches a screenshot named `NN-screen-light` or
+/// `NN-screen-dark`.
 final class HoomateWalkTests: XCTestCase {
     private var pairing: String {
         ProcessInfo.processInfo.environment["HOOMATE_PAIRING"] ?? ""
@@ -19,158 +20,186 @@ final class HoomateWalkTests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["HOOMATE_THEME"] = "light"
         app.launch()
-        expect(app.textFields["pair.field"], "the pairing field")
+        expect(any(app, "pair.field"), "the pairing field")
         shot(app, "00-pairing-light")
     }
 
     /// Dark, looking only (the light walk answers the asks).
     func test1LookDark() {
         let app = launch(theme: "dark")
-        expect(app.buttons["row.home"], "Home row")
-        shot(app, "01-workspace-dark")
-        openFirstWaitingTask(app)
-        shot(app, "03-task-ask-dark")
+        expect(any(app, "turn.card"), "what waits on Home")
+        shot(app, "01-home-dark")
+        app.buttons["turn.open"].firstMatch.tap()
+        expect(any(app, "task.state"), "the task's state")
+        shot(app, "02-task-dark")
+        app.buttons["bar.back"].tap()
+        go(app, "Channels")
+        expect(row(app, "channel", "Garden plan"), "the Garden plan channel")
+        shot(app, "03-channels-dark")
+        row(app, "channel", "Garden plan").tap()
+        expect(any(app, "box.field"), "the channel's box")
+        shot(app, "04-channel-dark")
+        app.buttons["bar.now"].tap()
+        expect(any(app, "now.sheet"), "Now")
+        shot(app, "05-now-dark")
     }
 
-    func test2WalkLight() {
+    func test2Places() {
         let app = launch(theme: "light")
 
-        // 01 The workspace: 🙋 Needs you first, 🏠 Home, then the groups with their channels.
-        expect(app.buttons["row.home"], "Home row")
-        expect(needsRow(app), "an ask in Needs you")
-        expect(channelRow(app, "Garden plan"), "the Garden plan channel")
-        shot(app, "01-workspace-light")
+        // Home: what waits first, with its answers.
+        expect(any(app, "turn.card"), "what waits on Home")
+        shot(app, "10-home-light")
 
-        // 01b Edit: ⋯ menus on groups and channels, and New group.
-        app.buttons["nav.edit"].tap()
-        scrollTo(app, app.buttons["edit.newgroup"])
-        expect(app.buttons["edit.newgroup"], "New group in Edit")
-        shot(app, "01b-workspace-edit-light")
-
-        // 01c New group: a name, an emoji from the grid, and Create; the laptop adds it.
-        app.buttons["edit.newgroup"].tap()
-        let newName = app.textFields["new.name"]
-        expect(newName, "the new group's name field")
-        newName.tap()
-        newName.typeText("Side projects")
-        app.buttons["new.emoji:💡"].firstMatch.tap()
-        shot(app, "01c-new-group-light")
-        app.buttons["new.create"].tap()
-        expect(
-            app.buttons.matching(NSPredicate(format: "label == %@", "Side projects")).firstMatch,
-            "the new group on the workspace", timeout: 10)
-        app.buttons["nav.edit"].tap()
-        for _ in 0..<3 { app.swipeDown() }
-
-        // 02 Home: its own feed, with every channel's asks and results.
-        app.buttons["row.home"].tap()
-        expect(app.descendants(matching: .any)["composer.field"].firstMatch, "Home's composer")
-        shot(app, "02-home-light")
-        back(app)
-
-        // 03 The task with its question and answer buttons.
-        openFirstWaitingTask(app)
-        shot(app, "03-task-ask-light")
-
-        // 04 Approve: the worker finishes, the task is Done with its result, and Close closes it.
+        // The task it belongs to; approving it there brings its result.
+        app.buttons["turn.open"].firstMatch.tap()
+        expect(any(app, "task.state"), "the task's state")
+        shot(app, "11-task-asks-light")
         app.buttons["Approve"].firstMatch.tap()
-        expect(app.buttons["task.close"], "the Done card's Close", timeout: 20)
-        shot(app, "04-task-done-light")
+        expect(any(app, "task.result"), "the task's result", timeout: 40)
+        app.buttons["task.steps"].tap()
+        shot(app, "12-task-done-light")
 
-        // 04b The file the worker made shows as a chip on its words; it opens in the reader.
-        let fileChip = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier BEGINSWITH 'document.chip.'")).firstMatch
-        expect(fileChip, "the made file's chip on the worker's words")
-        fileChip.tap()
-        expect(app.descendants(matching: .any)["document.text"].firstMatch, "the file in the reader")
-        shot(app, "04b-task-file-light")
-        back(app)
-        expect(app.buttons["task.close"], "the Done card's Close")
-        app.buttons["task.close"].tap()
-        expect(app.buttons["task.reopen"], "the Closed card's Reopen")
+        // A swipe from the edge goes back, with no bar at the top.
+        swipeBack(app)
+        expect(app.buttons["place.Home"], "the four places after a swipe back")
+        shot(app, "13-home-answered-light")
 
-        // 05 Back to the channel: the agent's feed with its items, settled in place.
-        back(app)
-        let field = app.descendants(matching: .any)["composer.field"].firstMatch
-        expect(field, "the channel's composer")
-        shot(app, "05-channel-light")
+        // Chat: the chats, and a new one from the box.
+        go(app, "Chat")
+        expect(rows(app, "chat").firstMatch, "a chat")
+        shot(app, "14-chat-light")
+        type(app, "Which herbs like shade?")
+        app.buttons["box.send"].tap()
+        expect(app.staticTexts["Which herbs like shade?"].firstMatch, "the words in the new chat")
+        expect(app.buttons["channel.context"], "the chat's context line")
+        hideKeyboard(app)
+        shot(app, "15-chat-open-light")
 
-        // 06 Start a task with the ＋ menu's "Who decides".
-        app.buttons["composer.plus"].tap()
-        let start = app.buttons["Start a task"]
-        expect(start, "the Start a task choice")
-        start.tap()
-        expect(app.staticTexts["composer.mode"], "the composer's mode line")
-        field.tap()
-        field.typeText("Order tomato seeds from the shop")
-        app.buttons["composer.send"].tap()
+        // Its context: start fresh, and Undo.
+        app.buttons["channel.context"].tap()
+        expect(app.buttons["context.fresh"], "Start fresh")
+        shot(app, "16-context-light")
+
+        // The bar leads to the top of Chat.
+        app.buttons["bar.place"].tap()
+        expect(rows(app, "chat").firstMatch, "the chats again")
+    }
+
+    func test3Channels() {
+        let app = launch(theme: "light")
+        go(app, "Channels")
+        expect(row(app, "channel", "Garden plan"), "the Garden plan channel")
+        shot(app, "20-channels-light")
+
+        // Edit: every row has its menu, and can be dragged.
+        app.buttons["channels.edit"].tap()
+        expect(any(app, "arrange.Garden plan"), "Garden plan while arranging")
+        shot(app, "21-channels-edit-light")
+        app.buttons["channels.edit"].tap()
+
+        // A new channel opens once the laptop has made it.
+        scrollTo(app, app.buttons["new.channel"])
+        app.buttons["new.channel"].tap()
+        expect(any(app, "new.name"), "the new channel's name")
+        any(app, "new.name").tap()
+        any(app, "new.name").typeText("Side projects")
+        shot(app, "22-new-channel-light")
+        app.buttons["form.save"].tap()
+        expect(app.buttons["channel.context"], "the new channel, open", timeout: 20)
+        XCTAssertTrue(app.buttons["bar.place"].label.hasPrefix("Side projects"))
+
+        // A channel: its feed, and words with a time in them become a schedule.
+        app.buttons["bar.place"].tap()
+        row(app, "channel", "Garden plan").tap()
+        expect(any(app, "task.card"), "a task in the feed")
+        shot(app, "23-channel-light")
+        type(app, "Every weekday at 7 check the weather for the beds")
+        expect(any(app, "box.when"), "the time over the box")
+        shot(app, "24-channel-time-light")
+        app.buttons["box.send"].tap()
+        expect(app.buttons["feed.schedule"].firstMatch, "the schedule in the feed")
+        hideKeyboard(app)
+
+        // Words with no time go to the agent.
+        type(app, "Order tomato seeds from the shop")
+        app.buttons["box.send"].tap()
         expect(app.staticTexts["Order tomato seeds from the shop"].firstMatch, "the asked line")
-        shot(app, "06-asked-light")
+        hideKeyboard(app)
+        shot(app, "25-channel-asked-light")
 
-        // 07 The Active tray above the composer opens a live task.
-        let chip = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tray.'")).firstMatch
-        expect(chip, "a task in the Active tray", timeout: 20)
-        shot(app, "07-tray-light")
+        // Scheduled, from Home.
+        app.buttons["bar.back"].tap()
+        go(app, "Home")
+        scrollTo(app, app.buttons["home.scheduled"])
+        app.buttons["home.scheduled"].tap()
+        expect(rows(app, "", prefix: "schedule.").firstMatch, "the schedule in Scheduled")
+        shot(app, "26-scheduled-light")
+        rows(app, "", prefix: "schedule.").firstMatch.tap()
+        expect(any(app, "schedule.text"), "the schedule's form")
+        shot(app, "27-schedule-form-light")
+        app.buttons["form.cancel"].tap()
+    }
 
-        // 08 Back to the workspace, and 📎 Files: every file sent and made, with where it came from.
-        back(app)
-        expect(app.buttons["row.home"], "Home row")
-        let filesRow = app.descendants(matching: .any)["row.files"].firstMatch
-        scrollTo(app, filesRow)
-        filesRow.tap()
-        let fileRow = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier BEGINSWITH 'files.row.'")).firstMatch
-        expect(fileRow, "a file in Files")
-        shot(app, "07b-files-light")
-        fileRow.tap()
-        expect(app.descendants(matching: .any)["document.text"].firstMatch, "the file in the reader")
-        shot(app, "07c-file-open-light")
-        back(app)
-        back(app)
-        for _ in 0..<3 { app.swipeDown() }
+    func test4Artefacts() {
+        let app = launch(theme: "light")
+        go(app, "Artefacts")
+        expect(row(app, "artefact", "planting-calendar.md"), "the planting calendar")
+        shot(app, "30-artefacts-light")
 
-        // The search palette.
-        expect(app.buttons["row.home"], "Home row")
-        app.buttons["nav.search"].tap()
-        expect(app.descendants(matching: .any)["palette.sheet"].firstMatch, "the palette")
-        shot(app, "08-palette-light")
+        // A document, full screen, and its box.
+        row(app, "artefact", "planting-calendar.md").tap()
+        expect(any(app, "document.text"), "the document", timeout: 20)
+        shot(app, "31-document-light")
+        app.buttons["bar.ask"].tap()
+        expect(any(app, "box.field"), "the document's box")
+        shot(app, "32-document-ask-light")
+        hideKeyboard(app)
+        app.buttons["bar.back"].tap()
 
-        // 09 Type to find a channel, and open it.
-        let search = app.searchFields.firstMatch
-        expect(search, "the search field")
-        search.tap()
-        search.typeText("gard")
+        // A table and a page.
+        row(app, "artefact", "seed-costs.csv").tap()
+        expect(any(app, "document.text"), "the table", timeout: 20)
+        shot(app, "33-table-light")
+        app.buttons["bar.back"].tap()
+        row(app, "artefact", "bed-plan.html").tap()
+        expect(any(app, "document.page"), "the page", timeout: 20)
+        expect(app.staticTexts["Bed plan"].firstMatch, "the page's own words", timeout: 20)
+        shot(app, "34-page-light")
+        app.buttons["bar.back"].tap()
+
+        // One box asks, finds and schedules.
+        app.buttons["ask.open"].tap()
+        let ask = any(app, "ask.field")
+        expect(ask, "the ask box")
+        ask.typeText("gard")
+        shot(app, "35-ask-light")
+        // A slow simulator can take 30 s to settle after typing.
         let found = app.buttons.matching(
-            NSPredicate(format: "identifier BEGINSWITH 'palette.' AND label BEGINSWITH 'Garden plan'")
+            NSPredicate(format: "identifier BEGINSWITH 'ask.row.' AND label CONTAINS 'Garden plan'")
         ).firstMatch
-        // A slow simulator can take 30 s to settle after typing or a screen change.
-        expect(found, "the Garden plan channel in the palette", timeout: 30)
-        shot(app, "09-palette-found-light")
+        expect(found, "Garden plan in the box", timeout: 30)
         found.tap()
-        expect(app.descendants(matching: .any)["composer.field"].firstMatch, "the channel's composer", timeout: 30)
+        expect(app.buttons["channel.context"], "the channel", timeout: 30)
+    }
 
-        // 10 Settings, from the workspace's ⚙️.
-        back(app)
-        app.buttons["nav.settings"].tap()
-        expect(app.buttons["settings.workstation"], "the Workstation section")
-        shot(app, "10-settings-light")
-
-        // 11 Agents: the laptop's own settings, shared with the Mac.
+    func test5Settings() {
+        let app = launch(theme: "light")
+        expect(app.buttons["home.settings"], "Settings on Home")
+        app.buttons["home.settings"].tap()
+        expect(app.buttons["settings.agents"], "the Agents section")
+        shot(app, "40-settings-light")
         app.buttons["settings.agents"].tap()
-        expect(app.descendants(matching: .any)["settings.autostart"].firstMatch, "the Agents page")
-        shot(app, "11-settings-agents-light")
-        back(app)
-
-        // 12 A channel's settings, from Settings › Channels.
+        expect(any(app, "settings.autostart"), "the Agents page")
+        shot(app, "41-settings-agents-light")
+        app.buttons["bar.back"].tap()
         app.buttons["settings.channels"].tap()
-        let garden = app.buttons.matching(
-            NSPredicate(format: "identifier BEGINSWITH 'settings.channel:' AND label CONTAINS 'Garden plan'")
-        ).firstMatch
+        let garden = app.buttons["settings.channel.Garden plan"]
         expect(garden, "Garden plan under Channels")
-        shot(app, "12-settings-channels-light")
+        shot(app, "42-settings-channels-light")
         garden.tap()
-        expect(app.buttons["channelsettings.archive"], "the channel's Archive button")
-        shot(app, "13-channel-settings-light")
+        expect(app.buttons["channelsettings.instructions"], "the channel's instructions")
+        shot(app, "43-channel-settings-light")
     }
 
     // MARK: Helpers
@@ -180,36 +209,53 @@ final class HoomateWalkTests: XCTestCase {
         app.launchEnvironment["HOOMATE_PAIRING"] = pairing
         app.launchEnvironment["HOOMATE_THEME"] = theme
         app.launch()
+        expect(app.buttons["place.Home"], "the bar", timeout: 30)
         return app
     }
 
-    /// Opens the first task in 🙋 Needs you.
-    private func openFirstWaitingTask(_ app: XCUIApplication) {
-        let row = needsRow(app)
-        expect(row, "a waiting task")
-        row.tap()
-        expect(app.descendants(matching: .any)["task.ask"].firstMatch, "the task's question")
+    private func any(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.descendants(matching: .any)[id].firstMatch
     }
 
-    private func needsRow(_ app: XCUIApplication) -> XCUIElement {
-        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'needs.task:'")).firstMatch
-    }
-
-    private func channelRow(_ app: XCUIApplication, _ name: String) -> XCUIElement {
+    private func rows(_ app: XCUIApplication, _ kind: String, prefix: String? = nil) -> XCUIElementQuery {
         app.buttons.matching(
-            NSPredicate(format: "identifier BEGINSWITH 'row.channel:' AND label CONTAINS %@", name)
-        ).firstMatch
+            NSPredicate(format: "identifier BEGINSWITH %@", prefix ?? "row.\(kind)."))
     }
 
-    /// The navigation bar's Back button.
-    private func back(_ app: XCUIApplication) {
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+    private func row(_ app: XCUIApplication, _ kind: String, _ name: String) -> XCUIElement {
+        app.buttons["row.\(kind).\(name)"].firstMatch
     }
 
-    /// Swipes up until a row the List has not built yet exists, at most six times.
+    /// Taps one of the four places.
+    private func go(_ app: XCUIApplication, _ place: String) {
+        expect(app.buttons["place.\(place)"], "\(place) in the bar")
+        app.buttons["place.\(place)"].tap()
+    }
+
+    /// Types in the open page's box.
+    private func type(_ app: XCUIApplication, _ words: String) {
+        let field = any(app, "box.field")
+        expect(field, "the box")
+        field.tap()
+        field.typeText(words)
+    }
+
+    private func hideKeyboard(_ app: XCUIApplication) {
+        let hide = app.buttons["box.hidekeyboard"]
+        if hide.waitForExistence(timeout: 3) { hide.tap() }
+        expect(app.buttons["bar.now"], "the bar under the box")
+    }
+
+    private func swipeBack(_ app: XCUIApplication) {
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.0, dy: 0.4))
+        let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.4))
+        edge.press(forDuration: 0.05, thenDragTo: middle)
+    }
+
+    /// Swipes up until something further down can be tapped, at most six times.
     private func scrollTo(_ app: XCUIApplication, _ element: XCUIElement) {
         var tries = 0
-        while !element.waitForExistence(timeout: 1) && tries < 6 {
+        while !(element.waitForExistence(timeout: 1) && element.isHittable), tries < 6 {
             app.swipeUp()
             tries += 1
         }
@@ -227,5 +273,27 @@ final class HoomateWalkTests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+        // Where everything is, in the log: the layout can be read without the picture.
+        if let page = try? app.snapshot() {
+            var lines: [String] = []
+            describe(page, &lines)
+            print("LAYOUT \(name)\n" + lines.joined(separator: "\n") + "\nEND \(name)")
+        }
+    }
+
+    private func describe(_ e: XCUIElementSnapshot, _ lines: inout [String]) {
+        let kinds: [XCUIElement.ElementType: String] = [
+            .button: "button", .staticText: "text", .textField: "field", .textView: "field",
+            .switch: "switch", .image: "image", .webView: "web", .navigationBar: "NAVBAR",
+            .scrollView: "scroll", .table: "list", .collectionView: "list",
+        ]
+        if let kind = kinds[e.elementType], kind != "image" || !e.label.isEmpty {
+            let f = e.frame
+            let words = e.label.isEmpty ? e.identifier : e.label
+            lines.append(
+                "\(kind) \(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height)) "
+                    + String(words.replacingOccurrences(of: "\n", with: " / ").prefix(90)))
+        }
+        for child in e.children { describe(child, &lines) }
     }
 }

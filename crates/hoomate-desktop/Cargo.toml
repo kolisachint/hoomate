@@ -1,6 +1,6 @@
 [package]
 name = "hoomate-desktop"
-description = "The hoomate app for macOS and Linux: the sidebar tree, channels and tasks, drawn with GPUI"
+description = "The hoomate app for macOS and Linux: Home, Chat, Channels, Artefacts and Scheduled, drawn with GPUI"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
