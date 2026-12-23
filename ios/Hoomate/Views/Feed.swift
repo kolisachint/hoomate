@@ -318,7 +318,7 @@ private struct Thinking: View {
                     .frame(width: 6, height: 6)
                     .opacity(on ? 1 : 0.35)
                     .animation(
-                        still ? nil : .easeInOut(duration: 0.6).repeatForever().delay(Double(i) * 0.18),
+                        still ? nil : Animation.easeInOut(duration: 0.6).repeatForever().delay(Double(i) * 0.18),
                         value: on)
             }
         }

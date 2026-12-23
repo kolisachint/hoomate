@@ -22,6 +22,7 @@ struct SheetView: View {
             }
         }
         .foregroundStyle(Palette.text)
+        .overlay(alignment: .top) { NoticePills() }
         .presentationBackground(Palette.bg)
         .preferredColorScheme(store.scheme)
     }

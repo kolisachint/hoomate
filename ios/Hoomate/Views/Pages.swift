@@ -343,20 +343,17 @@ private struct HTMLPage: UIViewRepresentable {
         var shown: String?
 
         func webView(
-            _ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
-        ) {
+            _ webView: WKWebView, decidePolicyFor action: WKNavigationAction
+        ) async -> WKNavigationActionPolicy {
             guard action.navigationType == .linkActivated, let url = action.request.url else {
-                decisionHandler(.allow)
-                return
+                return .allow
             }
             // A place on the page itself.
-            if url.scheme == "about" {
-                decisionHandler(.allow)
-                return
+            if url.scheme == "about" { return .allow }
+            if ["http", "https", "mailto"].contains(url.scheme ?? "") {
+                await UIApplication.shared.open(url)
             }
-            if ["http", "https", "mailto"].contains(url.scheme) { UIApplication.shared.open(url) }
-            decisionHandler(.cancel)
+            return .cancel
         }
     }
 }

@@ -167,7 +167,7 @@ struct OfflineLine: View {
 }
 
 /// What was just done, with Undo, for a moment.
-private struct NoticePills: View {
+struct NoticePills: View {
     @Environment(Store.self) private var store
 
     var body: some View {

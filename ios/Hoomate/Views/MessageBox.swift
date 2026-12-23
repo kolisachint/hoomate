@@ -121,7 +121,8 @@ struct MessageBox: View {
             guard !items.isEmpty else { return }
             photos = []
             Task { @MainActor in
-                files += await readPhotos(items, after: files, store: store)
+                let picked = await readPhotos(items, after: files, store: store)
+                files.append(contentsOf: picked)
             }
         }
         .onChange(of: replyTo) { _, reply in if reply != nil { focused = true } }
