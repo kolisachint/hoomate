@@ -1221,6 +1221,8 @@ mod tests {
             failure: None,
             named_by_you: false,
             past_plans: Vec::new(),
+            seen: false,
+            schedule_id: None,
             started_by: None,
             folder: String::new(),
         };
@@ -1324,6 +1326,7 @@ mod tests {
             item: None,
             attachments: vec![],
             step: false,
+            note: None,
             documents: Vec::new(),
         };
         let ws = sample();
@@ -1349,6 +1352,7 @@ mod tests {
             item: None,
             attachments: vec!["attachments/plan 2.pdf".into()],
             step: false,
+            note: None,
             documents: Vec::new(),
         };
         let out = messages(&sample(), None, &[m]);
@@ -1390,6 +1394,7 @@ mod tests {
             }),
             attachments: vec![],
             step: false,
+            note: None,
             documents: Vec::new(),
         };
         let item = m.item.unwrap();

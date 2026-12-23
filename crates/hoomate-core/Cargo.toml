@@ -9,6 +9,8 @@ repository.workspace = true
 
 [dependencies]
 hoomate-protocol.workspace = true
+# Local time: when a schedule runs, and the times people type.
+jiff = "0.2.46"
 
 [lints]
 workspace = true

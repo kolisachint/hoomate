@@ -243,7 +243,7 @@ impl Host {
         c.model = edit.model.filter(|m| !m.trim().is_empty());
         c.effort = edit.effort.filter(|e| !e.trim().is_empty());
         c.approvals = edit.approvals;
-        if !old.home {
+        if !old.home && !old.chat {
             let Some(g) = self.store.ws.group(&edit.group_id) else {
                 return refused("Pick a group to move the channel to.");
             };
@@ -254,6 +254,8 @@ impl Host {
             if self.store.ws.channels.iter().any(|o| {
                 o.id != c.id
                     && !o.home
+                    && !o.chat
+                    && o.deleted_at.is_none()
                     && o.group_id == c.group_id
                     && o.name.eq_ignore_ascii_case(name)
             }) {
@@ -262,7 +264,7 @@ impl Host {
         }
         if edit.archived && !old.archived {
             if old.home {
-                return refused("Home can't be archived.");
+                return refused("General can't be archived.");
             }
             if let Some(t) = self
                 .store
@@ -277,6 +279,10 @@ impl Host {
             }
         }
         c.archived = edit.archived && !old.home;
+        if old.archived && !c.archived {
+            // A chat brought back starts its month again.
+            c.used_at = self.now();
+        }
         let folder = edit.folder.trim();
         if !folder.is_empty() && folder != old.folder {
             let path = crate::config::expand_home(folder);
@@ -530,6 +536,8 @@ mod tests {
                 title: "Plant".into(),
                 named_by_you: false,
                 past_plans: Vec::new(),
+                seen: false,
+                schedule_id: None,
                 state: TaskState::Working,
                 summary: String::new(),
                 ask: None,
@@ -582,7 +590,7 @@ mod tests {
             reason(h.client(ClientMessage::EditChannel {
                 channel: Box::new(home)
             }))
-            .contains("Home")
+            .contains("General")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -80,22 +80,27 @@ pub fn safe_name(name: &str) -> String {
 /// Where a file named `name` is saved, relative to the channel folder. A name already
 /// `taken` gets " 2", " 3" and so on before its extension.
 pub fn place(name: &str, taken: impl Fn(&str) -> bool) -> String {
-    let name = safe_name(name);
-    let first = format!("{FOLDER}/{name}");
+    let at = |n: &str| format!("{FOLDER}/{n}");
+    at(&free_name(name, |n| taken(&at(n))))
+}
+
+/// A safe name that is not taken: "plan.pdf", then "plan 2.pdf".
+pub fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let first = safe_name(name);
     if !taken(&first) {
         return first;
     }
-    let (stem, ext) = match extension(&name) {
-        Some(ext) => (&name[..name.len() - ext.len() - 1], Some(ext)),
-        None => (name.as_str(), None),
+    let (stem, ext) = match extension(&first) {
+        Some(ext) => (&first[..first.len() - ext.len() - 1], Some(ext)),
+        None => (first.as_str(), None),
     };
     (2..)
         .map(|n| match ext {
-            Some(ext) => format!("{FOLDER}/{stem} {n}.{ext}"),
-            None => format!("{FOLDER}/{stem} {n}"),
+            Some(ext) => format!("{stem} {n}.{ext}"),
+            None => format!("{stem} {n}"),
         })
         .find(|p| !taken(p))
-        .unwrap_or(first)
+        .unwrap_or_else(|| first.clone())
 }
 
 /// Checks what a message carries before anything is saved: the files decoded, or the reason

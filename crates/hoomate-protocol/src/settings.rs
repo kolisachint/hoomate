@@ -30,6 +30,45 @@ pub struct AgentSettings {
     pub max_running: u32,
     /// Idle sessions close after this many minutes; the next message reopens them.
     pub idle_minutes: u32,
+    /// A chat archives itself this long after its last message. Channels never do.
+    pub keep_chats: KeepChats,
+    /// What a schedule does when the machine was asleep at its time.
+    pub missed: Missed,
+}
+
+/// How long a chat stays in the list after its last message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeepChats {
+    Week,
+    #[default]
+    Month,
+    ThreeMonths,
+    Never,
+}
+
+impl KeepChats {
+    /// The time in milliseconds; `None` for never.
+    pub fn after(self) -> Option<i64> {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        match self {
+            KeepChats::Week => Some(7 * DAY),
+            KeepChats::Month => Some(30 * DAY),
+            KeepChats::ThreeMonths => Some(90 * DAY),
+            KeepChats::Never => None,
+        }
+    }
+}
+
+/// A schedule whose time passed while the machine was asleep or the host was off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Missed {
+    /// It runs once, as soon as it can.
+    #[default]
+    Run,
+    /// It waits for its next time.
+    Skip,
 }
 
 impl Default for AgentSettings {
@@ -41,6 +80,8 @@ impl Default for AgentSettings {
             effort: Some("medium".into()),
             max_running: 4,
             idle_minutes: 30,
+            keep_chats: KeepChats::default(),
+            missed: Missed::default(),
         }
     }
 }

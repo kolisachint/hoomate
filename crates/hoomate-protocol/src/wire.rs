@@ -2,7 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Channel, Group, Message, Place, Snapshot, Task, Workstation};
+use crate::model::{
+    Artefact, Channel, ContextKind, Group, Message, Place, Rule, Schedule, Snapshot, Task,
+    Workstation,
+};
 use crate::settings::{ModelChoice, Settings};
 
 /// Client to host.
@@ -145,6 +148,136 @@ pub enum ClientMessage {
         /// Relative to the channel folder.
         path: String,
     },
+    /// Start a chat with its first message. The client makes the id (`q` and letters or digits),
+    /// so it can open the chat at once.
+    NewChat {
+        chat_id: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
+    },
+    /// Start a chat that carries on from a checkpoint.
+    BranchChat {
+        chat_id: String,
+        channel_id: String,
+        checkpoint_id: String,
+    },
+    /// Turn a chat into a channel. Its messages, artefacts and context come along.
+    MakeChannel {
+        chat_id: String,
+        group_id: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        emoji: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        description: String,
+    },
+    /// Delete a chat or a channel: its messages, context, tasks and schedules go, its artefacts
+    /// stay. [`ClientMessage::Undelete`] takes it back for a short while.
+    Delete {
+        channel_id: String,
+    },
+    Undelete {
+        channel_id: String,
+    },
+    /// Hand what a chat offered to a channel.
+    TakeOffer {
+        chat_id: String,
+        message_id: String,
+        channel_id: String,
+    },
+    /// Clear the agent's context; pinned things stay, and a checkpoint is kept.
+    StartFresh {
+        channel_id: String,
+    },
+    /// Save the context as a checkpoint. An empty name takes one from the context.
+    SaveCheckpoint {
+        channel_id: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        name: String,
+    },
+    GoBack {
+        channel_id: String,
+        checkpoint_id: String,
+    },
+    RenameCheckpoint {
+        channel_id: String,
+        checkpoint_id: String,
+        name: String,
+    },
+    DeleteCheckpoint {
+        channel_id: String,
+        checkpoint_id: String,
+    },
+    /// Pin or unpin a message, a task or an artefact in the context. Pinning adds it when it is
+    /// not there.
+    Pin {
+        channel_id: String,
+        kind: ContextKind,
+        id: String,
+        on: bool,
+    },
+    /// Take something out of the context, or put it back.
+    Remember {
+        channel_id: String,
+        kind: ContextKind,
+        id: String,
+        on: bool,
+    },
+    /// Take the last change to the context back.
+    UndoContext {
+        channel_id: String,
+    },
+    /// Make a schedule, or change the one `schedule_id` names.
+    SetSchedule {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schedule_id: Option<String>,
+        channel_id: String,
+        text: String,
+        rule: Rule,
+        /// Show it in the channel's feed (it was written in the channel's box).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        post: bool,
+    },
+    TurnSchedule {
+        schedule_id: String,
+        on: bool,
+    },
+    RunSchedule {
+        schedule_id: String,
+    },
+    DeleteSchedule {
+        schedule_id: String,
+    },
+    /// The person has seen these tasks' results.
+    Seen {
+        task_ids: Vec<String>,
+    },
+    /// Give an artefact another name. It keeps its ending, and links to it follow.
+    RenameArtefact {
+        artefact_id: String,
+        name: String,
+    },
+    MoveArtefact {
+        artefact_id: String,
+        channel_id: String,
+    },
+    RemoveArtefact {
+        artefact_id: String,
+    },
+    RestoreArtefact {
+        artefact_id: String,
+    },
+    /// Add files from the person's device to a channel's artefacts.
+    AddArtefacts {
+        channel_id: String,
+        files: Vec<Attachment>,
+    },
+    /// Ask about an artefact, or ask for a change: it goes to the task or chat that made it.
+    AskArtefact {
+        artefact_id: String,
+        text: String,
+    },
     Ping,
 }
 
@@ -252,6 +385,23 @@ pub enum Change {
         groups: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         channels: Vec<String>,
+    },
+    Artefact {
+        artefact: Artefact,
+    },
+    Schedule {
+        schedule: Schedule,
+    },
+    /// These are gone. A channel takes its feed, a task its thread.
+    Gone {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        channels: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tasks: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        schedules: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        messages: Vec<(Place, String)>,
     },
 }
 

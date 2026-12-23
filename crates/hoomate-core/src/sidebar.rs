@@ -1,262 +1,329 @@
-//! The v2 sidebar as a flat list of rows, and the keyboard moves over them (desktop).
+//! The tree under the places in the desktop's sidebar, as a flat list of rows, and the keyboard
+//! moves over them. General comes first, then each group with its channels and their tasks.
 //!
 //! ```text
-//! 🏠 Home               4   the home channel: every channel's asks and results; grey = open tasks
-//!   🔄 Plan the week         its own open tasks
-//! 🙋 Needs you          2   every open ask, from all channels (amber)
-//! 💻 Code                    a group: folds; folded, it shows its asks (amber)
-//! │ 🦉 hoomate          1   a channel: amber = asks, else grey = open tasks; folds its tasks
-//! │ │ 🙋 Pick a font          an open task: its state emoji
-//! │ │ ✅ Release notes        Done, not yet closed
-//! │ │ 2 closed                shows or hides the channel's closed tasks
+//! 📥 General
+//! 💻 Development           a group: folds; folded, it shows what waits in it
+//! │ 🦉 hoomate          1  a channel: the amber number is what waits; folds its tasks
+//! │ │ Pick a font          a task that is not finished
+//! │ │ 2 finished           shows or hides the finished ones
 //! ```
 //!
-//! The iPhone app draws the same rows through `hoomate-ffi` (`sidebar_rows`), so both apps
-//! list the same groups, channels, tasks and counts.
+//! The iPhone's Channels place lists the same groups and channels ([`groups`]). Chats are not in
+//! the tree: they are in Chat.
 
 use std::collections::HashSet;
 
 use hoomate_protocol::{Task, TaskState};
 
 use crate::Workspace;
+use crate::board::{self, StateMark, mark};
+use crate::words::count_of;
 
 /// A row's identity: stays the same across updates, so folding and selection survive them.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum NodeId {
-    Home,
-    NeedsYou,
-    /// Every file sent and made, with where it came from.
-    Files,
     Group(String),
     Channel(String),
     Task(String),
-    /// The "N closed" row of a channel.
-    Closed(String),
+    /// The "N finished" row of a channel.
+    Finished(String),
 }
 
-/// What the sidebar remembers between updates.
+/// What the tree remembers between updates.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SidebarState {
-    /// Folded Home, groups and channels.
+    /// Folded groups and channels.
     pub folded: HashSet<NodeId>,
-    /// Channels whose closed tasks are shown.
-    pub show_closed: HashSet<String>,
+    /// Channels whose finished tasks are shown.
+    pub show_finished: HashSet<String>,
     pub selected: Option<NodeId>,
-    /// Settings › Appearance › Show tasks in sidebar is off: Home and the channels list no tasks
-    /// and do not fold; their counts still show, and 🙋 Needs you still lists what waits.
+    /// Settings › Appearance › Show tasks in the sidebar is off: channels list no tasks and do
+    /// not fold; their numbers still show.
     pub hide_tasks: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowKind {
-    Home,
-    NeedsYou,
-    Files,
     Group,
     Channel,
-    Task { state: TaskState, closed: bool },
-    Closed { count: usize, shown: bool },
-}
-
-/// The count beside a row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Badge {
-    #[default]
-    None,
-    /// Asks that wait on the person.
-    Amber(usize),
-    /// Open tasks.
-    Grey(usize),
+    Task(StateMark),
+    Finished { shown: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub id: NodeId,
     pub kind: RowKind,
-    /// The emoji before the label: the row's own, or a task's state emoji. Empty for the
-    /// "N closed" row.
+    /// A group's or a channel's emoji; empty for the rest.
     pub emoji: String,
     pub label: String,
-    /// 0 for Home, Needs you and groups, 1 for channels and Home's tasks, 2 for tasks.
+    /// 0 for groups and General, 1 for channels, 2 for tasks (1 in General).
     pub depth: u8,
     /// `Some(folded)` for a row that folds.
     pub fold: Option<bool>,
-    pub badge: Badge,
+    /// What waits on the person (the amber number).
+    pub waits: usize,
     pub selected: bool,
 }
 
-/// A task's state emoji: 🔄 Working, 🙋 Needs you, ⏸️ Stopped, ✅ Done (closed too, drawn dimmed).
-pub fn state_emoji(state: TaskState) -> &'static str {
-    match state {
-        TaskState::Working => "🔄",
-        TaskState::NeedsYou => "🙋",
-        TaskState::Stopped => "⏸️",
-        TaskState::Done => "✅",
-    }
-}
-
-/// A task's state in words, for beside its emoji: "Queued", "Closed" and "Failed" are
-/// how a queued, closed or failed task reads.
+/// A task's state in words, for its own page.
 pub fn state_label(t: &Task) -> &'static str {
     match t.state {
-        TaskState::Working if t.queued => "Queued",
-        TaskState::Stopped if t.failure.is_some() => "Failed",
-        TaskState::Done if t.closed => "Closed",
-        s => s.label(),
+        TaskState::Stopped if t.closed => "Dropped",
+        _ => crate::ask::state_words(mark(t)),
     }
 }
 
 /// The rows to draw, top down.
 pub fn rows(ws: &Workspace, st: &SidebarState) -> Vec<Row> {
     let mut out = Vec::new();
-    let sel = |id: &NodeId| st.selected.as_ref() == Some(id);
-
     if let Some(home) = ws.home() {
-        let id = NodeId::Home;
-        let has_tasks = !st.hide_tasks && ws.tasks_in(&home.id).next().is_some();
-        let folded = st.folded.contains(&id);
-        let open = ws.open_tasks();
-        out.push(Row {
-            selected: sel(&id),
-            id,
-            kind: RowKind::Home,
-            emoji: "🏠".into(),
-            label: "Home".into(),
-            depth: 0,
-            fold: has_tasks.then_some(folded),
-            badge: if open > 0 {
-                Badge::Grey(open)
-            } else {
-                Badge::None
-            },
-        });
-        if !folded && has_tasks {
-            push_tasks(ws, st, &home.id, 1, &mut out);
-        }
+        push_channel(ws, st, &home.id, 0, &mut out);
     }
-
-    let needs = ws.needs_you();
-    out.push(Row {
-        selected: sel(&NodeId::NeedsYou),
-        id: NodeId::NeedsYou,
-        kind: RowKind::NeedsYou,
-        emoji: "🙋".into(),
-        label: "Needs you".into(),
-        depth: 0,
-        fold: None,
-        badge: if needs > 0 {
-            Badge::Amber(needs)
-        } else {
-            Badge::None
-        },
-    });
-    out.push(Row {
-        selected: sel(&NodeId::Files),
-        id: NodeId::Files,
-        kind: RowKind::Files,
-        emoji: "📎".into(),
-        label: "Files".into(),
-        depth: 0,
-        fold: None,
-        badge: Badge::None,
-    });
-
     for g in ws.live_groups() {
-        let gid = NodeId::Group(g.id.clone());
-        let g_folded = st.folded.contains(&gid);
-        let g_needs = ws.needs_you_in_group(&g.id);
+        let id = NodeId::Group(g.id.clone());
+        let folded = st.folded.contains(&id);
         out.push(Row {
-            selected: sel(&gid),
-            id: gid,
+            selected: st.selected.as_ref() == Some(&id),
+            id,
             kind: RowKind::Group,
             emoji: Workspace::group_emoji(g).into(),
             label: g.name.clone(),
             depth: 0,
-            fold: Some(g_folded),
-            badge: if g_folded && g_needs > 0 {
-                Badge::Amber(g_needs)
+            fold: Some(folded),
+            waits: if folded {
+                ws.needs_you_in_group(&g.id)
             } else {
-                Badge::None
+                0
             },
         });
-        if g_folded {
+        if folded {
             continue;
         }
         for c in ws.shown_channels_in(&g.id) {
-            let cid = NodeId::Channel(c.id.clone());
-            let has_tasks = !st.hide_tasks && ws.tasks_in(&c.id).next().is_some();
-            let c_folded = st.folded.contains(&cid);
-            let c_needs = ws.needs_you_in_channel(&c.id);
-            let c_open = ws.open_tasks_in(&c.id).count();
-            out.push(Row {
-                selected: sel(&cid),
-                id: cid,
-                kind: RowKind::Channel,
-                emoji: Workspace::channel_emoji(c).into(),
-                label: c.name.clone(),
-                depth: 1,
-                fold: has_tasks.then_some(c_folded),
-                badge: if c_needs > 0 {
-                    Badge::Amber(c_needs)
-                } else if c_open > 0 {
-                    Badge::Grey(c_open)
-                } else {
-                    Badge::None
-                },
-            });
-            if !c_folded && has_tasks {
-                push_tasks(ws, st, &c.id, 2, &mut out);
-            }
+            push_channel(ws, st, &c.id, 1, &mut out);
         }
     }
     out
 }
 
-fn push_tasks(ws: &Workspace, st: &SidebarState, channel: &str, depth: u8, out: &mut Vec<Row>) {
-    let shown = st.show_closed.contains(channel);
-    let mut closed = 0;
-    for t in ws.tasks_in(channel) {
-        if t.closed {
-            closed += 1;
-            if !shown {
-                continue;
-            }
-        }
+fn push_channel(ws: &Workspace, st: &SidebarState, channel: &str, depth: u8, out: &mut Vec<Row>) {
+    let Some(c) = ws.channel(channel) else {
+        return;
+    };
+    let id = NodeId::Channel(c.id.clone());
+    let has_tasks = !st.hide_tasks && ws.tasks_in(&c.id).next().is_some();
+    let folded = st.folded.contains(&id);
+    out.push(Row {
+        selected: st.selected.as_ref() == Some(&id),
+        id,
+        kind: RowKind::Channel,
+        emoji: Workspace::channel_emoji(c).into(),
+        label: c.name.clone(),
+        depth,
+        fold: has_tasks.then_some(folded),
+        waits: ws.needs_you_in_channel(&c.id),
+    });
+    if folded || !has_tasks {
+        return;
+    }
+    let depth = depth + 1;
+    let shown = st.show_finished.contains(channel);
+    let (finished, mut open): (Vec<&Task>, Vec<&Task>) =
+        ws.tasks_in(channel).partition(|t| t.is_finished());
+    // What waits comes first, then what works, then what is new; the oldest first within each,
+    // so a row keeps its place while its task goes on.
+    open.sort_by_key(|t| {
+        let first = match t.state {
+            TaskState::NeedsYou => 0,
+            TaskState::Stopped => 1,
+            TaskState::Working => 2,
+            TaskState::Done => 3,
+        };
+        (first, t.created_at, t.id.clone())
+    });
+    let mut task = |t: &Task| {
         let id = NodeId::Task(t.id.clone());
         out.push(Row {
             selected: st.selected.as_ref() == Some(&id),
             id,
-            kind: RowKind::Task {
-                state: t.state,
-                closed: t.closed,
-            },
-            emoji: state_emoji(t.state).into(),
+            kind: RowKind::Task(mark(t)),
+            emoji: String::new(),
             label: t.title.clone(),
             depth,
             fold: None,
-            badge: Badge::None,
+            waits: 0,
         });
+    };
+    open.into_iter().for_each(&mut task);
+    if shown {
+        finished.iter().copied().for_each(&mut task);
     }
-    if closed > 0 {
-        let id = NodeId::Closed(channel.to_string());
+    if !finished.is_empty() {
+        let id = NodeId::Finished(channel.to_string());
         out.push(Row {
             selected: st.selected.as_ref() == Some(&id),
             id,
-            kind: RowKind::Closed {
-                count: closed,
-                shown,
-            },
+            kind: RowKind::Finished { shown },
             emoji: String::new(),
             label: if shown {
-                "Hide closed".to_string()
+                "Hide finished".into()
             } else {
-                format!("{closed} closed")
+                format!("{} finished", finished.len())
             },
             depth,
             fold: None,
-            badge: Badge::None,
+            waits: 0,
         });
     }
+}
+
+/// The one row to mark for what is open: the task when the tree shows it, else its channel.
+pub fn marked(
+    ws: &Workspace,
+    st: &SidebarState,
+    channel: Option<&str>,
+    task: Option<&str>,
+) -> Option<NodeId> {
+    let rows = rows(ws, st);
+    let has = |id: &NodeId| rows.iter().any(|r| r.id == *id);
+    task.map(|t| NodeId::Task(t.to_string()))
+        .filter(&has)
+        .or_else(|| channel.map(|c| NodeId::Channel(c.to_string())).filter(&has))
+}
+
+/// The line under a channel in the lists: "1 needs you, 2 working, 1 new", else what it is for.
+pub fn channel_line(ws: &Workspace, channel_id: &str) -> String {
+    let mut parts = Vec::new();
+    match ws.needs_you_in_channel(channel_id) {
+        0 => {}
+        1 => parts.push("1 needs you".to_string()),
+        n => parts.push(format!("{n} need you")),
+    }
+    match board::working(ws, Some(channel_id)).len() {
+        0 => {}
+        n => parts.push(format!("{n} working")),
+    }
+    match ws
+        .tasks_in(channel_id)
+        .filter(|t| mark(t) == StateMark::New)
+        .count()
+    {
+        0 => {}
+        n => parts.push(format!("{n} new")),
+    }
+    if parts.is_empty() {
+        ws.channel(channel_id)
+            .map(|c| c.description.clone())
+            .unwrap_or_default()
+    } else {
+        parts.join(", ")
+    }
+}
+
+/// A channel in the Channels place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelRow {
+    pub id: String,
+    pub emoji: String,
+    pub name: String,
+    pub detail: String,
+    pub waits: u32,
+}
+
+/// A group in the Channels place. General is first, in a group with no id and no name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupRow {
+    pub id: String,
+    pub emoji: String,
+    pub name: String,
+    pub waits: u32,
+    pub channels: Vec<ChannelRow>,
+}
+
+pub fn groups(ws: &Workspace) -> Vec<GroupRow> {
+    let row = |c: &hoomate_protocol::Channel| ChannelRow {
+        id: c.id.clone(),
+        emoji: Workspace::channel_emoji(c).into(),
+        name: c.name.clone(),
+        detail: channel_line(ws, &c.id),
+        waits: ws.needs_you_in_channel(&c.id) as u32,
+    };
+    let general = ws.home().map(|c| GroupRow {
+        id: String::new(),
+        emoji: String::new(),
+        name: String::new(),
+        waits: ws.needs_you_in_channel(&c.id) as u32,
+        channels: vec![row(c)],
+    });
+    general
+        .into_iter()
+        .chain(ws.live_groups().map(|g| GroupRow {
+            id: g.id.clone(),
+            emoji: Workspace::group_emoji(g).into(),
+            name: g.name.clone(),
+            waits: ws.needs_you_in_group(&g.id) as u32,
+            channels: ws.shown_channels_in(&g.id).map(row).collect(),
+        }))
+        .collect()
+}
+
+/// A chat in the Chat place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatRow {
+    pub id: String,
+    pub name: String,
+    /// The last thing said in it.
+    pub detail: String,
+    /// "5m".
+    pub age: String,
+}
+
+/// The person's chats, the newest first; with `archived`, the ones put away.
+pub fn chats(ws: &Workspace, archived: bool, now: i64) -> Vec<ChatRow> {
+    let list = if archived {
+        ws.archived_chats()
+    } else {
+        ws.chats()
+    };
+    list.into_iter()
+        .map(|c| ChatRow {
+            id: c.id.clone(),
+            name: c.name.clone(),
+            detail: last_words(ws, &c.id),
+            age: crate::time::ago(c.used_at, now),
+        })
+        .collect()
+}
+
+fn last_words(ws: &Workspace, channel_id: &str) -> String {
+    use hoomate_protocol::{Note, Place};
+    let Some(m) = ws.messages(&Place::Channel(channel_id.into())).last() else {
+        return "Nothing yet".into();
+    };
+    if let Some(Note::Fresh { .. }) = m.note {
+        return "Started fresh".into();
+    }
+    if let Some(d) = m.documents.first() {
+        return crate::document::file_name(&d.path);
+    }
+    let text = crate::shown::text(ws, m);
+    match crate::context::short(&text, 120) {
+        t if t.is_empty() => "A file".into(),
+        t => t,
+    }
+}
+
+/// The line under the archived chats: when they archive themselves.
+pub fn archive_note(ws: &Workspace) -> Option<String> {
+    let keep = ws.settings.agents.keep_chats;
+    keep.after()?;
+    Some(format!(
+        "Chats archive themselves after {} without a message. Nothing in them is lost. You can \
+         change this in Settings, Agents.",
+        crate::choices::keep_label(keep).to_lowercase()
+    ))
 }
 
 /// A keyboard move over the rows.
@@ -275,19 +342,13 @@ pub enum Move {
 /// What clicking a row, or Enter on it, asks the app to show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Open {
-    /// Home: the home channel's feed with every channel's asks and results.
-    Home,
-    /// Every open ask, from all channels.
-    NeedsYou,
-    /// Every file sent and made ([`crate::files::list`]).
-    Files,
     Channel(String),
-    /// A task in the task view, beside its channel.
+    /// A task beside its channel.
     Task {
         channel: String,
         task: String,
     },
-    /// The row only folds (a group), or shows or hides closed tasks.
+    /// The row only folds (a group), or shows or hides finished tasks.
     Nothing,
 }
 
@@ -339,25 +400,23 @@ pub fn open(ws: &Workspace, st: &mut SidebarState) -> Open {
     let Some(sel) = st.selected.clone() else {
         return Open::Nothing;
     };
-    match rows(ws, st).into_iter().find(|r| r.id == sel) {
-        Some(row) => activate(ws, st, &row),
-        None => Open::Nothing,
+    if rows(ws, st).iter().any(|r| r.id == sel) {
+        activate(ws, st, &sel)
+    } else {
+        Open::Nothing
     }
 }
 
-/// What clicking `row` opens. A group folds; an "N closed" row shows or hides closed tasks.
-pub fn activate(ws: &Workspace, st: &mut SidebarState, row: &Row) -> Open {
-    st.selected = Some(row.id.clone());
-    match &row.id {
-        NodeId::Home => Open::Home,
-        NodeId::NeedsYou => Open::NeedsYou,
-        NodeId::Files => Open::Files,
+/// What clicking a row opens. A group folds; "N finished" shows or hides the finished tasks.
+pub fn activate(ws: &Workspace, st: &mut SidebarState, id: &NodeId) -> Open {
+    st.selected = Some(id.clone());
+    match id {
         NodeId::Group(_) => {
-            toggle(&mut st.folded, row.id.clone());
+            toggle(&mut st.folded, id.clone());
             Open::Nothing
         }
-        NodeId::Closed(c) => {
-            toggle(&mut st.show_closed, c.clone());
+        NodeId::Finished(c) => {
+            toggle(&mut st.show_finished, c.clone());
             Open::Nothing
         }
         NodeId::Channel(c) => Open::Channel(c.clone()),
@@ -371,234 +430,133 @@ pub fn activate(ws: &Workspace, st: &mut SidebarState, row: &Row) -> Open {
     }
 }
 
-/// The open task after (or before) `current` in sidebar order, for ↓ and ↑ in the task view.
-pub fn next_task(
-    ws: &Workspace,
-    st: &SidebarState,
-    current: &str,
-    forward: bool,
-) -> Option<String> {
-    let tasks: Vec<String> = rows(ws, st)
+/// Folds or unfolds a row.
+pub fn toggle_fold(st: &mut SidebarState, id: &NodeId) {
+    toggle(&mut st.folded, id.clone());
+}
+
+fn toggle<T: std::hash::Hash + Eq>(set: &mut HashSet<T>, x: T) {
+    if !set.remove(&x) {
+        set.insert(x);
+    }
+}
+
+/// The task before or after `task` as the tree lists its channel, for the arrows in an open task.
+pub fn neighbour_task(ws: &Workspace, task: &str, next: bool) -> Option<String> {
+    let channel = ws.task(task)?.channel_id.clone();
+    let st = SidebarState {
+        show_finished: HashSet::from([channel.clone()]),
+        ..Default::default()
+    };
+    let list: Vec<String> = rows(ws, &st)
         .into_iter()
         .filter_map(|r| match r.id {
-            NodeId::Task(t) => Some(t),
+            NodeId::Task(t) if ws.task(&t).is_some_and(|t| t.channel_id == channel) => Some(t),
             _ => None,
         })
         .collect();
-    let i = tasks.iter().position(|t| t == current)?;
-    let j = if forward { i + 1 } else { i.checked_sub(1)? };
-    tasks.get(j).cloned()
+    let i = list.iter().position(|t| t == task)?;
+    let j = if next { i + 1 } else { i.checked_sub(1)? };
+    list.get(j).cloned()
 }
 
-fn toggle<T: std::hash::Hash + Eq>(set: &mut HashSet<T>, v: T) {
-    if !set.remove(&v) {
-        set.insert(v);
-    }
+/// "3 channels, 1 working" for a group, in Settings.
+pub fn group_line(ws: &Workspace, group_id: &str) -> String {
+    count_of(ws.channels_in(group_id).count(), "channel", "channels")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::workspace::tests::{sample, task};
-    use hoomate_protocol::{Ask, AskKind, Change};
+    use hoomate_protocol::{Author, Change, Channel, Message, Place};
 
-    fn lines(rows: &[Row]) -> Vec<String> {
-        rows.iter()
+    fn draw(ws: &Workspace, st: &SidebarState) -> Vec<String> {
+        rows(ws, st)
+            .iter()
             .map(|r| {
-                let badge = match r.badge {
-                    Badge::None => String::new(),
-                    Badge::Amber(n) => format!(" !{n}"),
-                    Badge::Grey(n) => format!(" {n}"),
+                let fold = match r.fold {
+                    Some(true) => "+",
+                    Some(false) => "-",
+                    None => "",
                 };
-                format!(
-                    "{}{}{}{badge}",
-                    "  ".repeat(r.depth as usize),
-                    if r.emoji.is_empty() {
-                        String::new()
-                    } else {
-                        format!("{} ", r.emoji)
-                    },
-                    r.label
-                )
+                let waits = if r.waits > 0 {
+                    format!(" !{}", r.waits)
+                } else {
+                    String::new()
+                };
+                format!("{}{fold}{}{waits}", "  ".repeat(r.depth as usize), r.label)
             })
             .collect()
     }
 
-    /// The sample, with garden's Done task closed.
-    fn ws() -> Workspace {
-        let mut ws = sample();
-        let mut t3 = ws.task("t3").unwrap().clone();
-        t3.closed = true;
-        ws.apply_unchecked(Change::Task { task: t3 });
-        ws
-    }
-
     #[test]
-    fn hidden_tasks_leave_counts_and_no_folds() {
+    fn the_tree_lists_open_tasks_and_counts_the_finished() {
         let ws = sample();
-        let st = SidebarState {
-            hide_tasks: true,
-            ..SidebarState::default()
-        };
-        let r = rows(&ws, &st);
-        assert!(
-            r.iter()
-                .all(|r| !matches!(r.kind, RowKind::Task { .. } | RowKind::Closed { .. }))
+        let mut st = SidebarState::default();
+        assert_eq!(
+            draw(&ws, &st),
+            [
+                "home",
+                "-Personal",
+                "  -garden !1",
+                "    Task t2",
+                "    Task t1",
+                "    1 finished",
+                "  paperwork",
+                "-Code",
+                "  -hoomate !1",
+                "    Task t4",
+            ]
         );
-        assert!(
-            r.iter()
-                .all(|r| r.fold.is_none() || r.kind == RowKind::Group)
-        );
-        let needs = r.iter().find(|r| r.kind == RowKind::NeedsYou).unwrap();
-        assert_eq!(needs.badge, Badge::Amber(ws.needs_you()));
+        activate(&ws, &mut st, &NodeId::Finished("garden".into()));
+        assert!(draw(&ws, &st).contains(&"    Task t3".to_string()));
+        assert!(draw(&ws, &st).contains(&"    Hide finished".to_string()));
+        activate(&ws, &mut st, &NodeId::Group("code".into()));
+        assert!(draw(&ws, &st).contains(&"+Code !1".to_string()));
+        st.hide_tasks = true;
+        assert!(!draw(&ws, &st).iter().any(|r| r.contains("Task")));
     }
 
     #[test]
-    fn archived_groups_and_channels_leave_the_sidebar() {
+    fn a_result_you_have_seen_folds_away() {
         let mut ws = sample();
-        let code = ws.groups.iter().position(|g| g.id == "code").unwrap();
-        ws.groups[code].archived = true;
-        let garden = ws.channels.iter().position(|c| c.id == "garden").unwrap();
-        ws.channels[garden].archived = true;
-        let r = rows(&ws, &SidebarState::default());
-        assert!(r.iter().all(|r| r.label != "Code" && r.label != "garden"));
-        assert!(r.iter().any(|r| r.label == "paperwork"));
+        let mut t = task("t3", "garden", TaskState::Done, 5);
+        t.closed = false;
+        ws.apply_unchecked(Change::Task { task: t.clone() });
+        let st = SidebarState::default();
+        assert!(draw(&ws, &st).contains(&"    Task t3".to_string()));
+        assert_eq!(channel_line(&ws, "garden"), "1 needs you, 1 working, 1 new");
+        t.seen = true;
+        ws.apply_unchecked(Change::Task { task: t });
+        assert!(!draw(&ws, &st).contains(&"    Task t3".to_string()));
     }
 
     #[test]
-    fn full_sidebar() {
-        let r = rows(&ws(), &SidebarState::default());
+    fn one_row_is_marked() {
+        let ws = sample();
+        let mut st = SidebarState::default();
+        let at = |st: &SidebarState, t| marked(&ws, st, Some("garden"), t);
+        assert_eq!(at(&st, Some("t1")), Some(NodeId::Task("t1".into())));
         assert_eq!(
-            lines(&r),
-            [
-                "🏠 Home 3",
-                "🙋 Needs you !2",
-                "📎 Files",
-                "🗂️ Personal",
-                "  📁 garden !1",
-                "    🙋 Task t2",
-                "    🔄 Task t1",
-                "    1 closed",
-                "  📁 paperwork",
-                "💻 Code",
-                "  📁 hoomate !1",
-                "    🙋 Task t4",
-            ]
+            at(&st, Some("t3")),
+            Some(NodeId::Channel("garden".into())),
+            "a finished task marks its channel"
         );
-        // paperwork has no tasks: nothing to fold. Home has none either.
-        assert_eq!(r[0].fold, None);
-        assert_eq!(r[7].fold, None);
-        assert_eq!(r[3].fold, Some(false));
+        st.folded.insert(NodeId::Group("personal".into()));
+        assert_eq!(at(&st, None), None);
     }
 
     #[test]
-    fn grey_count_when_nothing_waits_and_done_stays_until_closed() {
-        let mut ws = ws();
-        let mut t5 = task("t5", "paperwork", TaskState::Done, 50);
-        t5.closed = false;
-        ws.apply_unchecked(Change::Task { task: t5 });
-        let r = rows(&ws, &SidebarState::default());
-        let l = lines(&r);
-        assert!(l.contains(&"  📁 paperwork 1".to_string()), "{l:?}");
-        assert!(l.contains(&"    ✅ Task t5".to_string()), "{l:?}");
-    }
-
-    #[test]
-    fn folded_group_shows_its_asks() {
-        let mut st = SidebarState::default();
-        st.folded.insert(NodeId::Group("code".into()));
-        st.folded.insert(NodeId::Channel("garden".into()));
-        let l = lines(&rows(&ws(), &st));
-        assert_eq!(
-            l,
-            [
-                "🏠 Home 3",
-                "🙋 Needs you !2",
-                "📎 Files",
-                "🗂️ Personal",
-                "  📁 garden !1",
-                "  📁 paperwork",
-                "💻 Code !1",
-            ]
-        );
-    }
-
-    #[test]
-    fn closed_tasks_show_and_hide() {
-        let ws = ws();
-        let mut st = SidebarState::default();
-        let row = rows(&ws, &st)
-            .into_iter()
-            .find(|r| r.id == NodeId::Closed("garden".into()))
-            .unwrap();
-        assert_eq!(activate(&ws, &mut st, &row), Open::Nothing);
-        let r = rows(&ws, &st);
-        let t3 = r
-            .iter()
-            .find(|r| r.id == NodeId::Task("t3".into()))
-            .unwrap();
-        assert_eq!(
-            t3.kind,
-            RowKind::Task {
-                state: TaskState::Done,
-                closed: true
-            }
-        );
-        assert!(lines(&r).contains(&"    Hide closed".to_string()));
-    }
-
-    #[test]
-    fn channel_agent_question_counts_as_an_ask() {
-        let mut ws = ws();
-        let mut c = ws.channel("paperwork").unwrap().clone();
-        c.ask = Some(Ask {
-            id: "a1".into(),
-            kind: AskKind::Input,
-            question: "Which year?".into(),
-            detail: String::new(),
-            options: vec![],
-        });
-        c.emoji = "🧾".into();
-        ws.apply_unchecked(Change::Channel { channel: c });
-        let l = lines(&rows(&ws, &SidebarState::default()));
-        assert!(l.contains(&"  🧾 paperwork !1".to_string()), "{l:?}");
-        assert!(l.contains(&"🙋 Needs you !3".to_string()), "{l:?}");
-    }
-
-    #[test]
-    fn home_lists_its_tasks_and_folds() {
-        let mut ws = ws();
-        ws.apply_unchecked(Change::Task {
-            task: task("h1", "home", TaskState::Stopped, 99),
-        });
-        let mut st = SidebarState::default();
-        let r = rows(&ws, &st);
-        assert_eq!(r[0].fold, Some(false));
-        assert_eq!(lines(&r)[1], "  ⏸️ Task h1");
-        st.folded.insert(NodeId::Home);
-        assert_eq!(lines(&rows(&ws, &st))[1], "🙋 Needs you !2");
-    }
-
-    #[test]
-    fn keys_walk_fold_and_open() {
-        let ws = ws();
+    fn keys_move_fold_and_open() {
+        let ws = sample();
         let mut st = SidebarState::default();
         step(&ws, &mut st, Move::Down);
-        assert_eq!(st.selected, Some(NodeId::Home));
+        assert_eq!(st.selected, Some(NodeId::Channel("home".into())));
         step(&ws, &mut st, Move::Down);
-        assert_eq!(open(&ws, &mut st), Open::NeedsYou);
-        step(&ws, &mut st, Move::Down);
-        assert_eq!(open(&ws, &mut st), Open::Files);
-        step(&ws, &mut st, Move::Down);
-        step(&ws, &mut st, Move::Down);
-        assert_eq!(open(&ws, &mut st), Open::Channel("garden".into()));
-        step(&ws, &mut st, Move::Left);
-        assert!(st.folded.contains(&NodeId::Channel("garden".into())));
-        step(&ws, &mut st, Move::Left);
-        assert_eq!(st.selected, Some(NodeId::Group("personal".into())));
         step(&ws, &mut st, Move::Right);
         assert_eq!(st.selected, Some(NodeId::Channel("garden".into())));
-        step(&ws, &mut st, Move::Right);
+        assert_eq!(open(&ws, &mut st), Open::Channel("garden".into()));
         step(&ws, &mut st, Move::Right);
         assert_eq!(
             open(&ws, &mut st),
@@ -607,32 +565,55 @@ mod tests {
                 task: "t2".into()
             }
         );
+        step(&ws, &mut st, Move::Left);
+        step(&ws, &mut st, Move::Left);
+        assert!(st.folded.contains(&NodeId::Channel("garden".into())));
         step(&ws, &mut st, Move::Last);
         assert_eq!(st.selected, Some(NodeId::Task("t4".into())));
+        assert_eq!(neighbour_task(&ws, "t2", true).as_deref(), Some("t1"));
+        assert_eq!(neighbour_task(&ws, "t2", false), None);
     }
 
     #[test]
-    fn next_task_follows_the_sidebar() {
-        let ws = ws();
-        let st = SidebarState::default();
-        assert_eq!(next_task(&ws, &st, "t2", true).as_deref(), Some("t1"));
-        assert_eq!(next_task(&ws, &st, "t1", true).as_deref(), Some("t4"));
-        assert_eq!(next_task(&ws, &st, "t4", true), None);
-        assert_eq!(next_task(&ws, &st, "t2", false), None);
-    }
-
-    #[test]
-    fn state_words() {
-        let mut t = task("x", "c", TaskState::Working, 1);
-        assert_eq!(state_label(&t), "Working");
-        t.queued = true;
-        assert_eq!(state_label(&t), "Queued");
-        t.state = TaskState::Stopped;
-        t.failure = Some("tests failed".into());
-        assert_eq!(state_label(&t), "Failed");
-        t.state = TaskState::Done;
-        t.closed = true;
-        assert_eq!(state_label(&t), "Closed");
-        assert_eq!(state_emoji(TaskState::Stopped), "⏸️");
+    fn chats_are_apart_and_say_their_last_words() {
+        let mut ws = sample();
+        for (id, at, archived) in [("q1", 5, false), ("q2", 9, false), ("q3", 1, true)] {
+            ws.apply_unchecked(Change::Channel {
+                channel: Channel {
+                    id: id.into(),
+                    name: id.into(),
+                    chat: true,
+                    used_at: at,
+                    archived,
+                    ..Default::default()
+                },
+            });
+        }
+        ws.apply_unchecked(Change::Message {
+            place: Place::Channel("q1".into()),
+            message: Message {
+                id: "m".into(),
+                author: Author::Coordinator,
+                text: "It is\n**fine**.".into(),
+                ..Default::default()
+            },
+        });
+        assert!(
+            !draw(&ws, &SidebarState::default())
+                .iter()
+                .any(|r| r.contains("q1"))
+        );
+        let list = chats(&ws, false, 60_005);
+        let ids: Vec<&str> = list.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["q2", "q1"]);
+        assert_eq!(
+            (list[1].detail.as_str(), list[1].age.as_str()),
+            ("It is **fine**.", "1m")
+        );
+        assert_eq!(list[0].detail, "Nothing yet");
+        assert_eq!(chats(&ws, true, 0).len(), 1);
+        assert!(archive_note(&ws).unwrap().contains("after a month"));
+        assert_eq!(groups(&ws).len(), 3);
+        assert_eq!(groups(&ws)[1].channels[0].detail, "1 needs you, 1 working");
     }
 }

@@ -111,6 +111,8 @@ mod tests {
                     failure: None,
                     named_by_you: false,
                     past_plans: Vec::new(),
+                    seen: false,
+                    schedule_id: None,
                     started_by: None,
                     folder: String::new(),
                 },

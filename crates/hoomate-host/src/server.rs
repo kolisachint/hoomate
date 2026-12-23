@@ -5,7 +5,7 @@ use std::io::{self, BufReader};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hoomate_core::words::VERSION_WORDS;
 use hoomate_engine::{Engine, EngineEvent};
@@ -108,6 +108,9 @@ pub fn run(
 pub fn log(line: &str) {
     eprintln!("hoomate host: {line}");
 }
+
+/// How often the core looks at the clock: schedules that are due, chats to archive.
+const TICK: Duration = Duration::from_secs(20);
 
 /// How often the engine thread looks for idle sessions to close when no command comes.
 const IDLE_CHECK: Duration = Duration::from_secs(60);
@@ -218,7 +221,19 @@ fn core(mut host: Host, rx: Receiver<Input>, name: String) {
     }
     // The model menu in Settings comes from hoocode.
     host.list_models();
-    for input in rx {
+    let mut ticked: Option<Instant> = None;
+    loop {
+        // Before the first request too, so what came due while the host was off runs.
+        if ticked.is_none_or(|t| t.elapsed() >= TICK) {
+            ticked = Some(Instant::now());
+            host.tick();
+            flush(&mut host, &mut clients);
+        }
+        let input = match rx.recv_timeout(TICK) {
+            Ok(input) => input,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
         match input {
             Input::Join { client, out } => {
                 // Changes not yet sent go to the others first: the snapshot below already holds
@@ -276,7 +291,17 @@ fn flush(host: &mut Host, clients: &mut Vec<Sender<HostMessage>>) {
 /// Finds the channel's folder on the core thread, then reads the file on a short thread of its
 /// own, so a slow disk never holds up the core.
 fn open_document(host: &Host, channel_id: String, path: String, out: Sender<HostMessage>) {
-    let Some(channel_folder) = host.store.ws.channel(&channel_id).map(|c| c.folder.clone()) else {
+    // An artefact opens from where it is, also when its channel is gone.
+    let artefact = host
+        .store
+        .ws
+        .artefacts
+        .iter()
+        .find(|a| a.channel_id == channel_id && a.path == path && !a.folder.is_empty())
+        .map(|a| a.folder.clone());
+    let Some(channel_folder) =
+        artefact.or_else(|| host.store.ws.channel(&channel_id).map(|c| c.folder.clone()))
+    else {
         let _ = out.send(HostMessage::DocumentRefused {
             channel_id,
             path,

@@ -100,6 +100,8 @@ pub enum Role {
     Worker,
     /// Talks with the person in a channel, answers what it can, and hands real work to tasks.
     Coordinator,
+    /// Talks with the person in a chat: answers, and writes files in the chat's own folder.
+    Chat,
 }
 
 /// One message for a conversation, with what the engine needs to find or reopen its session.
@@ -211,6 +213,26 @@ pub mod tools {
     pub const TASK_STOP: &str = "task_stop";
     pub const TASK_RENAME: &str = "task_rename";
     pub const CHANNEL_POST: &str = "channel_post";
+    pub const OFFER_CHANNEL: &str = "offer_channel";
+}
+
+/// The one tool of a chat's agent, in hoocode's shape.
+pub fn chat_tools() -> serde_json::Value {
+    use serde_json::json;
+    json!([{
+        "name": tools::OFFER_CHANNEL,
+        "description": "Offer to hand this to a channel, where an agent can do it. Call it when \
+            the person wants something done that is more than an answer or a file you can write \
+            here: running commands, changing a project, sending, booking or buying something, or \
+            work that takes many steps or repeats. The person sees a button; end your turn after \
+            it, without other words.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"work": {"type": "string", "description": "What is to be done, in the person's words."}},
+            "required": ["work"],
+            "additionalProperties": false,
+        },
+    }])
 }
 
 /// The tools a channel agent gets (`dynamicTools` on its thread), in hoocode's shape.

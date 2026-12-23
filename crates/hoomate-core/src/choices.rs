@@ -1,7 +1,7 @@
 //! The choices the Settings screens offer, the same on the Mac and the iPhone: idle
 //! times, approvals, file access, and the reasoning efforts a model takes.
 
-use hoomate_protocol::{AskWhen, FileAccess, ModelChoice};
+use hoomate_protocol::{AskWhen, FileAccess, KeepChats, Missed, ModelChoice};
 
 /// "When a task wants to run a command or change files", in the order the screens list it.
 pub const ASK: [(AskWhen, &str); 4] = [
@@ -33,7 +33,7 @@ pub enum Shows {
 /// The Settings pages, in order: id, emoji, name and where each shows. The ids are the ones the
 /// apps' UI tests use.
 pub const SECTIONS: [(&str, &str, &str, Shows); 9] = [
-    ("general", "⚙️", "General", Shows::Mac),
+    ("general", "⚙️", "General", Shows::Both),
     ("workstation", "🖥️", "Workstation", Shows::Both),
     ("channels", "🗂️", "Channels", Shows::Both),
     ("agents", "🤖", "Agents", Shows::Both),
@@ -44,41 +44,59 @@ pub const SECTIONS: [(&str, &str, &str, Shows); 9] = [
     ("about", "ℹ️", "About", Shows::Both),
 ];
 
-/// The keyboard shortcuts the Mac app takes, with their words: the macOS keys, the keys
+/// The keyboard shortcuts of the desktop app, with their words: the macOS keys, the keys
 /// elsewhere, and what they do.
-pub const KEYS: [(&str, &str, &str); 16] = [
-    ("⌘K", "Ctrl K", "Search and commands"),
-    ("⌘J", "Ctrl J", "Needs you, and back"),
-    ("⌘\\", "Ctrl \\", "Hide or show the sidebar"),
-    ("⇧⌘\\", "Ctrl Shift \\", "Hide or show the task pane"),
+pub const KEYS: [(&str, &str, &str); 17] = [
+    (
+        "⌘1 to ⌘5",
+        "Ctrl 1 to Ctrl 5",
+        "Home, Chat, Channels, Artefacts, Scheduled",
+    ),
+    ("⌘6", "Ctrl 6", "Now: what your agents do"),
+    ("⌘K", "Ctrl K", "Ask, find or schedule"),
+    ("⌘J", "Ctrl J", "Home, and back"),
+    ("⌘N", "Ctrl N", "New chat"),
+    ("⌘R", "Ctrl R", "Write to the open task or artefact"),
     ("⌘[", "Alt ←", "Back to the place before"),
     ("⌘]", "Alt →", "Forward again"),
-    (
-        "⌥⌘\\",
-        "Ctrl Alt \\",
-        "Hide the channel beside an open task",
-    ),
-    ("⌘1", "Ctrl 1", "Go to the sidebar"),
-    ("⌘N", "Ctrl N", "Write in this channel"),
-    ("⇧⌘N", "Ctrl Shift N", "New channel"),
-    ("⌘R", "Ctrl R", "Reply to the selected item"),
-    ("⌘W", "Ctrl W", "Close the task"),
-    ("⌘,", "Ctrl ,", "Settings"),
-    ("1 2 3", "1 2 3", "Answer the selected ask"),
+    ("⌘.", "Ctrl .", "Focus on what is open, and back"),
     (
         "⌘+ ⌘−",
         "Ctrl + Ctrl −",
-        "Zoom in or out (an open picture: zoom it)",
+        "Larger or smaller text (an open picture: zoom it)",
     ),
-    (
-        "⌘0",
-        "Ctrl 0",
-        "Zoom back to normal (an open picture: fit it)",
-    ),
+    ("⌘0", "Ctrl 0", "Normal size (an open picture: fit it)"),
+    ("⌘\\", "Ctrl \\", "Hide or show the sidebar"),
+    ("⌘W", "Ctrl W", "Close the pane on the right"),
+    ("⌘,", "Ctrl ,", "Settings"),
+    ("1 2 3", "1 2 3", "Answer the open card"),
+    ("← →", "← →", "The artefact or task before or after"),
+    ("Esc", "Esc", "Out one step"),
 ];
 
-/// What the Mac app shows when it opens: Settings › General.
-pub const OPEN_TO: [&str; 3] = ["Home", "Last channel", "Needs you"];
+/// What the apps show when they open: Settings › General.
+pub const OPEN_TO: [&str; 5] = ["Home", "Chat", "Channels", "Artefacts", "Where you were"];
+
+/// "A chat archives itself after", in the order the screens list it.
+pub const KEEP_CHATS: [(KeepChats, &str); 4] = [
+    (KeepChats::Week, "A week"),
+    (KeepChats::Month, "A month"),
+    (KeepChats::ThreeMonths, "Three months"),
+    (KeepChats::Never, "Never"),
+];
+
+pub fn keep_label(keep: KeepChats) -> &'static str {
+    KEEP_CHATS
+        .iter()
+        .find(|(k, _)| *k == keep)
+        .map_or("Never", |(_, w)| w)
+}
+
+/// "When the laptop was asleep at a schedule's time".
+pub const MISSED: [(Missed, &str); 2] = [
+    (Missed::Run, "Run it on wake"),
+    (Missed::Skip, "Skip that run"),
+];
 
 /// "File access", in the order the screens list it.
 pub const FILES: [(FileAccess, &str); 3] = [
@@ -146,7 +164,7 @@ mod tests {
             .filter(|s| s.3 == Shows::Both)
             .map(|s| s.0)
             .collect();
-        assert!(!phone.contains(&"general") && !phone.contains(&"keyboard"));
+        assert!(phone.contains(&"general") && !phone.contains(&"keyboard"));
         assert!(phone.contains(&"workstation"));
     }
 

@@ -384,6 +384,8 @@ mod tests {
             state,
             named_by_you: false,
             past_plans: Vec::new(),
+            seen: false,
+            schedule_id: None,
             summary: String::new(),
             ask: ask.map(|a| Ask {
                 id: a.into(),
@@ -433,6 +435,7 @@ mod tests {
             }),
             attachments: vec![],
             step: false,
+            note: None,
             documents: Vec::new(),
         }
     }

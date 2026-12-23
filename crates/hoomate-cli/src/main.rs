@@ -359,30 +359,38 @@ fn print_tree(ws: &Workspace) {
         .as_ref()
         .map(|w| w.name.as_str())
         .unwrap_or("hoomate");
-    println!("{host}  ({} need you)", ws.needs_you());
+    println!("{host}  {}", board::home_line(ws));
     for row in sidebar::rows(ws, &st) {
-        if row.kind == RowKind::NeedsYou {
-            continue;
-        }
-        let badge = match row.badge {
-            Badge::Amber(n) | Badge::Grey(n) if n > 0 => format!("  ({n})"),
-            _ => String::new(),
+        let waits = match row.waits {
+            0 => String::new(),
+            n => format!("  ({n})"),
         };
-        let emoji = if row.emoji.is_empty() {
-            String::new()
-        } else {
-            format!("{} ", row.emoji)
+        let emoji = match row.kind {
+            RowKind::Task(mark) => board::mark_emoji(mark),
+            _ => &row.emoji,
         };
+        let space = if emoji.is_empty() { "" } else { " " };
         println!(
-            "{}{emoji}{}{badge}",
+            "{}{emoji}{space}{}{waits}",
             "  ".repeat(row.depth as usize),
             row.label
         );
         if let NodeId::Task(id) = &row.id
             && let Some(t) = ws.task(id)
-            && let Some(ask) = &t.ask
+            && t.ask.is_some()
         {
-            println!("{}  ↳ {}", "  ".repeat(row.depth as usize), ask.question);
+            println!(
+                "{}  ↳ {}",
+                "  ".repeat(row.depth as usize),
+                board::line(ws, t)
+            );
+        }
+    }
+    let chats = ws.chats();
+    if !chats.is_empty() {
+        println!("Chats");
+        for c in chats {
+            println!("  {}", c.name);
         }
     }
 }

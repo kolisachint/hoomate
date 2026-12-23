@@ -1,196 +1,426 @@
-//! What the channel feed, Home, Needs you and the task view draw, worked out once for every app.
+//! What a channel, a chat and a task show, worked out once for both apps.
 //!
-//! - [`entry`]: one feed message, with its item resolved: the ask it shows, whether its actions
-//!   are still live, and the task it is about.
-//! - [`home`] and [`needs_you`]: the two views that repeat items from every channel. They hold the
-//!   very same messages, so an item settles everywhere at once.
-//! - [`open_ask`]: the ask the keys 1, 2 and 3 answer.
-//! - [`active`]: the channel's live tasks, for the tray above the composer.
+//! - [`lines`]: a channel's or chat's feed. A task has one card, where it was last spoken of, and
+//!   the card changes in place: at work, a question, stopped, or its result with its artefacts.
+//! - [`task_page`]: a task on its own: where it stands, what matters now, its artefacts, steps,
+//!   decisions and messages.
 //! - [`checklist`]: a task's steps with hoocode's glyphs (✓ ◉ ○ ⊗).
-//! - [`thread`]: a task's conversation, with runs of tool activity folded into one block.
-//! - [`task_head`]: the lines at the top of the task view: where it stands, where it lives, who
-//!   started it, and where its results go.
-//! - [`task_result`]: the task's newest result in its channel, with the documents it made.
-//! - [`progress_label`]: "Progress · 2 of 5".
+
+use std::collections::HashMap;
 
 use hoomate_protocol::{
-    Ask, Author, Document, ItemKind, Message, Place, StartedBy, Task, TaskState,
+    Author, ContextKind, Document, ItemKind, Message, Millis, Note, Place, Step, Task, TaskState,
 };
 
+use crate::artefacts::{self, ArtefactRow};
+use crate::board::{self, Decision, Progress, StateMark, Turn};
+use crate::document::file_name;
+use crate::when::{self, Zone};
+use crate::words::count_of;
 use crate::{Workspace, shown};
 
-/// One message of a feed, as an app draws it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Entry<'a> {
-    /// The channel the message is in (Home and Needs you mix channels).
-    pub channel: &'a str,
-    pub message: &'a Message,
-    /// The task the message is about.
-    pub task: Option<&'a Task>,
-    /// The item, when the message is one.
-    pub item: Option<ItemView<'a>>,
-}
+/// A time stands between two lines further apart than this.
+const APART: Millis = 30 * 60_000;
+/// How long the apps say that an answer is on its way.
+const THINKING: Millis = 20 * 60_000;
 
-/// A feed item, resolved against the workspace.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ItemView<'a> {
-    pub kind: ItemKind,
-    /// For an ask: the question with its buttons, while it still waits.
-    pub ask: Option<&'a Ask>,
-    /// The line that stays once the person acted ("✓ You approved for this task"). Set by the
-    /// host, else "Answered", "Closed" or "Moved on" once the item is over. Both apps fold a
-    /// settled item to its head and this line.
-    pub settled: Option<String>,
-    /// Whether the item's actions are drawn: an ask still waiting, a result not yet closed, a
-    /// stop not yet resumed.
-    pub live: bool,
-    pub documents: &'a [Document],
-}
-
-/// Resolves one feed message of `channel`.
-pub fn entry<'a>(ws: &'a Workspace, channel: &'a str, m: &'a Message) -> Entry<'a> {
-    let task = m.task_id.as_deref().and_then(|t| ws.task(t));
-    let item = m.item.as_ref().map(|it| {
-        let host_settled = it.settled.clone();
-        let (ask, live) = match it.kind {
-            ItemKind::Ask => {
-                let open = match (&m.task_id, task) {
-                    (Some(_), Some(t)) => t.ask.as_ref(),
-                    (Some(_), None) => None,
-                    (None, _) => ws.channel(channel).and_then(|c| c.ask.as_ref()),
-                };
-                let open = open.filter(|a| Some(&a.id) == it.ask_id.as_ref());
-                (open, open.is_some())
-            }
-            ItemKind::Result => (
-                None,
-                task.is_some_and(|t| t.state == TaskState::Done && !t.closed),
-            ),
-            ItemKind::Stop => (None, task.is_some_and(|t| t.state == TaskState::Stopped)),
-        };
-        let live = live && host_settled.is_none();
-        // An item that is over with no line from the host still settles to one line, so no
-        // dead buttons stay: an ask is answered, a result closed, a stop moved on.
-        let settled = match (it.kind, &host_settled, live) {
-            (ItemKind::Ask, None, false) => Some("Answered".to_string()),
-            (ItemKind::Result, None, false) => Some("Closed".to_string()),
-            (ItemKind::Stop, None, false) => Some("Moved on".to_string()),
-            _ => host_settled,
-        };
-        ItemView {
-            kind: it.kind,
-            ask: if live { ask } else { None },
-            settled,
-            live,
-            documents: &it.documents,
-        }
-    });
-    Entry {
-        channel,
-        message: m,
-        task,
-        item,
-    }
-}
-
-/// A channel's feed, oldest first: the messages [`shown::visible`] keeps.
-pub fn channel<'a>(ws: &'a Workspace, channel_id: &'a str) -> Vec<Entry<'a>> {
-    let list = ws.messages(&Place::Channel(channel_id.to_string()));
-    shown::visible(list, shown::every_step(ws), false, false)
-        .into_iter()
-        .map(|m| entry(ws, channel_id, m))
-        .collect()
-}
-
-/// Home: the home channel's own feed as [`shown::visible`] keeps it, with every other channel's
-/// asks, results and stops mixed in by time, oldest first, each entry with its channel. The same
-/// channels and order as [`Workspace::home_feed`].
-pub fn home(ws: &Workspace) -> Vec<Entry<'_>> {
-    let Some(home) = ws.home() else {
-        return Vec::new();
-    };
-    let list = ws.messages(&Place::Channel(home.id.clone()));
-    let mut out: Vec<Entry<'_>> = shown::visible(list, shown::every_step(ws), false, false)
-        .into_iter()
-        .map(|m| entry(ws, &home.id, m))
-        .collect();
-    // Live channels only, the same as `Workspace::home_feed`: both apps show one Home.
-    for c in ws.channels.iter().filter(|c| !c.home && ws.is_live(&c.id)) {
-        out.extend(
-            ws.messages(&Place::Channel(c.id.clone()))
-                .iter()
-                .filter(|m| m.item.is_some())
-                .map(|m| entry(ws, &c.id, m)),
-        );
-    }
-    // The same stable sort as `home_feed`, so both list the same messages in the same order.
-    out.sort_by_key(|e| e.message.at);
-    out
-}
-
-/// Needs you: every ask that still waits, from every channel, oldest first.
-pub fn needs_you(ws: &Workspace) -> Vec<Entry<'_>> {
-    // Live channels only, as the counts beside 🙋 Needs you (`Workspace::needs_you`) take them:
-    // an archived channel's old ask must not show on one device and not be counted on another.
-    let mut out: Vec<Entry<'_>> = ws
-        .channels
-        .iter()
-        .filter(|c| ws.is_live(&c.id))
-        .flat_map(|c| {
-            ws.messages(&Place::Channel(c.id.clone()))
-                .iter()
-                .map(|m| entry(ws, &c.id, m))
-        })
-        .filter(|e| {
-            e.item
-                .as_ref()
-                .is_some_and(|i| i.kind == ItemKind::Ask && i.live)
-        })
-        .collect();
-    out.sort_by(|a, b| {
-        a.message
-            .at
-            .cmp(&b.message.at)
-            .then(a.message.id.cmp(&b.message.id))
-    });
-    out
-}
-
-/// Who an ask belongs to, so the answer goes to the right place.
+/// A file the person sent with their words.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AskOwner {
-    Task(String),
-    /// The channel agent's own question.
-    Channel(String),
+pub struct SentFile {
+    pub path: String,
+    pub name: String,
+    pub picture: bool,
 }
 
-/// The ask that the keys 1, 2 and 3 answer: the open task's, else the oldest live ask in the
-/// view's `entries`.
-pub fn open_ask<'a>(
-    ws: &'a Workspace,
-    task: Option<&str>,
-    entries: &[Entry<'a>],
-) -> Option<(AskOwner, &'a Ask)> {
-    if let Some(t) = task.and_then(|id| ws.task(id)) {
-        return t.ask.as_ref().map(|a| (AskOwner::Task(t.id.clone()), a));
+/// A task's card in a feed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskCard {
+    pub task_id: String,
+    /// Empty when the line above the card is the person's own words for the same task.
+    pub title: String,
+    pub mark: StateMark,
+    /// The step it is on, or its result.
+    pub line: String,
+    pub progress: Progress,
+    /// The question with its answers, or the stop with its actions.
+    pub turn: Option<Turn>,
+    pub artefacts: Vec<ArtefactRow>,
+    pub pinned: bool,
+}
+
+/// One line of a feed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LineKind {
+    /// "Today, 9:41 AM".
+    Time {
+        text: String,
+    },
+    You {
+        text: String,
+        /// "To: Pick a font", for words to a task or about an artefact.
+        to: String,
+        files: Vec<SentFile>,
+    },
+    Say {
+        text: String,
+        /// The person's message it answers: what the pin keeps. Empty: nothing to pin.
+        question_id: String,
+        pinned: bool,
+        artefacts: Vec<ArtefactRow>,
+        /// The channel agent's own question.
+        turn: Option<Turn>,
+    },
+    /// The answer is on its way.
+    Thinking,
+    Task {
+        card: TaskCard,
+    },
+    Schedule {
+        /// Empty once the schedule is gone.
+        schedule_id: String,
+        title: String,
+        detail: String,
+    },
+    /// A chat can't do this; a channel can.
+    Offer {
+        text: String,
+        /// The channel on the first button; empty once it was taken.
+        channel_id: String,
+        channel_name: String,
+        settled: String,
+    },
+    /// The agent's memory changed here.
+    Fresh {
+        text: String,
+        /// Where Go back returns to; empty when that is gone.
+        checkpoint_id: String,
+        /// It carries on from another chat: See opens the context.
+        see: bool,
+    },
+    /// One quiet line. It opens its task when it has one.
+    Quiet {
+        text: String,
+        task_id: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    /// Stays the same while the line changes.
+    pub id: String,
+    pub kind: LineKind,
+}
+
+/// The words the host posts with a task's card. The card says it already.
+fn only_card(text: &str) -> bool {
+    text.is_empty()
+        || text == "On it. Running this as a task."
+        || text.starts_with("I passed that to the task: ")
+}
+
+/// A channel's or chat's feed, oldest first.
+pub fn lines(ws: &Workspace, channel_id: &str, now: Millis, zone: &Zone) -> Vec<Line> {
+    let place = Place::Channel(channel_id.into());
+    let all = ws.messages(&place);
+    let chat = ws.is_chat(channel_id);
+    let list = shown::visible(all, shown::every_step(ws), false, false);
+    // The last mention of each task carries its card.
+    let mut last: HashMap<&str, &str> = HashMap::new();
+    for m in list.iter().filter(|m| !m.step) {
+        if let Some(t) = m.task_id.as_deref().filter(|t| ws.task(t).is_some()) {
+            last.insert(t, &m.id);
+        }
     }
-    entries.iter().find_map(|e| {
-        let ask = e.item.as_ref()?.ask?;
-        let owner = match e.message.task_id.as_ref() {
-            Some(t) => AskOwner::Task(t.clone()),
-            None => AskOwner::Channel(e.channel.to_string()),
+    let mut out: Vec<Line> = Vec::new();
+    let mut before = 0;
+    let mut own_words = "";
+    let mut question: Option<&Message> = None;
+    for m in list {
+        let start = out.len();
+        let mut push = |tail: &str, kind: LineKind| {
+            out.push(Line {
+                id: format!("{}{tail}", m.id),
+                kind,
+            });
         };
-        Some((owner, ask))
-    })
+        match (&m.note, m.author) {
+            (Some(note), _) if !matches!(note, Note::About { .. }) => {
+                if matches!(note, Note::Fresh { .. }) {
+                    question = None;
+                }
+                push("", noted(ws, channel_id, m, note, now, zone));
+            }
+            (note, Author::You) => {
+                let to = match note {
+                    Some(Note::About { artefact_id }) => {
+                        ws.artefact(artefact_id).map(|a| file_name(&a.path))
+                    }
+                    _ => m
+                        .task_id
+                        .as_deref()
+                        .and_then(|t| ws.task(t))
+                        .map(|t| t.title.clone()),
+                };
+                if m.task_id.is_none() {
+                    question = Some(m);
+                }
+                push(
+                    "",
+                    LineKind::You {
+                        text: m.text.clone(),
+                        to: to.unwrap_or_default(),
+                        files: sent(&m.attachments),
+                    },
+                );
+            }
+            (_, Author::Activity) => push(
+                "",
+                LineKind::Quiet {
+                    text: shown::text(ws, m).into_owned(),
+                    task_id: m.task_id.clone().unwrap_or_default(),
+                },
+            ),
+            // A task's event: its card says it, wherever the card is.
+            (_, _) if m.task_id.is_some() && (m.item.is_some() || only_card(&m.text)) => {}
+            (_, _) => {
+                let turn = m
+                    .item
+                    .as_ref()
+                    .filter(|i| i.settled.is_none())
+                    .and_then(|i| i.ask_id.as_ref())
+                    .and_then(|ask| {
+                        board::channel_turn(ws, channel_id, now)
+                            .filter(|t| t.ask_id.as_ref() == Some(ask))
+                    });
+                let text = match &m.item {
+                    Some(_) => board::question_words(&m.text).to_string(),
+                    // Code in a chat is part of the answer.
+                    None if chat => m.text.clone(),
+                    None => shown::text(ws, m).into_owned(),
+                };
+                let q = question.filter(|_| m.item.is_none());
+                push(
+                    "",
+                    LineKind::Say {
+                        text,
+                        question_id: q.map(|q| q.id.clone()).unwrap_or_default(),
+                        pinned: q.is_some_and(|q| pinned(ws, channel_id, &q.id)),
+                        artefacts: rows_of(ws, channel_id, &m.documents, now),
+                        turn,
+                    },
+                );
+                if let Some(how) = m.item.as_ref().and_then(|i| i.settled.clone()) {
+                    push(
+                        ":settled",
+                        LineKind::Quiet {
+                            text: how,
+                            task_id: String::new(),
+                        },
+                    );
+                }
+            }
+        }
+        if let Some(t) = m.task_id.as_deref()
+            && last.get(t) == Some(&m.id.as_str())
+            && let Some(t) = ws.task(t)
+        {
+            let own = own_words == first_words(ws, t) || (m.author == Author::You);
+            let mut card = card_line(ws, t, now, own);
+            card.id = format!("task:{}", t.id);
+            out.push(card);
+        }
+        own_words = if m.author == Author::You { &m.text } else { "" };
+        if out.len() > start && m.at > 0 {
+            if before == 0 || m.at - before > APART {
+                out.insert(
+                    start,
+                    Line {
+                        id: format!("{}:time", m.id),
+                        kind: LineKind::Time {
+                            text: when::moment_label(m.at, now, zone),
+                        },
+                    },
+                );
+            }
+            before = m.at;
+        }
+    }
+    let waiting = all
+        .last()
+        .is_some_and(|m| m.author == Author::You && m.task_id.is_none() && now - m.at < THINKING);
+    if waiting {
+        out.push(Line {
+            id: "thinking".into(),
+            kind: LineKind::Thinking,
+        });
+    }
+    out
 }
 
-/// The channel's live tasks, for the Active tray: working (or in line), waiting on you, stopped.
-/// Newest first.
-pub fn active<'a>(ws: &'a Workspace, channel_id: &'a str) -> Vec<&'a Task> {
-    ws.tasks_in(channel_id)
-        .filter(|t| t.state != TaskState::Done && !t.closed)
+fn noted(
+    ws: &Workspace,
+    channel_id: &str,
+    m: &Message,
+    note: &Note,
+    now: Millis,
+    zone: &Zone,
+) -> LineKind {
+    let c = ws.channel(channel_id);
+    match note {
+        Note::Fresh {
+            checkpoint_id,
+            back,
+            kept,
+        } => {
+            let kept = *kept as usize;
+            LineKind::Fresh {
+                text: match (back, kept) {
+                    (Some(name), n) => format!(
+                        "Back at “{name}”. {} remembered from above.",
+                        if n == 1 {
+                            "1 thing is".to_string()
+                        } else {
+                            format!("{n} things are")
+                        }
+                    ),
+                    (None, 0) => "Started fresh. Nothing above is remembered.".into(),
+                    (None, n) => format!(
+                        "Started fresh. {} stayed.",
+                        count_of(n, "pinned thing", "pinned things")
+                    ),
+                },
+                checkpoint_id: checkpoint_id
+                    .clone()
+                    .filter(|id| {
+                        c.is_some_and(|c| c.context.checkpoints.iter().any(|p| p.id == *id))
+                    })
+                    .unwrap_or_default(),
+                see: false,
+            }
+        }
+        Note::Carry { from, name, count } => LineKind::Fresh {
+            text: format!(
+                "Carries on from {}, at “{name}”. {} came along.",
+                ws.channel(from)
+                    .map(|c| c.name.clone())
+                    .unwrap_or_else(|| "another chat".into()),
+                count_of(*count as usize, "thing", "things")
+            ),
+            checkpoint_id: String::new(),
+            see: true,
+        },
+        Note::Schedule { schedule_id } => match ws.schedule(schedule_id) {
+            Some(s) => LineKind::Schedule {
+                schedule_id: s.id.clone(),
+                title: s.title.clone(),
+                detail: board::schedule_line(s, now, zone),
+            },
+            None => LineKind::Quiet {
+                text: "Schedule removed".into(),
+                task_id: String::new(),
+            },
+        },
+        Note::Offer {
+            channel_id,
+            settled,
+            ..
+        } => {
+            let to = ws.channel(channel_id).filter(|_| settled.is_none());
+            LineKind::Offer {
+                text: m.text.clone(),
+                channel_id: to.map(|c| c.id.clone()).unwrap_or_default(),
+                channel_name: to.map(|c| c.name.clone()).unwrap_or_default(),
+                settled: settled.clone().unwrap_or_default(),
+            }
+        }
+        Note::About { .. } => LineKind::Quiet {
+            text: m.text.clone(),
+            task_id: String::new(),
+        },
+    }
+}
+
+fn pinned(ws: &Workspace, channel_id: &str, id: &str) -> bool {
+    ws.channel(channel_id)
+        .and_then(|c| c.context.find(id))
+        .is_some_and(|i| i.pinned)
+}
+
+/// The words that started a task.
+fn first_words<'a>(ws: &'a Workspace, t: &Task) -> &'a str {
+    ws.messages(&Place::Task(t.id.clone()))
+        .iter()
+        .find(|m| m.author != Author::Activity)
+        .map(|m| m.text.as_str())
+        .filter(|t| !t.is_empty())
+        .unwrap_or("\0")
+}
+
+fn sent(paths: &[String]) -> Vec<SentFile> {
+    paths
+        .iter()
+        .map(|p| SentFile {
+            path: p.clone(),
+            name: crate::attach::shown_name(p).to_string(),
+            picture: artefacts::FileKind::of(p) == artefacts::FileKind::Picture,
+        })
         .collect()
 }
+
+fn rows_of(ws: &Workspace, channel_id: &str, docs: &[Document], now: Millis) -> Vec<ArtefactRow> {
+    docs.iter()
+        .filter_map(|d| artefacts::of_document(ws, channel_id, d))
+        .filter(|a| a.removed_at.is_none())
+        .map(|a| artefacts::row(ws, a, now, false))
+        .collect()
+}
+
+/// A task's card on its own. `own`: the line above says what the task is.
+pub fn card(ws: &Workspace, t: &Task, now: Millis, own: bool) -> TaskCard {
+    TaskCard {
+        task_id: t.id.clone(),
+        title: if own { String::new() } else { t.title.clone() },
+        mark: board::mark(t),
+        line: board::line(ws, t),
+        progress: Progress::of(t),
+        turn: board::turn(ws, t, now),
+        artefacts: artefacts::of_task(ws, &t.id)
+            .into_iter()
+            .map(|a| artefacts::row(ws, a, now, false))
+            .collect(),
+        pinned: pinned(ws, &t.channel_id, &t.id),
+    }
+}
+
+fn card_line(ws: &Workspace, t: &Task, now: Millis, own: bool) -> Line {
+    let id = String::new();
+    if t.closed && t.state == TaskState::Stopped {
+        return Line {
+            id,
+            kind: LineKind::Quiet {
+                text: format!("Dropped: {}", t.title),
+                task_id: t.id.clone(),
+            },
+        };
+    }
+    Line {
+        id,
+        kind: LineKind::Task {
+            card: card(ws, t, now, own),
+        },
+    }
+}
+
+/// What an empty feed says.
+pub fn empty(chat: bool) -> &'static str {
+    if chat {
+        "Ask anything. Answers and artefacts come back here."
+    } else {
+        "Ask something, or give this channel some work."
+    }
+}
+
+// ---- a task on its own --------------------------------------------------------------------
 
 /// A checklist step's mark: hoocode's own glyphs, so the task reads the same as in its TUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,135 +446,251 @@ impl Mark {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepRow {
+    pub mark: Mark,
+    pub text: String,
+}
+
 /// A task's steps with their marks. The first step not done is ◉ while the task works, ⊗ once it
 /// stopped, and ○ while it waits on you or in line.
-pub fn checklist(t: &Task) -> Vec<(Mark, &str)> {
+pub fn checklist(t: &Task) -> Vec<StepRow> {
     let current = t.steps.iter().position(|s| !s.done);
     t.steps
         .iter()
         .enumerate()
-        .map(|(i, s)| {
-            let mark = if s.done {
-                Mark::Done
-            } else if Some(i) == current {
-                match t.state {
-                    TaskState::Working if !t.queued => Mark::Doing,
-                    TaskState::Stopped => Mark::Stopped,
-                    _ => Mark::ToDo,
-                }
-            } else {
-                Mark::ToDo
-            };
-            (mark, s.text.as_str())
+        .map(|(i, s)| StepRow {
+            mark: match t.state {
+                _ if s.done => Mark::Done,
+                TaskState::Working if Some(i) == current && !t.queued => Mark::Doing,
+                TaskState::Stopped if Some(i) == current => Mark::Stopped,
+                _ => Mark::ToDo,
+            },
+            text: s.text.clone(),
         })
         .collect()
 }
 
-/// One block of a task's conversation.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Block<'a> {
-    Message(&'a Message),
-    /// Tool activity in a row ("Ran npm test", "Edited plan.md"), folded under one line. `id` is
-    /// the first message's id, so the app can remember which blocks are unfolded.
-    Activity {
-        id: &'a str,
-        lines: Vec<&'a Message>,
-    },
+fn plain(steps: &[Step]) -> Vec<StepRow> {
+    steps
+        .iter()
+        .map(|s| StepRow {
+            mark: if s.done { Mark::Done } else { Mark::ToDo },
+            text: s.text.clone(),
+        })
+        .collect()
 }
 
-/// A task's conversation, with runs of activity lines folded into one block each (with every
-/// step; with final answers only, the few activity lines left stand alone). With final
-/// answers only (`every_step` false), the messages [`shown::visible`] keeps; `working` while the
-/// task's worker is at work ([`shown::working`]).
-pub fn thread(messages: &[Message], every_step: bool, working: bool) -> Vec<Block<'_>> {
-    let mut out: Vec<Block<'_>> = Vec::new();
-    for m in shown::visible(messages, every_step, true, working) {
-        // With final answers only, the activity left is the person's own choices and plain
-        // notices: each shows as its own line, not folded away.
-        if m.author == Author::Activity && every_step {
-            if let Some(Block::Activity { lines, .. }) = out.last_mut() {
-                lines.push(m);
-                continue;
+/// A task as its page shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskPage {
+    pub task_id: String,
+    pub channel_id: String,
+    pub title: String,
+    /// "🌱 Garden".
+    pub channel: String,
+    pub mark: StateMark,
+    /// "Working", "Done 5m ago", "Dropped".
+    pub word: String,
+    /// Its schedule, when one started it: the id and "weekdays, 7:00 AM".
+    pub schedule_id: String,
+    pub schedule: String,
+    /// The question or the stop, while it waits.
+    pub turn: Option<Turn>,
+    /// It was put away while stopped: Pick it up again.
+    pub dropped: bool,
+    /// The step it is on, or its whole result.
+    pub line: String,
+    pub progress: Progress,
+    pub artefacts: Vec<ArtefactRow>,
+    /// What the worker did since the person last spoke ("Ran the tests"), oldest first.
+    pub activity: Vec<String>,
+    pub steps: Vec<StepRow>,
+    /// Plans of the turns before, oldest first.
+    pub earlier: Vec<Vec<StepRow>>,
+    pub decisions: Vec<Decision>,
+    pub messages: Vec<Line>,
+    pub pinned: bool,
+    /// The line that opens its session in hoocode; empty until it has one.
+    pub session: String,
+    /// What the box says.
+    pub hint: String,
+}
+
+pub fn task_page(ws: &Workspace, task_id: &str, now: Millis, zone: &Zone) -> Option<TaskPage> {
+    let t = ws.task(task_id)?;
+    let schedule = t.schedule_id.as_deref().and_then(|s| ws.schedule(s));
+    let place = Place::Task(t.id.clone());
+    let list = ws.messages(&place);
+    let since = list
+        .iter()
+        .rposition(|m| matches!(m.author, Author::You | Author::Coordinator))
+        .map_or(0, |i| i + 1);
+    let artefacts: Vec<ArtefactRow> = artefacts::of_task(ws, &t.id)
+        .into_iter()
+        .map(|a| artefacts::row(ws, a, now, false))
+        .collect();
+    Some(TaskPage {
+        task_id: t.id.clone(),
+        channel_id: t.channel_id.clone(),
+        title: t.title.clone(),
+        channel: ws
+            .channel(&t.channel_id)
+            .map(crate::words::channel_name)
+            .unwrap_or_default(),
+        mark: board::mark(t),
+        word: match t.state {
+            TaskState::Stopped if t.closed => "Dropped".into(),
+            TaskState::Working if t.queued => "In line".into(),
+            TaskState::Done => format!("Done {}", artefacts::ago(t.updated_at, now)),
+            s => s.label().into(),
+        },
+        schedule_id: schedule.map(|s| s.id.clone()).unwrap_or_default(),
+        schedule: schedule
+            .map(|s| when::rule_label(s.rule, now, zone))
+            .unwrap_or_default(),
+        turn: board::turn(ws, t, now),
+        dropped: t.closed && t.state == TaskState::Stopped,
+        line: board::line(ws, t),
+        progress: Progress::of(t),
+        artefacts,
+        activity: list[since..]
+            .iter()
+            .filter(|m| m.author == Author::Activity)
+            .map(|m| shown::text(ws, m).into_owned())
+            .collect(),
+        steps: checklist(t),
+        earlier: t.past_plans.iter().map(|p| plain(p)).collect(),
+        decisions: board::decided(ws, Some(&t.id), now),
+        messages: talk(ws, t, now, zone),
+        pinned: pinned(ws, &t.channel_id, &t.id),
+        session: t
+            .session
+            .as_ref()
+            .map(|s| s.open_command())
+            .unwrap_or_default(),
+        hint: match (&t.ask, t.state) {
+            (Some(a), _) if a.kind == hoomate_protocol::AskKind::Input => {
+                "Answer in your own words"
             }
-            out.push(Block::Activity {
-                id: &m.id,
-                lines: vec![m],
-            });
-        } else {
-            out.push(Block::Message(m));
+            (_, TaskState::Done) => "Ask about it, or ask for a change",
+            _ => "Message this task",
         }
+        .into(),
+    })
+}
+
+/// A task's messages. Its newest result shows above them, so it is not said twice.
+fn talk(ws: &Workspace, t: &Task, now: Millis, zone: &Zone) -> Vec<Line> {
+    let place = Place::Task(t.id.clone());
+    let every = shown::every_step(ws);
+    let list = shown::visible(ws.messages(&place), every, true, shown::working(ws, &place));
+    let result = (t.state == TaskState::Done)
+        .then(|| {
+            list.iter()
+                .rev()
+                .find(|m| m.author != Author::Activity)
+                .filter(|m| m.author == Author::Worker)
+                .map(|m| m.id.clone())
+        })
+        .flatten();
+    let mut out = Vec::new();
+    let mut before = 0;
+    for m in list {
+        if result.as_ref() == Some(&m.id) {
+            continue;
+        }
+        if before == 0 || m.at - before > APART {
+            out.push(Line {
+                id: format!("{}:time", m.id),
+                kind: LineKind::Time {
+                    text: when::moment_label(m.at, now, zone),
+                },
+            });
+        }
+        before = m.at;
+        out.push(Line {
+            id: m.id.clone(),
+            kind: match m.author {
+                Author::You => LineKind::You {
+                    text: m.text.clone(),
+                    to: String::new(),
+                    files: sent(&m.attachments),
+                },
+                Author::Activity => LineKind::Quiet {
+                    text: shown::text(ws, m).into_owned(),
+                    task_id: String::new(),
+                },
+                Author::Coordinator | Author::Worker => LineKind::Say {
+                    text: shown::text(ws, m).into_owned(),
+                    question_id: String::new(),
+                    pinned: false,
+                    artefacts: Vec::new(),
+                    turn: None,
+                },
+            },
+        });
     }
     out
 }
 
-/// "3 steps" or "1 step", the folded line of an activity block.
-pub fn activity_summary(n: usize) -> String {
-    if n == 1 {
-        "1 step".to_string()
-    } else {
-        format!("{n} steps")
-    }
-}
-
-/// "2 need you, 1 working, 0 stopped, 3 done.": the open tasks by state, for Home's morning
-/// line. Closed tasks are left out; a task waiting in line counts as working.
-pub fn counts_line(ws: &Workspace) -> String {
-    let (mut needs, mut working, mut stopped, mut done) = (0, 0, 0, 0);
-    for t in ws.tasks().iter().filter(|t| !t.closed) {
-        match t.state {
-            TaskState::NeedsYou => needs += 1,
-            TaskState::Working => working += 1,
-            TaskState::Stopped => stopped += 1,
-            TaskState::Done => done += 1,
-        }
-    }
-    format!("{needs} need you, {working} working, {stopped} stopped, {done} done.")
-}
-
-/// Home's first line in the morning: "Good morning. 2 need you, 1 working, …".
-pub fn morning_line(ws: &Workspace) -> String {
-    format!("Good morning. {}", counts_line(ws))
-}
-
-/// Whether the morning line shows at `hour` (0–23, local) for the chosen hour: from then until
-/// noon. `None`: the person turned it off.
-pub fn morning_line_shows(chosen: Option<u8>, hour: u8) -> bool {
-    chosen.is_some_and(|from| hour >= from && hour < 12)
-}
-
-/// The lines at the top of the task view.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskHead {
-    /// "Needs you", "Queued", "Failed", "Closed"…, drawn in the state's colour.
-    pub state: &'static str,
-    /// The rest of the line: " · in 🪶 Inkuno · started by the agent · 6m".
-    pub rest: String,
-    /// "↩ Results and asks go back to 🪶 Inkuno. Use this view to look closer or take over."
-    pub back: String,
-}
-
-/// The lines at the top of the task view. "started by" is left out for a task from a host that
-/// did not say who started it.
-pub fn task_head(ws: &Workspace, t: &Task, now_ms: i64) -> TaskHead {
-    let place = ws
-        .channel(&t.channel_id)
-        .map(|c| format!("{} {}", Workspace::channel_emoji(c), c.name))
-        .unwrap_or_default();
-    let by = match t.started_by {
-        Some(StartedBy::You) => " · started by you",
-        Some(StartedBy::Agent) => " · started by the agent",
-        None => "",
+/// The words said about an artefact under it: from the newest time the person asked, at most
+/// four lines. Empty when nobody asked.
+pub fn artefact_talk(ws: &Workspace, artefact_id: &str) -> Vec<Line> {
+    let Some(a) = ws.artefact(artefact_id) else {
+        return Vec::new();
     };
-    TaskHead {
-        state: crate::sidebar::state_label(t),
-        rest: format!(
-            " · in {place}{by} · {}",
-            crate::time::ago(t.created_at, now_ms)
-        ),
-        back: format!(
-            "↩ Results and asks go back to {place}. Use this view to look closer or take over."
-        ),
+    let places = a
+        .task_id
+        .iter()
+        .map(|t| Place::Task(t.clone()))
+        .chain([Place::Channel(a.channel_id.clone())]);
+    let about =
+        |m: &Message| matches!(&m.note, Some(Note::About { artefact_id: x }) if x == artefact_id);
+    for place in places {
+        let list = ws.messages(&place);
+        let Some(at) = list.iter().rposition(about) else {
+            continue;
+        };
+        let in_task = matches!(place, Place::Task(_));
+        let working = shown::working(ws, &place);
+        let end = list[at + 1..]
+            .iter()
+            .position(|m| m.author == Author::You)
+            .map_or(list.len(), |i| at + 1 + i);
+        let mut out: Vec<Line> = shown::visible(&list[at..end], false, in_task, working)
+            .into_iter()
+            .filter(|m| m.author != Author::Activity && !m.text.is_empty() && m.item.is_none())
+            .map(|m| Line {
+                id: m.id.clone(),
+                kind: if m.author == Author::You {
+                    LineKind::You {
+                        text: m.text.clone(),
+                        to: String::new(),
+                        files: Vec::new(),
+                    }
+                } else {
+                    LineKind::Say {
+                        text: shown::text(ws, m).into_owned(),
+                        question_id: String::new(),
+                        pinned: false,
+                        artefacts: Vec::new(),
+                        turn: None,
+                    }
+                },
+            })
+            .collect();
+        if out.len() == 1 && end == list.len() {
+            out.push(Line {
+                id: "thinking".into(),
+                kind: LineKind::Thinking,
+            });
+        }
+        let over = out.len().saturating_sub(4);
+        out.drain(..over);
+        return out;
     }
+    Vec::new()
 }
 
 /// The task's newest result in its channel's feed: its message, with the documents it made.
@@ -361,395 +707,231 @@ pub fn task_result<'a>(ws: &'a Workspace, t: &Task) -> Option<(&'a Message, &'a 
         })
 }
 
-/// The words of a done task's card, the same on both apps: its newest result as the person sees
-/// it ([`shown::text`]), else its summary.
+/// A done task's words: its newest result as the person sees it ([`shown::text`]), else its
+/// summary.
 pub fn result_words(ws: &Workspace, t: &Task) -> String {
     task_result(ws, t)
         .map(|(m, _)| shown::text(ws, m).into_owned())
         .unwrap_or_else(|| t.summary.clone())
 }
 
-/// "Progress · 2 of 5", the label over a task's steps.
-pub fn progress_label(t: &Task) -> String {
-    let done = t.steps.iter().filter(|s| s.done).count();
-    format!("Progress · {done} of {}", t.steps.len())
+/// What a pin on a line keeps: the kind and the id in the context.
+pub fn pin_target(line: &Line) -> Option<(ContextKind, String)> {
+    match &line.kind {
+        LineKind::Say { question_id, .. } if !question_id.is_empty() => {
+            Some((ContextKind::Talk, question_id.clone()))
+        }
+        LineKind::Task { card } => Some((ContextKind::Task, card.task_id.clone())),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::workspace::tests::{sample, task};
-    use hoomate_protocol::{AskKind, AskOption, Change, FeedItem, OptionStyle, Step};
+    use hoomate_protocol::{Change, FeedItem};
 
-    fn ask(id: &str) -> Ask {
-        Ask {
-            id: id.into(),
-            kind: AskKind::Approval,
-            question: "Run npm test?".into(),
-            detail: String::new(),
-            options: vec![AskOption {
-                id: "accept".into(),
-                label: "Approve".into(),
-                style: OptionStyle::Primary,
-            }],
-        }
-    }
+    const MIN: Millis = 60_000;
 
-    fn msg(id: &str, at: i64, task: Option<&str>, item: Option<FeedItem>) -> Message {
-        Message {
-            id: id.into(),
-            author: Author::Coordinator,
-            text: id.into(),
-            at,
-            task_id: task.map(Into::into),
-            item,
-            attachments: Vec::new(),
-            step: false,
-            documents: Vec::new(),
-        }
-    }
-
-    fn item(kind: ItemKind, ask_id: Option<&str>) -> Option<FeedItem> {
-        Some(FeedItem {
-            kind,
-            ask_id: ask_id.map(Into::into),
-            documents: vec![],
-            settled: None,
-        })
-    }
-
-    fn post(ws: &mut Workspace, ch: &str, m: Message) {
+    fn say(ws: &mut Workspace, m: Message) {
         ws.apply_unchecked(Change::Message {
-            place: Place::Channel(ch.into()),
+            place: Place::Channel("garden".into()),
             message: m,
         });
     }
 
-    #[test]
-    fn the_morning_line_counts_open_tasks_by_state() {
-        let ws = ws();
-        let line = morning_line(&ws);
-        assert!(line.starts_with("Good morning. "), "{line}");
-        assert!(line.ends_with(" done."), "{line}");
-        assert!(morning_line_shows(Some(8), 9));
-        assert!(!morning_line_shows(Some(8), 7));
-        assert!(!morning_line_shows(Some(8), 13));
-        assert!(!morning_line_shows(None, 9));
-    }
-
-    /// garden: t2 waits on ask a2 (item i1); hoomate: t4 done (item i2); home: a plain line.
-    fn ws() -> Workspace {
-        let mut ws = sample();
-        let mut t2 = ws.task("t2").unwrap().clone();
-        t2.ask = Some(ask("a2"));
-        ws.apply_unchecked(Change::Task { task: t2 });
-        let mut t4 = task("t4", "hoomate", TaskState::Done, 30);
-        t4.closed = false;
-        ws.apply_unchecked(Change::Task { task: t4 });
-        post(&mut ws, "garden", msg("g0", 1, None, None));
-        post(
-            &mut ws,
-            "garden",
-            msg("i1", 5, Some("t2"), item(ItemKind::Ask, Some("a2"))),
-        );
-        post(
-            &mut ws,
-            "hoomate",
-            msg("i2", 3, Some("t4"), item(ItemKind::Result, None)),
-        );
-        post(&mut ws, "home", msg("h1", 4, None, None));
-        ws
-    }
-
-    #[test]
-    fn an_archived_group_leaves_every_list_on_both_apps() {
-        let mut ws = ws();
-        assert_eq!(needs_you(&ws).len(), ws.needs_you_in_group("personal"));
-        assert!(home(&ws).iter().any(|e| e.message.id == "i2"));
-        let mut code = ws.group("code").unwrap().clone();
-        code.archived = true;
-        ws.apply_unchecked(Change::Group { group: code });
-        // The result of hoomate's task leaves Home, and no list names the archived group.
-        assert!(home(&ws).iter().all(|e| e.message.id != "i2"));
-        assert!(ws.live_groups().all(|g| g.id != "code"));
-        assert_eq!(ws.shown_channels_in("code").count(), 0);
-        let rows = crate::sidebar::rows(&ws, &crate::sidebar::SidebarState::default());
-        assert!(
-            rows.iter()
-                .all(|r| r.label != "Code" && r.label != "hoomate")
-        );
-    }
-
-    #[test]
-    fn an_archived_channel_ask_is_neither_listed_nor_counted() {
-        let mut ws = ws();
-        assert_eq!(needs_you(&ws).len(), 1);
-        let mut garden = ws.channel("garden").unwrap().clone();
-        garden.archived = true;
-        ws.apply_unchecked(Change::Channel { channel: garden });
-        assert_eq!(needs_you(&ws).len(), 0);
-        assert_eq!(ws.needs_you(), 0);
-    }
-
-    #[test]
-    fn the_keys_answer_the_open_task_first_then_the_oldest_waiting_ask() {
-        let mut ws = ws();
-        let feed = needs_you(&ws);
-        let (owner, a) = open_ask(&ws, None, &feed).unwrap();
-        assert_eq!((owner, a.id.as_str()), (AskOwner::Task("t2".into()), "a2"));
-        // An open task without an ask answers nothing, even with asks in the feed.
-        assert!(open_ask(&ws, Some("t4"), &feed).is_none());
-        // The channel agent's own question goes to the channel.
-        let mut home = ws.channel("home").unwrap().clone();
-        home.ask = Some(ask("c1"));
-        ws.apply_unchecked(Change::Channel { channel: home });
-        post(
-            &mut ws,
-            "home",
-            msg("h2", 0, None, item(ItemKind::Ask, Some("c1"))),
-        );
-        let feed = needs_you(&ws);
-        let (owner, a) = open_ask(&ws, None, &feed).unwrap();
-        assert_eq!(
-            (owner, a.id.as_str()),
-            (AskOwner::Channel("home".into()), "c1")
-        );
-    }
-
-    #[test]
-    fn a_waiting_ask_is_live_with_its_buttons() {
-        let ws = ws();
-        let feed = channel(&ws, "garden");
-        assert_eq!(feed.len(), 2);
-        let it = feed[1].item.as_ref().unwrap();
-        assert!(it.live);
-        assert_eq!(it.ask.unwrap().id, "a2");
-        assert_eq!(feed[1].task.unwrap().id, "t2");
-        assert!(feed[0].item.is_none());
-    }
-
-    #[test]
-    fn an_item_settles_from_the_host_or_when_its_ask_is_gone() {
-        let mut ws = ws();
-        let mut m = ws.messages(&Place::Channel("garden".into()))[1].clone();
-        m.item.as_mut().unwrap().settled = Some("✓ You approved for this task".into());
-        post(&mut ws, "garden", m);
-        let feed = channel(&ws, "garden");
-        let it = feed[1].item.as_ref().unwrap();
-        assert!(!it.live && it.ask.is_none());
-        assert_eq!(it.settled.as_deref(), Some("✓ You approved for this task"));
-        // Needs you drops it; Home keeps it, settled.
-        assert!(needs_you(&ws).is_empty());
-        assert!(home(&ws).iter().any(|e| e.message.id == "i1"));
-
-        // The task moved on with no line from the host: no dead buttons.
-        let mut ws = self::ws();
-        let mut t2 = ws.task("t2").unwrap().clone();
-        t2.ask = None;
-        t2.state = TaskState::Working;
-        ws.apply_unchecked(Change::Task { task: t2 });
-        let feed = channel(&ws, "garden");
-        let it = feed[1].item.as_ref().unwrap();
-        assert!(!it.live);
-        assert_eq!(it.settled.as_deref(), Some("Answered"));
-    }
-
-    #[test]
-    fn home_mixes_items_by_time_like_home_feed() {
-        let ws = ws();
-        let ids: Vec<_> = home(&ws).iter().map(|e| e.message.id.as_str()).collect();
-        // g0 is a plain line in garden: only Home's own lines and items come.
-        assert_eq!(ids, ["i2", "h1", "i1"]);
-        assert_eq!(home(&ws)[0].channel, "hoomate");
-        assert!(home(&ws)[0].item.as_ref().unwrap().live);
-        let same: Vec<_> = ws.home_feed().iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, same);
-    }
-
-    #[test]
-    fn needs_you_lists_live_asks_including_a_channel_agents() {
-        let mut ws = ws();
-        let mut c = ws.channel("paperwork").unwrap().clone();
-        c.ask = Some(ask("c1"));
-        ws.apply_unchecked(Change::Channel { channel: c });
-        post(
-            &mut ws,
-            "paperwork",
-            msg("i3", 9, None, item(ItemKind::Ask, Some("c1"))),
-        );
-        let ids: Vec<_> = needs_you(&ws)
-            .iter()
-            .map(|e| e.message.id.as_str())
-            .collect();
-        assert_eq!(ids, ["i1", "i3"]);
-    }
-
-    #[test]
-    fn closing_ends_a_result_and_resuming_ends_a_stop() {
-        let mut ws = ws();
-        let mut t4 = ws.task("t4").unwrap().clone();
-        t4.closed = true;
-        ws.apply_unchecked(Change::Task { task: t4 });
-        assert!(!channel(&ws, "hoomate")[0].item.as_ref().unwrap().live);
-
-        let mut t1 = ws.task("t1").unwrap().clone();
-        t1.state = TaskState::Stopped;
-        ws.apply_unchecked(Change::Task { task: t1.clone() });
-        post(
-            &mut ws,
-            "garden",
-            msg("s1", 9, Some("t1"), item(ItemKind::Stop, None)),
-        );
-        assert!(channel(&ws, "garden")[2].item.as_ref().unwrap().live);
-        t1.state = TaskState::Working;
-        ws.apply_unchecked(Change::Task { task: t1 });
-        assert!(!channel(&ws, "garden")[2].item.as_ref().unwrap().live);
-    }
-
-    #[test]
-    fn active_tray_holds_live_tasks() {
-        let ws = ws();
-        let ids: Vec<_> = active(&ws, "garden")
-            .iter()
-            .map(|t| t.id.as_str())
-            .collect();
-        assert_eq!(ids, ["t2", "t1"]);
-        assert!(active(&ws, "hoomate").is_empty());
-    }
-
-    #[test]
-    fn checklist_marks() {
-        let mut t = task("x", "c", TaskState::Working, 1);
-        t.steps = ["Read", "Write", "Test"]
-            .iter()
-            .enumerate()
-            .map(|(i, s)| Step {
-                text: s.to_string(),
-                done: i == 0,
-            })
-            .collect();
-        let marks = |t: &Task| -> String { checklist(t).iter().map(|(m, _)| m.glyph()).collect() };
-        assert_eq!(marks(&t), "✓◉○");
-        t.state = TaskState::Stopped;
-        assert_eq!(marks(&t), "✓⊗○");
-        t.state = TaskState::NeedsYou;
-        assert_eq!(marks(&t), "✓○○");
-        t.state = TaskState::Working;
-        t.queued = true;
-        assert_eq!(marks(&t), "✓○○");
-    }
-
-    #[test]
-    fn activity_runs_fold() {
-        let m = |id: &str, author| Message {
+    fn msg(id: &str, author: Author, text: &str, task: Option<&str>, at: Millis) -> Message {
+        Message {
             id: id.into(),
             author,
-            text: id.into(),
-            at: 1,
-            task_id: None,
-            item: None,
-            attachments: Vec::new(),
-            step: false,
-            documents: Vec::new(),
-        };
-        let msgs = vec![
-            m("a", Author::Worker),
-            m("b", Author::Activity),
-            m("c", Author::Activity),
-            m("d", Author::Worker),
-            m("e", Author::Activity),
-        ];
-        let blocks = thread(&msgs, true, false);
-        assert_eq!(blocks.len(), 4);
-        match &blocks[1] {
-            Block::Activity { id, lines } => {
-                assert_eq!(*id, "b");
-                assert_eq!(lines.len(), 2);
-            }
-            b => panic!("{b:?}"),
+            text: text.into(),
+            task_id: task.map(Into::into),
+            at,
+            ..Default::default()
         }
-        assert_eq!(activity_summary(2), "2 steps");
-        assert_eq!(activity_summary(1), "1 step");
-        // With final answers only, the activity left (your choices) stands alone.
-        let blocks = thread(&msgs, false, false);
-        assert!(blocks.iter().all(|b| matches!(b, Block::Message(_))));
     }
 
-    #[test]
-    fn the_task_view_head_says_who_started_it() {
-        let mut ws = sample();
-        let mut t = ws.task("t2").unwrap().clone();
-        let min = 60_000;
-        let head = task_head(&ws, &t, 20 + 6 * min);
-        assert_eq!(head.state, "Needs you");
-        assert_eq!(head.rest, " · in 📁 garden · 6m");
-        assert_eq!(
-            head.back,
-            "↩ Results and asks go back to 📁 garden. Use this view to look closer or take over."
-        );
-        t.started_by = Some(StartedBy::Agent);
-        assert_eq!(
-            task_head(&ws, &t, 20).rest,
-            " · in 📁 garden · started by the agent · now"
-        );
-        t.started_by = Some(StartedBy::You);
-        t.queued = true;
-        t.state = TaskState::Working;
-        ws.apply_unchecked(Change::Task { task: t.clone() });
-        let head = task_head(&ws, &t, 20);
-        assert_eq!(head.state, "Queued");
-        assert_eq!(head.rest, " · in 📁 garden · started by you · now");
-    }
-
-    #[test]
-    fn a_task_result_is_its_newest_one() {
-        let mut ws = ws();
-        let t4 = ws.task("t4").unwrap().clone();
-        let doc = |p: &str| Document {
-            path: p.into(),
-            kind: "markdown".into(),
-            title: String::new(),
-        };
-        let result = |docs| {
-            Some(FeedItem {
-                kind: ItemKind::Result,
+    fn event(id: &str, kind: ItemKind, text: &str, task: &str, at: Millis) -> Message {
+        Message {
+            item: Some(FeedItem {
+                kind,
                 ask_id: None,
-                documents: docs,
+                documents: vec![],
                 settled: None,
+            }),
+            ..msg(id, Author::Coordinator, text, Some(task), at)
+        }
+    }
+
+    fn draw(ws: &Workspace, now: Millis) -> Vec<String> {
+        lines(ws, "garden", now, &Zone::utc())
+            .into_iter()
+            .map(|l| match l.kind {
+                LineKind::Time { text } => format!("-- {text}"),
+                LineKind::You { text, to, .. } if to.is_empty() => format!("you: {text}"),
+                LineKind::You { text, to, .. } => format!("you to {to}: {text}"),
+                LineKind::Say { text, .. } => format!("agent: {text}"),
+                LineKind::Thinking => "…".into(),
+                LineKind::Task { card } => {
+                    format!("[{:?}] {} | {}", card.mark, card.title, card.line)
+                }
+                LineKind::Schedule { title, detail, .. } => format!("schedule {title}: {detail}"),
+                LineKind::Offer { text, .. } => format!("offer: {text}"),
+                LineKind::Fresh { text, .. } => format!("== {text}"),
+                LineKind::Quiet { text, .. } => format!("· {text}"),
             })
-        };
-        post(
-            &mut ws,
-            "hoomate",
-            msg("r1", 40, Some("t4"), result(vec![doc("old.md")])),
-        );
-        post(
-            &mut ws,
-            "hoomate",
-            msg("r2", 50, Some("t4"), result(vec![doc("new.md")])),
-        );
-        post(&mut ws, "hoomate", msg("x", 60, Some("t4"), None));
-        let (m, docs) = task_result(&ws, &t4).unwrap();
-        assert_eq!(m.id, "r2");
-        assert_eq!(docs[0].path, "new.md");
-        let t1 = ws.task("t1").unwrap().clone();
-        assert!(task_result(&ws, &t1).is_none());
+            .collect()
     }
 
     #[test]
-    fn progress_counts_done_steps() {
-        let mut t = task("t", "garden", TaskState::Working, 0);
-        assert_eq!(progress_label(&t), "Progress · 0 of 0");
-        t.steps = vec![
-            Step {
-                text: "a".into(),
-                done: true,
+    fn a_task_has_one_card_where_it_was_last_spoken_of() {
+        let mut ws = sample();
+        let t0 = 1_000 * MIN;
+        ws.apply_unchecked(Change::Task {
+            task: task("n", "garden", TaskState::Working, t0),
+        });
+        ws.apply_unchecked(Change::Message {
+            place: Place::Task("n".into()),
+            message: msg("w", Author::You, "Plan the beds", None, t0),
+        });
+        say(&mut ws, msg("a", Author::You, "Plan the beds", None, t0));
+        say(
+            &mut ws,
+            msg(
+                "b",
+                Author::Coordinator,
+                "On it. Running this as a task.",
+                Some("n"),
+                t0,
+            ),
+        );
+        let feed = draw(&ws, t0);
+        assert_eq!(feed[1], "you: Plan the beds");
+        assert_eq!(feed[2], "[Working]  | Starting", "the words above name it");
+        // Other talk, then its result an hour later: the card moves there and is named.
+        say(
+            &mut ws,
+            msg("c", Author::You, "Is it cold?", None, t0 + MIN),
+        );
+        say(
+            &mut ws,
+            msg("d", Author::Coordinator, "Not today.", None, t0 + MIN),
+        );
+        say(
+            &mut ws,
+            event("e", ItemKind::Result, "Six beds.", "n", t0 + 61 * MIN),
+        );
+        ws.apply_unchecked(Change::Task {
+            task: Task {
+                closed: false,
+                ..task("n", "garden", TaskState::Done, t0 + 61 * MIN)
             },
-            Step {
-                text: "b".into(),
-                done: false,
+        });
+        let feed = draw(&ws, t0 + 62 * MIN);
+        assert_eq!(feed.len(), 6, "{feed:?}");
+        assert_eq!(feed[2], "you: Is it cold?");
+        assert_eq!(feed[3], "agent: Not today.");
+        assert!(feed[4].starts_with("-- "));
+        assert_eq!(feed[5], "[New] Task n | Six beds.");
+    }
+
+    #[test]
+    fn an_answer_pins_its_question_and_waits_show() {
+        let mut ws = sample();
+        let t0 = 1_000 * MIN;
+        say(&mut ws, msg("q", Author::You, "How deep?", None, t0));
+        assert_eq!(draw(&ws, t0).last().unwrap(), "…");
+        assert_ne!(
+            draw(&ws, t0 + 60 * MIN).last().unwrap(),
+            "…",
+            "not for ever"
+        );
+        say(&mut ws, msg("r", Author::Coordinator, "Ten cm.", None, t0));
+        let feed = lines(&ws, "garden", t0, &Zone::utc());
+        let last = feed.last().unwrap();
+        assert_eq!(pin_target(last), Some((ContextKind::Talk, "q".into())));
+        // Nothing above a fresh start can be the question of what comes after.
+        say(
+            &mut ws,
+            Message {
+                note: Some(Note::Fresh {
+                    checkpoint_id: Some("gone".into()),
+                    back: None,
+                    kept: 1,
+                }),
+                ..msg("f", Author::Activity, "Started fresh.", None, t0)
             },
-        ];
-        assert_eq!(progress_label(&t), "Progress · 1 of 2");
+        );
+        say(&mut ws, msg("h", Author::Coordinator, "Hello.", None, t0));
+        let feed = lines(&ws, "garden", t0, &Zone::utc());
+        let n = feed.len();
+        assert_eq!(
+            feed[n - 2].kind,
+            LineKind::Fresh {
+                text: "Started fresh. 1 pinned thing stayed.".into(),
+                checkpoint_id: String::new(),
+                see: false
+            }
+        );
+        assert_eq!(pin_target(&feed[n - 1]), None);
+    }
+
+    #[test]
+    fn a_reply_names_its_task_and_carries_the_card() {
+        let mut ws = sample();
+        say(
+            &mut ws,
+            msg("a", Author::You, "Make it red", Some("t1"), 5 * MIN),
+        );
+        let feed = draw(&ws, 5 * MIN);
+        let at = feed
+            .iter()
+            .position(|l| l == "you to Task t1: Make it red")
+            .unwrap();
+        assert!(feed[at + 1].starts_with("[Working]"), "{feed:?}");
+    }
+
+    #[test]
+    fn the_steps_are_marked_by_where_the_task_stands() {
+        let step = |text: &str, done| Step {
+            text: text.into(),
+            done,
+        };
+        let mut t = task("x", "garden", TaskState::Working, 1);
+        t.steps = vec![step("a", true), step("b", false), step("c", false)];
+        let marks = |t: &Task| -> String { checklist(t).iter().map(|s| s.mark.glyph()).collect() };
+        assert_eq!(marks(&t), "✓◉○");
+        t.queued = true;
+        assert_eq!(marks(&t), "✓○○");
+        t.queued = false;
+        t.state = TaskState::Stopped;
+        assert_eq!(marks(&t), "✓⊗○");
+    }
+
+    #[test]
+    fn a_done_task_says_its_result_once() {
+        let mut ws = sample();
+        ws.apply_unchecked(Change::Task {
+            task: task("n", "garden", TaskState::Done, MIN),
+        });
+        for m in [
+            msg("1", Author::You, "Plan it", None, MIN),
+            msg("2", Author::Worker, "Six beds.", None, MIN),
+        ] {
+            ws.apply_unchecked(Change::Message {
+                place: Place::Task("n".into()),
+                message: m,
+            });
+        }
+        say(&mut ws, event("e", ItemKind::Result, "Six beds.", "n", MIN));
+        let p = task_page(&ws, "n", 6 * MIN, &Zone::utc()).unwrap();
+        assert_eq!(
+            (p.word.as_str(), p.line.as_str()),
+            ("Done 5m ago", "Six beds.")
+        );
+        assert_eq!(p.hint, "Ask about it, or ask for a change");
+        let said: Vec<&str> = p.messages.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(said, ["1:time", "1"]);
     }
 }
