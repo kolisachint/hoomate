@@ -273,5 +273,27 @@ final class HoomateWalkTests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+        // Where everything is, in the log: the layout can be read without the picture.
+        if let page = try? app.snapshot() {
+            var lines: [String] = []
+            describe(page, &lines)
+            print("LAYOUT \(name)\n" + lines.joined(separator: "\n") + "\nEND \(name)")
+        }
+    }
+
+    private func describe(_ e: XCUIElementSnapshot, _ lines: inout [String]) {
+        let kinds: [XCUIElement.ElementType: String] = [
+            .button: "button", .staticText: "text", .textField: "field", .textView: "field",
+            .switch: "switch", .image: "image", .webView: "web", .navigationBar: "NAVBAR",
+            .scrollView: "scroll", .table: "list", .collectionView: "list",
+        ]
+        if let kind = kinds[e.elementType], kind != "image" || !e.label.isEmpty {
+            let f = e.frame
+            let words = e.label.isEmpty ? e.identifier : e.label
+            lines.append(
+                "\(kind) \(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height)) "
+                    + String(words.replacingOccurrences(of: "\n", with: " / ").prefix(90)))
+        }
+        for child in e.children { describe(child, &lines) }
     }
 }
