@@ -260,6 +260,27 @@ fn an_artefact_takes_the_whole_space_and_the_arrows_walk(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn back_from_a_linked_document_is_the_one_with_the_link(cx: &mut TestAppContext) {
+    let (app, cx) = window(cx);
+    press(cx, "cmd-4");
+    app.update_in(cx, |a, window, cx| a.open_artefact("d1".into(), window, cx));
+    draw(cx);
+    let open = |a: &Hoomate| a.viewer.as_ref().map(|v| v.path.clone());
+    for to in ["notes/more.md", "notes/last.md"] {
+        app.update_in(cx, |a, _, cx| {
+            let view = a.viewer.as_ref().unwrap().view.clone();
+            view.update(cx, |_, cx| cx.emit(DocumentEvent::Follow(to.into())));
+        });
+        draw(cx);
+        assert_eq!(app.read_with(cx, |a, _| open(a)).as_deref(), Some(to));
+    }
+    for back in [Some("notes/more.md"), Some("plan.md"), None] {
+        press(cx, "escape");
+        assert_eq!(app.read_with(cx, |a, _| open(a)).as_deref(), back);
+    }
+}
+
+#[gpui::test]
 fn every_menu_and_form_draws(cx: &mut TestAppContext) {
     let (app, cx) = window(cx);
     let at = gpui::point(gpui::px(300.), gpui::px(200.));

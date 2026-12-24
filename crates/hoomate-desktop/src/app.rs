@@ -250,6 +250,8 @@ struct Viewer {
     /// The version shown; a newer one is read again.
     version: u32,
     view: Entity<DocumentView>,
+    /// The documents whose links led here: Back goes through them.
+    from: Vec<Full>,
 }
 
 /// Focus: one pane alone in the window.
@@ -1082,8 +1084,13 @@ impl Hoomate {
                         DocumentEvent::Close => this.escape(window, cx),
                         DocumentEvent::PageKey(key) => this.page_key(key, window, cx),
                         DocumentEvent::Follow(to) => {
-                            if let Some(channel) = this.viewer.as_ref().map(|v| v.channel.clone()) {
-                                this.follow(&channel, to, window, cx);
+                            let Some(v) = &this.viewer else { return };
+                            let (channel, here) = (v.channel.clone(), v.what.clone());
+                            let mut from = v.from.clone();
+                            this.follow(&channel, to, window, cx);
+                            if let Some(v) = this.viewer.as_mut().filter(|v| v.what != here) {
+                                from.push(here);
+                                v.from = from;
                             }
                         }
                     },
@@ -1098,6 +1105,7 @@ impl Hoomate {
             path,
             version,
             view,
+            from: Vec::new(),
         });
         if self.alone == Some(Alone::Main) {
             self.alone = None;
@@ -1269,8 +1277,7 @@ impl Hoomate {
             self.view = p.view;
             self.side = p.side;
             match p.full {
-                Some(Full::Artefact(a)) => self.open_artefact(a, window, cx),
-                Some(Full::File { channel, path }) => self.open_file(channel, path, window, cx),
+                Some(what) => self.open_full(what, window, cx),
                 None => self.viewer = None,
             }
         }
@@ -1294,11 +1301,28 @@ impl Hoomate {
         }
     }
 
-    /// ⌘W: the artefact, else the pane on the right.
+    fn open_full(&mut self, what: Full, window: &mut Window, cx: &mut Context<Self>) {
+        match what {
+            Full::Artefact(id) => self.open_artefact(id, window, cx),
+            Full::File { channel, path } => self.open_file(channel, path, window, cx),
+        }
+    }
+
+    /// ⌘W: the artefact, else the pane on the right. A document that a link opened gives way to
+    /// the one with the link.
     fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_layers();
-        if self.viewer.take().is_none() {
-            self.side = None;
+        match self.viewer.take() {
+            Some(mut v) => {
+                if let Some(before) = v.from.pop() {
+                    self.open_full(before, window, cx);
+                    if let Some(now) = &mut self.viewer {
+                        now.from = v.from;
+                        return;
+                    }
+                }
+            }
+            None => self.side = None,
         }
         if self.alone == Some(Alone::Side) {
             self.alone = None;
