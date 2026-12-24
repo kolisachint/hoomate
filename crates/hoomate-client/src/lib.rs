@@ -8,10 +8,11 @@
 
 mod pair;
 
+use std::collections::HashMap;
 use std::io;
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,8 @@ pub use pair::{PairError, Pairing};
 const SILENCE: Duration = Duration::from_secs(45);
 const PING_EVERY: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long a page waits for one of its files. An older host never answers.
+const PAGE_FILE_WAIT: Duration = Duration::from_secs(15);
 
 /// What the apps say when the host cannot be reached, whatever the network error was: one plain
 /// sentence the person can act on. The system's own words ("os error 61") stay out of it.
@@ -121,6 +124,9 @@ struct Shared {
     workspace: Mutex<Workspace>,
     status: Mutex<Status>,
     writer: Mutex<Option<TcpStream>>,
+    /// Who waits for a page's file, by the request's number. Emptied when the connection ends.
+    page_files: Mutex<HashMap<u64, mpsc::Sender<Option<Vec<u8>>>>>,
+    requests: AtomicU64,
     stopped: AtomicBool,
 }
 
@@ -140,6 +146,8 @@ impl Client {
             workspace: Mutex::new(Workspace::default()),
             status: Mutex::new(Status::Connecting),
             writer: Mutex::new(None),
+            page_files: Mutex::default(),
+            requests: AtomicU64::new(1),
             stopped: AtomicBool::new(false),
         });
         let s = shared.clone();
@@ -179,6 +187,26 @@ impl Client {
             channel_id: channel_id.into(),
             path: path.into(),
         })
+    }
+
+    /// A file that an open page names (`page`: the page's path, as it was opened), or `None` when
+    /// the page can't have it. Waits for the host: never call it on an app's main thread.
+    pub fn page_file(&self, channel_id: &str, page: &str, file: &str) -> Option<Vec<u8>> {
+        let request = self.shared.requests.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::channel();
+        lock(&self.shared.page_files).insert(request, tx);
+        let sent = self.send(&ClientMessage::ReadPageFile {
+            request,
+            channel_id: channel_id.into(),
+            page: page.into(),
+            file: file.into(),
+        });
+        let answer = match sent {
+            Ok(()) => rx.recv_timeout(PAGE_FILE_WAIT).ok().flatten(),
+            Err(_) => None,
+        };
+        lock(&self.shared.page_files).remove(&request);
+        answer
     }
 
     /// Sends one request. Fails at once when offline: the apps keep the text in the box.
@@ -230,7 +258,10 @@ fn run(s: Arc<Shared>) {
         }
         resync = false;
         let started = Instant::now();
-        match session(&s) {
+        let ended = session(&s);
+        // Nobody answers what was asked on the old connection.
+        lock(&s.page_files).clear();
+        match ended {
             Ok(Ended::Refused(reason)) => {
                 set_status(&s, Status::Refused { reason });
                 return;
@@ -413,6 +444,11 @@ fn session(s: &Shared) -> io::Result<Ended> {
                 path,
                 reason,
             }),
+            HostMessage::PageFile { request, data } => {
+                if let Some(waits) = lock(&s.page_files).remove(&request) {
+                    let _ = waits.send(data.and_then(|d| hoomate_core::attach::base64_decode(&d)));
+                }
+            }
             HostMessage::Pong => {}
         }
     }
@@ -422,7 +458,6 @@ fn session(s: &Shared) -> io::Result<Ended> {
 mod tests {
     use super::*;
     use std::net::TcpListener;
-    use std::sync::mpsc;
 
     /// The error kinds a dead or unreachable laptop produces, with the system's own words.
     fn network_error(kind: io::ErrorKind) -> io::Error {

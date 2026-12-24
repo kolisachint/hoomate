@@ -31,6 +31,13 @@ pub enum Input {
         path: String,
         out: Sender<HostMessage>,
     },
+    PageFile {
+        request: u64,
+        channel_id: String,
+        page: String,
+        file: String,
+        out: Sender<HostMessage>,
+    },
     Engine(EngineEvent),
     EngineFailed {
         task_id: String,
@@ -268,6 +275,13 @@ fn core(mut host: Host, rx: Receiver<Input>, name: String) {
                 path,
                 out,
             } => open_document(&host, channel_id, path, out),
+            Input::PageFile {
+                request,
+                channel_id,
+                page,
+                file,
+                out,
+            } => page_file(&host, request, &channel_id, page, file, out),
             Input::Engine(e) => host.engine_event(e),
             Input::EngineFailed {
                 task_id,
@@ -296,13 +310,23 @@ fn flush(host: &mut Host, clients: &mut Vec<Sender<HostMessage>>) {
     }
 }
 
-/// Finds the channel's folder on the core thread, then reads the file on a short thread of its
-/// own, so a slow disk never holds up the core.
-fn open_document(host: &Host, channel_id: String, path: String, out: Sender<HostMessage>) {
+/// Where a document a client names is: a folder, and its path there. `None` when its channel is
+/// gone.
+fn locate(host: &Host, channel_id: &str, path: &str) -> Option<(String, String)> {
+    let ws = &host.store.ws;
+    // A task that works in another folder names its files by their full path: they open from
+    // that task's folder.
+    let in_a_task = || {
+        ws.tasks_in(channel_id)
+            .filter(|t| !t.folder.is_empty())
+            .find_map(|t| {
+                let rest = path.strip_prefix(t.folder.trim_end_matches('/'))?;
+                let rest = rest.strip_prefix('/')?;
+                Some((t.folder.clone(), rest.to_string()))
+            })
+    };
     // An artefact opens from where it is, also when its channel is gone.
-    let artefact = host
-        .store
-        .ws
+    let artefact = ws
         .artefacts
         .iter()
         .find(|a| {
@@ -311,10 +335,17 @@ fn open_document(host: &Host, channel_id: String, path: String, out: Sender<Host
                 && hoomate_core::artefacts::open_path(a) == path
         })
         .map(|a| (a.folder.clone(), a.path.clone()));
-    let Some((channel_folder, in_folder)) = artefact.or_else(|| {
-        let c = host.store.ws.channel(&channel_id)?;
-        Some((c.folder.clone(), path.clone()))
-    }) else {
+    let there = artefact.or_else(|| {
+        let c = ws.channel(channel_id)?;
+        Some((c.folder.clone(), path.to_string()))
+    })?;
+    Some(in_a_task().unwrap_or(there))
+}
+
+/// Finds the document's folder on the core thread, then reads the file on a short thread of its
+/// own, so a slow disk never holds up the core.
+fn open_document(host: &Host, channel_id: String, path: String, out: Sender<HostMessage>) {
+    let Some((folder, rel)) = locate(host, &channel_id, &path) else {
         let _ = out.send(HostMessage::DocumentRefused {
             channel_id,
             path,
@@ -322,19 +353,6 @@ fn open_document(host: &Host, channel_id: String, path: String, out: Sender<Host
         });
         return;
     };
-    // A task that works in another folder names its files by their full path: they open from
-    // that task's folder.
-    let (folder, rel) = host
-        .store
-        .ws
-        .tasks_in(&channel_id)
-        .filter(|t| !t.folder.is_empty())
-        .find_map(|t| {
-            let rest = path.strip_prefix(t.folder.trim_end_matches('/'))?;
-            let rest = rest.strip_prefix('/')?;
-            Some((t.folder.clone(), rest.to_string()))
-        })
-        .unwrap_or((channel_folder, in_folder));
     let _ = thread::Builder::new()
         .name("hoomate-document".into())
         .spawn(move || {
@@ -360,6 +378,37 @@ fn open_document(host: &Host, channel_id: String, path: String, out: Sender<Host
             };
             let _ = out.send(m);
         });
+}
+
+/// Reads a file an open page asks for, on a short thread of its own too. Every request gets an
+/// answer: the client waits for it.
+fn page_file(
+    host: &Host,
+    request: u64,
+    channel_id: &str,
+    page: String,
+    file: String,
+    out: Sender<HostMessage>,
+) {
+    let there = locate(host, channel_id, &page);
+    let refused = out.clone();
+    let spawned = thread::Builder::new()
+        .name("hoomate-page-file".into())
+        .spawn(move || {
+            let data = there
+                .and_then(|(folder, rel)| {
+                    crate::documents::page_file(std::path::Path::new(&folder), &page, &rel, &file)
+                        .ok()
+                })
+                .map(|bytes| hoomate_core::attach::base64_encode(&bytes));
+            let _ = out.send(HostMessage::PageFile { request, data });
+        });
+    if spawned.is_err() {
+        let _ = refused.send(HostMessage::PageFile {
+            request,
+            data: None,
+        });
+    }
 }
 
 /// One client connection: hello, then requests in and changes out.
@@ -430,6 +479,23 @@ fn serve(stream: TcpStream, token: &str, core: &Sender<Input>) -> io::Result<()>
                 let input = Input::OpenDocument {
                     channel_id,
                     path,
+                    out: pong_tx.clone(),
+                };
+                if core.send(input).is_err() {
+                    break;
+                }
+            }
+            Ok(Some(ClientMessage::ReadPageFile {
+                request,
+                channel_id,
+                page,
+                file,
+            })) => {
+                let input = Input::PageFile {
+                    request,
+                    channel_id,
+                    page,
+                    file,
                     out: pong_tx.clone(),
                 };
                 if core.send(input).is_err() {

@@ -111,7 +111,7 @@ impl Host {
 
     /// Asks hoocode for its models (in the home channel's folder); they come back through
     /// [`Host::set_models`].
-    pub fn list_models(&self) {
+    pub fn list_models(&mut self) {
         if let Some(home) = self.store.ws.home() {
             self.engine(EngineCmd::ListModels {
                 folder: home.folder.clone(),

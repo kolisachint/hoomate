@@ -10,7 +10,7 @@ use crate::{Workspace, attach};
 /// What an artefact is, for its tag, its filter and its viewer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FileKind {
-    /// HTML, shown as it is with its scripts off.
+    /// HTML, shown as it is.
     Page,
     /// Markdown or plain text, rendered.
     Document,

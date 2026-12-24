@@ -112,6 +112,48 @@ impl Host {
         docs
     }
 
+    /// `docs`, the files a turn said it wrote, and the ones it made without saying so: a script's
+    /// picture, a page printed into a file. They are the ones in the folder that are newer than
+    /// the turn. A folder under git changes for many reasons, and another turn in the same folder
+    /// makes files too: then only what the turn said counts.
+    pub(super) fn with_found(
+        &self,
+        key: &str,
+        folder: &str,
+        mut docs: Vec<Document>,
+    ) -> Vec<Document> {
+        let Some(&began) = self.began.get(key) else {
+            return docs;
+        };
+        let root = Path::new(folder);
+        let shared = self.began.keys().any(|k| {
+            k != key
+                && match hoomate_engine::channel_of(k) {
+                    Some(c) => self
+                        .store
+                        .ws
+                        .channel(c)
+                        .is_some_and(|c| c.chat && c.folder == folder),
+                    None => self.store.ws.task(k).is_some_and(|t| {
+                        t.folder.is_empty() && self.folder_of(&t.channel_id) == folder
+                    }),
+                }
+        });
+        if folder.is_empty() || shared || root.join(".git").exists() {
+            return docs;
+        }
+        for path in newer_files(root, began) {
+            if !docs.iter().any(|d| d.path == path) {
+                docs.push(Document {
+                    title: document::file_name(&path),
+                    kind: String::new(),
+                    path,
+                });
+            }
+        }
+        docs
+    }
+
     /// A picture made outside the channel folder (the Image tool saves in the session's images
     /// folder) is copied into the folder, under `attachments/`, and named there, so it can be
     /// opened and kept like every other artefact. A picture already in the folder is left as it
@@ -452,6 +494,56 @@ impl Host {
 }
 
 /// `path` with another file name.
+/// The most files a turn makes without saying so that still read as results, and the most looked at.
+const MOST_FOUND: usize = 20;
+
+/// The pages, documents, tables and pictures under `root` written since `began`, oldest first, by
+/// their path in it. None when there are too many to be results.
+fn newer_files(root: &Path, began: std::time::SystemTime) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut folders = vec![(root.to_path_buf(), 0)];
+    let mut looked = 0;
+    while let Some((folder, depth)) = folders.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            looked += 1;
+            if looked > LOOK_AT {
+                return Vec::new();
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Ok(meta) = entry.metadata() else { continue };
+            if name.starts_with('.') {
+                continue;
+            }
+            if meta.is_dir() {
+                let not_theirs = ["node_modules", "target", "venv", "__pycache__"];
+                let sent = depth == 0 && name == attach::FOLDER;
+                if depth < 5 && !sent && !not_theirs.contains(&name.as_str()) {
+                    folders.push((entry.path(), depth + 1));
+                }
+                continue;
+            }
+            let result = match FileKind::of(&name) {
+                FileKind::Page | FileKind::Table | FileKind::Picture => true,
+                FileKind::Document => document::is_markdown(&name),
+                FileKind::Other => false,
+            };
+            let at = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            if meta.is_file()
+                && result
+                && at >= began
+                && let Ok(path) = entry.path().strip_prefix(root)
+            {
+                found.push((at, path.to_string_lossy().into_owned()));
+            }
+        }
+    }
+    if found.len() > MOST_FOUND {
+        return Vec::new();
+    }
+    found.sort();
+    found.into_iter().map(|(_, path)| path).collect()
+}
+
 fn with_name(path: &str, name: &str) -> String {
     match path.rsplit_once('/') {
         Some((dir, _)) => format!("{dir}/{name}"),

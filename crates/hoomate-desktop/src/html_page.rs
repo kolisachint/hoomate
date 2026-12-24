@@ -2,7 +2,10 @@
 //! folder (its own, so a page's pictures and styles come with it and nothing outside that folder
 //! can be read). Modelled on Inkuno's `views/html_page.rs` — the same author's MIT code, reused:
 //! the webview is built at the first paint, placed over its area at each paint, and hidden by
-//! the app before each frame; dropping it closes the webview.
+//! the app before each frame; dropping it closes the webview, and the keyboard goes back to the app.
+//!
+//! The webview is drawn over everything the window draws, so the page is covered (not placed) while
+//! a menu, a form, the ask box or Now is open, and it starts below the notices.
 //!
 //! Only macOS can embed the webview in a GPUI window (`inkuno_view::embed`). Elsewhere — and
 //! wherever building it fails — the page is marked failed and the document viewer falls back to
@@ -10,11 +13,12 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{Context, EventEmitter, IntoElement, Render, Window, div, prelude::*};
 #[cfg(target_os = "macos")]
 use gpui::{Bounds, Pixels, canvas};
+use gpui::{Context, EventEmitter, IntoElement, Render, Window, div, prelude::*};
 
 /// What an HTML page tells the document viewer.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HtmlPageEvent {
     /// The webview could not be built: show the page's text instead.
@@ -25,6 +29,7 @@ pub enum HtmlPageEvent {
 }
 
 /// A key from the page's script, as the viewer needs it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PageKey {
     Focus,
@@ -41,6 +46,16 @@ pub struct HtmlPage {
     view: Option<inkuno_view::embed::Child>,
     /// Set once building the webview failed: no build is tried again for this page.
     failed: bool,
+    /// The bottom edge of the notices over the page, in window points: the page starts below it.
+    clear_below: f32,
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for HtmlPage {
+    fn drop(&mut self) {
+        // AppKit leaves the keyboard with nobody when the view that has it goes.
+        self.focus_parent();
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -58,6 +73,7 @@ impl HtmlPage {
                 root: root.to_path_buf(),
                 view: None,
                 failed: false,
+                clear_below: 0.,
             }
         }
         #[cfg(not(target_os = "macos"))]
@@ -84,6 +100,16 @@ impl HtmlPage {
         {
             true
         }
+    }
+
+    /// Where the notices over the page end; zero without any.
+    pub fn set_clear_below(&mut self, edge: f32) {
+        #[cfg(target_os = "macos")]
+        {
+            self.clear_below = edge;
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = edge;
     }
 
     /// Hides the page. The next paint of its area shows it again.
@@ -141,19 +167,18 @@ impl HtmlPage {
         let Some(view) = &self.view else {
             return just_failed;
         };
-        let width = f32::from(bounds.size.width);
-        let top = f32::from(bounds.origin.y);
-        let height =
-            inkuno_view::embed::page_height(top, top + f32::from(bounds.size.height), None);
-        if width <= 0. || height <= 0. {
+        let (x, width) = (f32::from(bounds.origin.x), f32::from(bounds.size.width));
+        let bottom = f32::from(bounds.origin.y) + f32::from(bounds.size.height);
+        let top = f32::from(bounds.origin.y).max(self.clear_below);
+        if width <= 0. || bottom <= top {
             view.show(false);
             return just_failed;
         }
         view.place(
-            f64::from(f32::from(bounds.origin.x)),
-            f64::from(f32::from(bounds.origin.y)),
+            f64::from(x),
+            f64::from(top),
             f64::from(width),
-            f64::from(height),
+            f64::from(bottom - top),
         );
         view.show(true);
         just_failed

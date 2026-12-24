@@ -16,7 +16,7 @@ use gpui::{
 };
 use hoomate_core::board::{HOW_OFTEN, ScheduleForm, quick_times};
 use hoomate_core::choices::WHO_DECIDES;
-use hoomate_core::document::{is_html, page_without_scripts};
+use hoomate_core::document::{is_html, page_for_browser};
 use hoomate_core::nav::ComingChannel;
 use hoomate_core::places::PlaceId;
 use hoomate_core::reorganise::{self as rules, Action, MenuItem, Node};
@@ -94,8 +94,10 @@ enum Cmd {
     SendNow,
     At(Rule),
     PickTime,
-    /// The open page in the browser, with its scripts off.
+    /// The open page in the browser, with nothing from the network.
     Browser,
+    Reload,
+    InFolder,
 }
 
 struct MenuLine {
@@ -422,7 +424,14 @@ impl Hoomate {
             && v.what == Full::Artefact(a.clone())
             && is_html(&v.path)
         {
-            lines.insert(0, MenuLine::cmd("Open in the browser", Cmd::Browser));
+            let mut own = vec![
+                MenuLine::cmd("Reload", Cmd::Reload),
+                MenuLine::cmd("Open in the browser", Cmd::Browser),
+            ];
+            if v.view.read(cx).file().is_some() {
+                own.push(MenuLine::cmd("Show in its folder", Cmd::InFolder));
+            }
+            lines.splice(0..0, own);
         }
         let caption = rules::name_of(&self.ws, &node);
         self.show_menu(at, caption, lines, cx);
@@ -574,6 +583,12 @@ impl Hoomate {
                 self.schedule_form(words, Some(to), rule, true, window, cx);
             }
             Cmd::Browser => self.open_in_browser(cx),
+            Cmd::Reload => self.reload_page(cx),
+            Cmd::InFolder => {
+                if let Some(file) = self.viewer.as_ref().and_then(|v| v.view.read(cx).file()) {
+                    cx.reveal_path(&file);
+                }
+            }
         }
     }
 
@@ -701,10 +716,17 @@ impl Hoomate {
             return;
         };
         let name = attach::safe_name(&hoomate_core::document::file_name(&v.path));
+        // Where its pictures and styles are, when this is the machine they are on.
+        let beside = v
+            .view
+            .read(cx)
+            .file()
+            .and_then(|f| Some(f.parent()?.to_string_lossy().into_owned()))
+            .unwrap_or_default();
         let folder = std::env::temp_dir().join(format!("hoomate-pages-{}", std::process::id()));
         let file = folder.join(name);
         let written = std::fs::create_dir_all(&folder)
-            .and_then(|()| std::fs::write(&file, page_without_scripts(text)));
+            .and_then(|()| std::fs::write(&file, page_for_browser(text, &beside)));
         match written {
             Ok(()) => cx.open_with_system(&file),
             Err(e) => self
@@ -1151,6 +1173,14 @@ impl Hoomate {
     }
 
     // ---- drawn over the window --------------------------------------------------------------
+
+    /// Where the notices end, in window points; zero without any.
+    pub(super) fn notices_bottom(&self) -> f32 {
+        match self.org.notices.len() {
+            0 => 0.,
+            n => f32::from(zpx(54. + 44. * n as f32)),
+        }
+    }
 
     pub(super) fn render_notices(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme;

@@ -1047,20 +1047,7 @@ impl Hoomate {
                 reason: "hoomate is not connected to the host right now".into(),
             };
         }
-        // The folder an HTML page is served from: where its artefact is kept, else its
-        // channel's folder. The webview reads only inside it; without one the text is shown.
-        let root = match &what {
-            Full::Artefact(id) => self
-                .ws
-                .artefact(id)
-                .map(|a| hoomate_core::artefacts::folder_of(&self.ws, a))
-                .unwrap_or_default(),
-            _ => self
-                .ws
-                .channel(&channel)
-                .map(|c| c.folder.clone())
-                .unwrap_or_default(),
-        };
+        let root = self.page_root(&what, &channel);
         let view = match &self.viewer {
             Some(v) => {
                 v.view.update(cx, |v, cx| v.open(doc, root, cx));
@@ -1074,6 +1061,7 @@ impl Hoomate {
                     window,
                     |this, _, e: &DocumentEvent, window, cx| match e {
                         DocumentEvent::Close => this.escape(window, cx),
+                        DocumentEvent::PageKey(key) => this.page_key(key, window, cx),
                     },
                 )
                 .detach();
@@ -1095,6 +1083,56 @@ impl Hoomate {
         cx.notify();
     }
 
+    /// The folder a page is served from: where its artefact is kept, else its channel's folder.
+    /// The webview reads only inside it.
+    fn page_root(&self, what: &Full, channel: &str) -> String {
+        let folder = match what {
+            Full::Artefact(id) => self
+                .ws
+                .artefact(id)
+                .map(|a| hoomate_core::artefacts::folder_of(&self.ws, a)),
+            Full::File { .. } => self.ws.channel(channel).map(|c| c.folder.clone()),
+        };
+        folder.unwrap_or_default()
+    }
+
+    /// A key the open page handed over: Esc gives the keyboard back to the window, and the
+    /// window's shortcuts work from the page too.
+    fn page_key(
+        &mut self,
+        key: &crate::html_page::PageKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(v) = &self.viewer {
+            v.view.read(cx).release_keys(cx);
+        }
+        window.focus(&self.focus, cx);
+        let key = match key {
+            crate::html_page::PageKey::Key(key) => {
+                gpui::Keystroke::parse_with_os(key, gpui::OperatingSystem::Mac).ok()
+            }
+            crate::html_page::PageKey::Focus => None,
+        };
+        if let Some(key) = key {
+            // After this update: the shortcut changes this view.
+            window.defer(cx, move |window, cx| {
+                window.dispatch_keystroke(key, cx);
+            });
+        }
+    }
+
+    /// Reads the open page again, with the files it names.
+    pub(super) fn reload_page(&mut self, cx: &mut Context<Self>) {
+        let Some(v) = &self.viewer else {
+            return;
+        };
+        v.view.update(cx, |d, _| d.forget_page());
+        if let Some(c) = &self.client {
+            let _ = c.open_document(&v.channel, &v.path);
+        }
+    }
+
     /// The open artefact was changed or renamed: it is read again.
     fn read_newer_version(&mut self, cx: &mut Context<Self>) {
         let Some(v) = &mut self.viewer else {
@@ -1113,9 +1151,13 @@ impl Hoomate {
             return;
         }
         (v.version, v.path, v.channel) = (a.version, path, a.channel_id.clone());
-        if renamed {
-            v.view.update(cx, |d, _| d.moved(&v.channel, &v.path));
-        }
+        let root = hoomate_core::artefacts::folder_of(&self.ws, a);
+        v.view.update(cx, |d, _| {
+            if renamed {
+                d.moved(&v.channel, &v.path, root);
+            }
+            d.forget_page();
+        });
         if let Some(c) = &self.client {
             let _ = c.open_document(&v.channel, &v.path);
         }
@@ -1628,10 +1670,19 @@ impl Render for Hoomate {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         window.set_rem_size(cx.global::<DeviceSettings>().rem());
-        // A page's webview covers whatever is drawn under it: hide it before this frame; its
-        // own paint (when the viewer is drawn) places and shows it again.
+        // A page's webview covers whatever the window draws: hide it before this frame. Its own
+        // paint places and shows it again, unless something is open over it.
+        let covered = self.org.is_open()
+            || self.ask.open
+            || self.now_open
+            || self.pane_drag.is_some()
+            || cx.has_active_drag();
+        let notices = self.notices_bottom();
         if let Some(v) = &self.viewer {
-            v.view.read(cx).hide_page(cx);
+            v.view.update(cx, |v, cx| {
+                v.hide_page(cx);
+                v.cover_page(covered, notices, cx);
+            });
         }
         let needs_pairing = self.client.is_none()
             || (matches!(self.status, Status::Refused { .. }) && self.ws.workstation.is_none());
@@ -1661,6 +1712,12 @@ impl Render for Hoomate {
             .relative()
             .size_full()
             .flex()
+            // A click in the window takes the keyboard back from a page.
+            .capture_any_mouse_down(cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                if let Some(v) = &this.viewer {
+                    v.view.read(cx).release_keys(cx);
+                }
+            }))
             .when(floating, |d| {
                 d.on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, window, cx| {
                     let edge = chrome::resize_edge(e.position, window.viewport_size());

@@ -513,70 +513,130 @@ fn words_typed_during_a_chats_approval_are_refused_and_nothing_is_posted() {
 }
 
 #[test]
-fn a_second_chat_approval_is_declined_because_one_is_waiting() {
+fn what_a_chat_asks_meanwhile_waits_its_turn() {
     let (mut h, eng) = host();
     let _item_id = chat_waiting_on_approval(&mut h, &eng);
-    let before = feed(&h, "q1").len();
-    let mut second = approval("a2");
-    second.question = "OK to make an image?".into();
-    h.engine_event(EngineEvent::Asks {
-        task_id: channel_key("q1"),
-        ask: second,
-    });
-    // The new approval is declined at once; the open ask is untouched.
-    assert_eq!(
-        eng.try_recv().unwrap(),
-        EngineCmd::Answer {
+    let asks = |h: &mut Host, id: &str| {
+        h.engine_event(EngineEvent::Asks {
             task_id: channel_key("q1"),
-            ask_id: "a2".into(),
-            option_id: DECLINE.into()
-        }
-    );
-    assert_eq!(
-        h.store.ws.channel("q1").unwrap().ask.as_ref().unwrap().id,
-        "a1"
-    );
-    let f = feed(&h, "q1");
-    assert_eq!(f.len(), before + 1);
-    let line = f.last().unwrap();
-    assert_eq!(line.author, Author::Activity);
-    assert!(
-        line.text.contains("another question is waiting"),
-        "{}",
-        line.text
-    );
-    assert!(line.text.contains("OK to make an image?"), "{}", line.text);
+            ask: approval(id),
+        })
+    };
+    let open = |h: &Host| {
+        let ask = h.store.ws.channel("q1").unwrap().ask.clone();
+        ask.map(|a| a.id)
+    };
+    let before = feed(&h, "q1").len();
+    asks(&mut h, "a2");
+    asks(&mut h, "a3");
+    asks(&mut h, "a4");
+    // Nothing is declined for the person, and nothing is lost.
+    assert!(eng.try_recv().is_err());
+    assert_eq!(open(&h).as_deref(), Some("a1"));
+    assert_eq!(feed(&h, "q1").len(), before);
+    // One of them was settled elsewhere before its turn.
+    h.engine_event(EngineEvent::AskSettled {
+        task_id: channel_key("q1"),
+        ask_id: "a2".into(),
+    });
+    for (id, option, next) in [("a1", DECLINE, Some("a3")), ("a3", "approve", Some("a4"))] {
+        h.client(ClientMessage::AnswerChannel {
+            channel_id: "q1".into(),
+            ask_id: id.into(),
+            option_id: option.into(),
+        });
+        assert_eq!(
+            eng.try_recv().unwrap(),
+            EngineCmd::Answer {
+                task_id: channel_key("q1"),
+                ask_id: id.into(),
+                option_id: option.into()
+            }
+        );
+        assert_eq!(open(&h).as_deref(), next);
+        let item = feed(&h, "q1").last().unwrap().item.clone().unwrap();
+        assert_eq!((item.ask_id.as_deref(), item.settled), (next, None));
+    }
+    // The turn ends: nothing of it is asked any more.
+    asks(&mut h, "a5");
+    h.engine_event(EngineEvent::Finished {
+        task_id: channel_key("q1"),
+        result: Ok(()),
+    });
+    assert_eq!(open(&h), None);
+    assert!(h.asks_next.is_empty() && h.began.is_empty());
 }
 
 #[test]
-fn a_chat_question_declines_the_approval_it_replaces() {
+fn two_questions_of_a_task_are_both_answered() {
     let (mut h, eng) = host();
-    let _item_id = chat_waiting_on_approval(&mut h, &eng);
-    h.engine_event(EngineEvent::Asks {
-        task_id: channel_key("q1"),
-        ask: Ask {
-            id: "q2".into(),
-            kind: AskKind::Input,
-            question: "Which kite?".into(),
-            detail: String::new(),
-            options: vec![choice("o0", "Red", OptionStyle::Primary)],
-        },
+    let c = home(&h);
+    ask_in(&mut h, &c, "Sort the photos", AskMode::Task);
+    let id = turn(&eng).task_id;
+    for ask in ["a1", "a2"] {
+        h.engine_event(EngineEvent::Asks {
+            task_id: id.clone(),
+            ask: approval(ask),
+        });
+    }
+    for ask in ["a1", "a2"] {
+        let t = h.store.ws.task(&id).unwrap();
+        assert_eq!(t.state, TaskState::NeedsYou);
+        assert_eq!(t.ask.as_ref().unwrap().id, ask);
+        h.client(ClientMessage::Answer {
+            task_id: id.clone(),
+            ask_id: ask.into(),
+            option_id: "approve".into(),
+        });
+        assert!(matches!(eng.try_recv(), Ok(EngineCmd::Answer { ask_id, .. }) if ask_id == ask));
+    }
+    assert_eq!(h.store.ws.task(&id).unwrap().state, TaskState::Working);
+}
+
+#[test]
+fn files_a_script_made_are_kept_too() {
+    let (mut h, eng, dir) = host_on_disk("found");
+    h.client(ClientMessage::NewChat {
+        chat_id: "q1".into(),
+        text: "Draw the beds".into(),
+        attachments: vec![file("mine.png", b"\x89PNG\r\n\x1a\nmine")],
     });
-    // The old approval is declined before the question takes its place.
-    assert_eq!(
-        eng.try_recv().unwrap(),
-        EngineCmd::Answer {
-            task_id: channel_key("q1"),
-            ask_id: "a1".into(),
-            option_id: DECLINE.into()
+    let _ = turn(&eng);
+    let folder = std::path::PathBuf::from(&h.store.ws.channel("q1").unwrap().folder);
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    let write = |name: &str, at: Option<std::time::SystemTime>| {
+        let path = folder.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "x").unwrap();
+        if let Some(at) = at {
+            let f = std::fs::File::options().write(true).open(&path).unwrap();
+            f.set_modified(at).unwrap();
         }
-    );
-    assert_eq!(
-        h.store.ws.channel("q1").unwrap().ask.as_ref().unwrap().id,
-        "q2"
-    );
-    let fi = feed(&h, "q1").last().unwrap().item.clone().unwrap();
-    assert_eq!(fi.ask_id.as_deref(), Some("q2"));
+    };
+    write("before.html", Some(old));
+    for made in [
+        "charts/beds.png",
+        "beds.html",
+        "plot.py",
+        ".cache/x.png",
+        "node_modules/a/r.md",
+    ] {
+        write(made, None);
+    }
+    h.engine_event(EngineEvent::Finished {
+        task_id: channel_key("q1"),
+        result: Ok(()),
+    });
+    let mut docs: Vec<String> = feed(&h, "q1")
+        .last()
+        .unwrap()
+        .documents
+        .iter()
+        .map(|d| d.path.clone())
+        .collect();
+    docs.sort();
+    assert_eq!(docs, ["beds.html", "charts/beds.png"]);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -696,7 +756,7 @@ fn an_engine_failure_drops_a_chats_unanswerable_ask() {
 }
 
 #[test]
-fn a_failed_turn_or_surplus_decline_keeps_the_live_ask() {
+fn a_failed_turn_keeps_the_live_ask() {
     let (mut h, eng) = host();
     let item_id = chat_waiting_on_approval(&mut h, &eng);
     // A failed Turn (no ask involved: the person's words in flight when the Asks
@@ -706,8 +766,8 @@ fn a_failed_turn_or_surplus_decline_keeps_the_live_ask() {
         h.store.ws.channel("q1").unwrap().ask.as_ref().unwrap().id,
         "a1"
     );
-    // A failed decline of a surplus second approval concerns that ask, not the open one.
-    h.engine_failed(&channel_key("q1"), "decline failed", Some("a2"));
+    // A failure about another ask concerns that one, not the open one.
+    h.engine_failed(&channel_key("q1"), "answer failed", Some("a2"));
     assert_eq!(
         h.store.ws.channel("q1").unwrap().ask.as_ref().unwrap().id,
         "a1"

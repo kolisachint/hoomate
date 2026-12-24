@@ -19,6 +19,7 @@
 //! - [`shown`]: what the person sees of the agents' work: final answers only, or every step.
 //! - [`rich`]: an agent's words in a bubble: lists, bold, code and links.
 //! - [`document`]: a document open in the viewer: its title and where its text stands.
+//! - [`web_page`]: an HTML page in a web view: its address, its policy, where its links go.
 //! - [`time`], [`words`]: short times, and the words both apps show for the same thing.
 //!
 //! Nothing here touches a window, a socket, a disk or a clock: times are passed in.
@@ -39,6 +40,7 @@ pub mod rich;
 pub mod shown;
 pub mod sidebar;
 pub mod time;
+pub mod web_page;
 pub mod when;
 pub mod words;
 mod workspace;
