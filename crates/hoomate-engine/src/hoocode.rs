@@ -909,10 +909,14 @@ pub const SHORT_REPLY: &str = "Keep every reply to the person short: five lines 
 bullets when there is more than one point. Files you make show to them as attachments, so name \
 a file rather than repeat what is in it.";
 
-/// What to do after Decline. Without this an agent asked for the same step up to eight times.
-pub const DECLINED: &str = "When the person declines a step, that is their answer: don't ask for \
-it again, and don't try another way to the same end. Do what is left without it, or say in one \
-line what is not done, and finish.";
+/// What to do after Decline: hoocode only tells the agent that a gate denied the call. Without this
+/// an agent asked for the same step up to eight times, then gave it to a subagent, whose approvals
+/// hoocode's app-server refuses without asking anybody.
+pub const DECLINED: &str = "A tool call that ends with \"Denied by permission gate\" was declined by \
+the person. That is their answer: don't ask for that step again, and don't try another tool, a \
+command or a subagent for the same end. Do what is left without it, or say in one line what is \
+not done, and finish. A subagent can't ask the person, so do every step that may need their \
+approval, like changing a file, yourself.";
 
 /// How a page has to be made to show in the apps: they give it nothing from the network.
 pub const PAGES: &str = "An HTML page you make for the person opens inside hoomate, on a phone \

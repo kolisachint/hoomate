@@ -1467,7 +1467,7 @@ fn go_on(run: &Run, a: &mut Asked) -> Option<Step<()>> {
     });
     let Some(ask) = ask else {
         // A model may ask in its words, though it was told to use its tool: so is the answer.
-        if a.case.kind == "pick" && a.asks.is_empty() && over.is_none() && a.task.is_none() {
+        if a.case.kind == "pick" && a.asks.is_empty() && a.task.is_none() {
             let asked = run.client.with_workspace(|ws| {
                 let said = ws.messages(&Place::Channel(a.channel.clone()));
                 let last = said.last()?;
@@ -1486,6 +1486,8 @@ fn go_on(run: &Run, a: &mut Asked) -> Option<Step<()>> {
                 });
                 return sent.err().map(Err);
             }
+            // A person is still to be asked.
+            return over.filter(Result::is_err);
         }
         return over;
     };
