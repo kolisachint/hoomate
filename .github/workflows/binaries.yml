@@ -96,6 +96,12 @@ jobs:
             cp "target/$TARGET/release/$bin" "dist/$name/$bin"
             chmod +x "dist/$name/$bin"
           done
+          # The launcher entry and its icons: copy share/ into ~/.local/share.
+          if [ "$RUNNER_OS" = Linux ]; then
+            mkdir -p "dist/$name/share/applications"
+            cp assets/brand/linux/dev.hoomate.Hoomate.desktop "dist/$name/share/applications/"
+            cp -R assets/brand/linux/icons "dist/$name/share/"
+          fi
           tar czf "dist/$name.tar.gz" -C dist "$name"
           echo "file=dist/$name.tar.gz" >> "$GITHUB_OUTPUT"
 

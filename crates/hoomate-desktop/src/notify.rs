@@ -80,12 +80,13 @@ pub fn show(notices: Vec<Notice>) {
         .name("hoomate-notify".into())
         .spawn(move || {
             for n in notices {
-                if let Err(e) = notify_rust::Notification::new()
-                    .appname("hoomate")
-                    .summary(&n.title)
-                    .body(&n.body)
-                    .show()
-                {
+                let mut notice = notify_rust::Notification::new();
+                notice.appname("hoomate").summary(&n.title).body(&n.body);
+                // The icon the Linux archive installs; macOS shows the app's own.
+                if cfg!(target_os = "linux") {
+                    notice.icon("dev.hoomate.Hoomate");
+                }
+                if let Err(e) = notice.show() {
                     eprintln!("hoomate-desktop: could not show a notification: {e}");
                     return;
                 }

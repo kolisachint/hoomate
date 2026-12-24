@@ -25,16 +25,8 @@ cp "$release/hoomate-desktop" "$release/hoomate" "$app/Contents/MacOS/"
 sed "s/@VERSION@/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
 printf 'APPL????' > "$app/Contents/PkgInfo"
 
-# The icon: the iPhone app's 1024 px icon, scaled into an .icns.
-icon=ios/Hoomate/Assets.xcassets/AppIcon.appiconset/Icon-1024.png
-set_dir="$work/Hoomate.iconset"
-mkdir -p "$set_dir"
-for size in 16 32 128 256 512; do
-    sips -z "$size" "$size" "$icon" --out "$set_dir/icon_${size}x${size}.png" >/dev/null
-    double=$((size * 2))
-    sips -z "$double" "$double" "$icon" --out "$set_dir/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns "$set_dir" -o "$app/Contents/Resources/Hoomate.icns"
+# The icon, built by assets/brand/build.py.
+cp assets/brand/macos/Hoomate.icns "$app/Contents/Resources/Hoomate.icns"
 
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"

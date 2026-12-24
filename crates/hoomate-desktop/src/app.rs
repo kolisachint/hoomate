@@ -1639,6 +1639,7 @@ impl Hoomate {
                     .flex()
                     .flex_col()
                     .gap(zpx(12.))
+                    .child(gpui::img(chrome::BRAND_TILE).size(zpx(64.)))
                     .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(t.text).child("Pair with your laptop"))
                     .child(
                         div()

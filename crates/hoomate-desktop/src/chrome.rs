@@ -45,12 +45,20 @@ pub fn decorations(window: &Window) -> (bool, bool) {
     }
 }
 
+/// hoomate's own mark, in its colours: draw it with `img`, not as a one-colour icon.
+pub const BRAND_TILE: &str = "brand-tile.svg";
+
 /// Icons embedded in the binary: 1.2 px strokes on a 16 px grid, as in Inkuno. Any other icon
 /// (copy, check, and those the document viewer draws) comes from Inkuno's own set.
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        if path == BRAND_TILE {
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../../../assets/brand/web/favicon.svg"
+            ))));
+        }
         // The places, the box and the rows: the design's own icons, most on a 24 px grid.
         let drawn: Option<(u8, &str)> = Some(match path {
             "home.svg" => (

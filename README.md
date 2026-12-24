@@ -1,3 +1,5 @@
+<img src="assets/brand/web/icon-192.png" width="72" alt="">
+
 # hoomate
 
 One person and a swarm of agents, on your own laptop.
@@ -51,6 +53,9 @@ Each release on the [Releases page](https://github.com/kolisachint/hoomate/relea
 macOS blocks the first open: right-click it and choose Open, or run
 `xattr -dr com.apple.quarantine /Applications/Hoomate.app`. The CLI is at
 `/Applications/Hoomate.app/Contents/MacOS/hoomate`; link it into your PATH to run `hoomate host`.
+
+**Linux.** Unpack, put `hoomate` and `hoomate-desktop` in your PATH, and copy the archive's `share/`
+into `~/.local/share` to have hoomate and its icon in your launcher.
 
 **iPhone.** Apple only installs apps signed for your device. Two ways, both with your own Apple ID:
 

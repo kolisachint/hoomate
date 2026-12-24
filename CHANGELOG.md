@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed: a new icon (2026-12-24)
+- hoomate's icon is an **h** that is also an owl. The iPhone has it in light, dark and tinted, the Mac
+  icon has the system's tile shape, and the Linux archive has a launcher entry with icons (`share/`).
+  The pairing screens and the Linux notifications show it too.
+  Every size, colour and format is in `assets/brand`.
+
 ### Added: working pages, and more room on the iPhone (2026-12-24)
 - **Pages work** on the Mac and the iPhone, as in Inkuno: scripts run, pictures, styles and links to
   other pages of the folder load, and the options have Reload. The iPhone can Share any document,
