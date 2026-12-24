@@ -328,3 +328,53 @@ fn every_device_shows_the_same_workspace_however_they_join() {
         p.stop();
     }
 }
+
+#[test]
+fn a_page_gets_its_files_one_by_one() {
+    let addr = start_host("secret");
+    let pairing = Pairing::parse(&format!("hoomate://{addr}?token=secret")).unwrap();
+    let folder = std::env::temp_dir().join(format!("hoomate-page-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("site")).unwrap();
+    std::fs::write(folder.join("site/app.js"), "go()").unwrap();
+    std::fs::write(
+        folder.join("site/page.html"),
+        "<script src=app.js></script>",
+    )
+    .unwrap();
+    let client = Client::start(pairing, "test", Box::new(|_| {}));
+    assert_eq!(
+        client.page_file("c", "site/page.html", "site/app.js"),
+        None,
+        "not connected"
+    );
+    wait_for(&client, "the welcome", |ws| ws.home().is_some());
+    client
+        .send(&ClientMessage::AddChannel {
+            group: "Personal".into(),
+            name: "Garden".into(),
+            folder: Some(folder.to_string_lossy().into_owned()),
+            emoji: String::new(),
+            description: String::new(),
+            group_emoji: String::new(),
+            group_id: None,
+        })
+        .unwrap();
+    let named = |ws: &Workspace| ws.channels.iter().find(|c| c.name == "Garden").cloned();
+    let ws = wait_for(&client, "the channel", |ws| named(ws).is_some());
+    let id = named(&ws).unwrap().id;
+    let get = |file: &str| client.page_file(&id, "site/page.html", file);
+    assert_eq!(get("site/app.js").as_deref(), Some(&b"go()"[..]));
+    assert_eq!(get("site/gone.png"), None);
+    assert_eq!(client.page_file("nowhere", "a.html", "a.html"), None);
+    // Many at once each get their own answer.
+    std::thread::scope(|s| {
+        for _ in 0..8 {
+            s.spawn(|| {
+                assert_eq!(get("site/app.js").as_deref(), Some(&b"go()"[..]));
+                assert!(get("site/page.html").unwrap().starts_with(b"<script"));
+            });
+        }
+    });
+    client.stop();
+    let _ = std::fs::remove_dir_all(folder);
+}

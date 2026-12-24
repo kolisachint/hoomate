@@ -111,7 +111,7 @@ impl Host {
 
     /// Asks hoocode for its models (in the home channel's folder); they come back through
     /// [`Host::set_models`].
-    pub fn list_models(&self) {
+    pub fn list_models(&mut self) {
         if let Some(home) = self.store.ws.home() {
             self.engine(EngineCmd::ListModels {
                 folder: home.folder.clone(),
@@ -296,7 +296,8 @@ impl Host {
         }
         // A new folder, or an archive, ends the channel's own session: the next ask starts one
         // in the right folder. Tasks keep theirs, and a reply reopens them.
-        if c.folder != old.folder || (c.archived && !old.archived) {
+        let session_ended = c.folder != old.folder || (c.archived && !old.archived);
+        if session_ended {
             self.engine(EngineCmd::Forget {
                 task_id: channel_key(&c.id),
             });
@@ -314,8 +315,14 @@ impl Host {
                 self.engine(EngineCmd::Forget { task_id });
             }
         }
+        let channel_id = c.id.clone();
         if c != old {
             self.store.commit(Change::Channel { channel: c });
+        }
+        // After the commit above (which carries the old ask): the ended session's ask
+        // can no longer be answered, so drop it and settle its item.
+        if session_ended {
+            self.drop_channel_ask(&channel_id, "The session was closed.");
         }
         None
     }

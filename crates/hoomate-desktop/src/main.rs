@@ -8,6 +8,7 @@ mod chrome;
 mod device;
 mod document;
 mod field;
+mod html_page;
 mod line;
 mod notify;
 mod pairing;

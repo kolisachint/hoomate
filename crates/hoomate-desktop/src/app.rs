@@ -250,6 +250,8 @@ struct Viewer {
     /// The version shown; a newer one is read again.
     version: u32,
     view: Entity<DocumentView>,
+    /// The documents whose links led here: Back goes through them.
+    from: Vec<Full>,
 }
 
 /// Focus: one pane alone in the window.
@@ -507,13 +509,22 @@ impl Hoomate {
             this.connect(p);
         }
         window.focus(&this.focus, cx);
-        // The client runs on its own thread; the window looks at it ten times a second.
+        // The client runs on its own thread; the window looks at it ten times a second. A poll
+        // that found something new also refreshes the window: marking the view changed alone
+        // does not always schedule the next frame, and the feed would wait for the next key.
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(100))
                     .await;
-                if this.update(cx, |this, cx| this.poll(cx)).is_err() {
+                let done = this.update_in(cx, |this, window, cx| {
+                    let changed = this.poll(cx);
+                    if changed {
+                        window.refresh();
+                    }
+                    changed
+                });
+                if done.is_err() {
                     break;
                 }
             }
@@ -555,9 +566,14 @@ impl Hoomate {
             p,
             format!("hoomate-desktop {} ({os})", env!("CARGO_PKG_VERSION")),
             Box::new(move |e| {
-                // Answers to a document this window opened wait here for `poll`; the Settings
-                // window keeps what it needs of the rest.
-                if matches!(e, Event::Document { .. } | Event::DocumentRefused { .. }) {
+                // Answers to a document this window opened, and every workspace change, wait
+                // here for `poll`: a `Changed` makes the next poll repaint all open views even
+                // when nothing else noticed (see `answer_documents`). The Settings window keeps
+                // what it needs of the rest.
+                if matches!(
+                    e,
+                    Event::Document { .. } | Event::DocumentRefused { .. } | Event::Changed
+                ) {
                     if let Ok(mut inbox) = inbox.lock() {
                         inbox.push(e);
                     }
@@ -587,16 +603,18 @@ impl Hoomate {
         cx.notify();
     }
 
-    fn poll(&mut self, cx: &mut Context<Self>) {
-        self.answer_documents(cx);
-        let mut changed = self.org.drop_old_notices();
+    /// Looks at the client and the inbox; `true` when anything changed and the window should
+    /// be drawn again (the caller also refreshes it: see the spawn in `new`).
+    fn poll(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut changed = self.answer_documents(cx);
+        changed |= self.org.drop_old_notices();
         // "5m" and the time of the next schedule move on by themselves.
         changed |= self.drawn_at.elapsed() > Duration::from_secs(20);
         let Some(client) = &self.client else {
             if changed {
                 cx.notify();
             }
-            return;
+            return changed;
         };
         let status = client.status();
         changed |= status != self.status;
@@ -627,6 +645,7 @@ impl Hoomate {
         if changed {
             cx.notify();
         }
+        changed
     }
 
     /// Whether the open feed grew while its end was on screen: then it follows.
@@ -771,6 +790,15 @@ impl Hoomate {
             cx.notify();
             return;
         }
+        let refused = self
+            .ws
+            .cant_write(&to, self.reply_to.as_deref(), &text)
+            .filter(|_| to != "new");
+        if let Some(why) = refused {
+            self.org.say(why);
+            cx.notify();
+            return;
+        }
         let Some(attachments) = self.picked.take(Composer::Channel) else {
             cx.notify();
             return;
@@ -864,6 +892,16 @@ impl Hoomate {
             Some(Full::File { .. }) => return,
             None => None,
         };
+        let refused = match (&artefact, &self.side) {
+            (Some(a), _) => self.ws.cant_ask_about(a, &text),
+            (None, Some(Side::Task(t))) => self.ws.cant_write("", Some(t), &text),
+            _ => None,
+        };
+        if let Some(why) = refused {
+            self.org.say(why);
+            cx.notify();
+            return;
+        }
         if let Some(artefact_id) = artefact {
             self.send(ClientMessage::AskArtefact { artefact_id, text });
         } else if let Some(Side::Task(task_id)) = self.side.clone() {
@@ -1030,19 +1068,31 @@ impl Hoomate {
                 reason: "hoomate is not connected to the host right now".into(),
             };
         }
+        let root = self.page_root(&what, &channel);
         let view = match &self.viewer {
             Some(v) => {
-                v.view.update(cx, |v, cx| v.open(doc, cx));
+                v.view.update(cx, |v, cx| v.open(doc, root, cx));
                 v.view.clone()
             }
             None => {
                 let theme = self.theme;
-                let view = cx.new(|cx| DocumentView::new(doc, theme, cx));
+                let view = cx.new(|cx| DocumentView::new(doc, theme, root, cx));
                 cx.subscribe_in(
                     &view,
                     window,
                     |this, _, e: &DocumentEvent, window, cx| match e {
                         DocumentEvent::Close => this.escape(window, cx),
+                        DocumentEvent::PageKey(key) => this.page_key(key, window, cx),
+                        DocumentEvent::Follow(to) => {
+                            let Some(v) = &this.viewer else { return };
+                            let (channel, here) = (v.channel.clone(), v.what.clone());
+                            let mut from = v.from.clone();
+                            this.follow(&channel, to, window, cx);
+                            if let Some(v) = this.viewer.as_mut().filter(|v| v.what != here) {
+                                from.push(here);
+                                v.from = from;
+                            }
+                        }
                     },
                 )
                 .detach();
@@ -1055,6 +1105,7 @@ impl Hoomate {
             path,
             version,
             view,
+            from: Vec::new(),
         });
         if self.alone == Some(Alone::Main) {
             self.alone = None;
@@ -1062,6 +1113,56 @@ impl Hoomate {
         // The window's keys work at once: Esc goes back, the arrows go to the next one.
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    /// The folder a page is served from: where its artefact is kept, else its channel's folder.
+    /// The webview reads only inside it.
+    fn page_root(&self, what: &Full, channel: &str) -> String {
+        let folder = match what {
+            Full::Artefact(id) => self
+                .ws
+                .artefact(id)
+                .map(|a| hoomate_core::artefacts::folder_of(&self.ws, a)),
+            Full::File { .. } => self.ws.channel(channel).map(|c| c.folder.clone()),
+        };
+        folder.unwrap_or_default()
+    }
+
+    /// A key the open page handed over: Esc gives the keyboard back to the window, and the
+    /// window's shortcuts work from the page too.
+    fn page_key(
+        &mut self,
+        key: &crate::html_page::PageKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(v) = &self.viewer {
+            v.view.read(cx).release_keys(cx);
+        }
+        window.focus(&self.focus, cx);
+        let key = match key {
+            crate::html_page::PageKey::Key(key) => {
+                gpui::Keystroke::parse_with_os(key, gpui::OperatingSystem::Mac).ok()
+            }
+            crate::html_page::PageKey::Focus => None,
+        };
+        if let Some(key) = key {
+            // After this update: the shortcut changes this view.
+            window.defer(cx, move |window, cx| {
+                window.dispatch_keystroke(key, cx);
+            });
+        }
+    }
+
+    /// Reads the open page again, with the files it names.
+    pub(super) fn reload_page(&mut self, cx: &mut Context<Self>) {
+        let Some(v) = &self.viewer else {
+            return;
+        };
+        v.view.update(cx, |d, _| d.forget_page());
+        if let Some(c) = &self.client {
+            let _ = c.open_document(&v.channel, &v.path);
+        }
     }
 
     /// The open artefact was changed or renamed: it is read again.
@@ -1082,21 +1183,31 @@ impl Hoomate {
             return;
         }
         (v.version, v.path, v.channel) = (a.version, path, a.channel_id.clone());
-        if renamed {
-            v.view.update(cx, |d, _| d.moved(&v.channel, &v.path));
-        }
+        let root = hoomate_core::artefacts::folder_of(&self.ws, a);
+        v.view.update(cx, |d, _| {
+            if renamed {
+                d.moved(&v.channel, &v.path, root);
+            }
+            d.forget_page();
+        });
         if let Some(c) = &self.client {
             let _ = c.open_document(&v.channel, &v.path);
         }
     }
 
-    /// Gives the open document the host's answer (its text, or why it could not be read).
-    fn answer_documents(&mut self, cx: &mut Context<Self>) {
+    /// Drains the client's inbox: answers for the open document, and `true` when the workspace
+    /// changed since the last look (the listener queues every `Event::Changed` here).
+    fn answer_documents(&mut self, cx: &mut Context<Self>) -> bool {
         let events = match self.inbox.lock() {
             Ok(mut inbox) => std::mem::take(&mut *inbox),
-            Err(_) => return,
+            Err(_) => return false,
         };
+        let mut changed = false;
         for e in events {
+            if matches!(e, Event::Changed) {
+                changed = true;
+                continue;
+            }
             let (channel_id, path, state) = match e {
                 Event::Document {
                     channel_id,
@@ -1137,6 +1248,7 @@ impl Hoomate {
                 }
             });
         }
+        changed
     }
 
     fn spot(&self) -> Spot {
@@ -1165,8 +1277,7 @@ impl Hoomate {
             self.view = p.view;
             self.side = p.side;
             match p.full {
-                Some(Full::Artefact(a)) => self.open_artefact(a, window, cx),
-                Some(Full::File { channel, path }) => self.open_file(channel, path, window, cx),
+                Some(what) => self.open_full(what, window, cx),
                 None => self.viewer = None,
             }
         }
@@ -1190,11 +1301,28 @@ impl Hoomate {
         }
     }
 
-    /// ⌘W: the artefact, else the pane on the right.
+    fn open_full(&mut self, what: Full, window: &mut Window, cx: &mut Context<Self>) {
+        match what {
+            Full::Artefact(id) => self.open_artefact(id, window, cx),
+            Full::File { channel, path } => self.open_file(channel, path, window, cx),
+        }
+    }
+
+    /// ⌘W: the artefact, else the pane on the right. A document that a link opened gives way to
+    /// the one with the link.
     fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_layers();
-        if self.viewer.take().is_none() {
-            self.side = None;
+        match self.viewer.take() {
+            Some(mut v) => {
+                if let Some(before) = v.from.pop() {
+                    self.open_full(before, window, cx);
+                    if let Some(now) = &mut self.viewer {
+                        now.from = v.from;
+                        return;
+                    }
+                }
+            }
+            None => self.side = None,
         }
         if self.alone == Some(Alone::Side) {
             self.alone = None;
@@ -1590,6 +1718,20 @@ impl Render for Hoomate {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         window.set_rem_size(cx.global::<DeviceSettings>().rem());
+        // A page's webview covers whatever the window draws: hide it before this frame. Its own
+        // paint places and shows it again, unless something is open over it.
+        let covered = self.org.is_open()
+            || self.ask.open
+            || self.now_open
+            || self.pane_drag.is_some()
+            || cx.has_active_drag();
+        let notices = self.notices_bottom();
+        if let Some(v) = &self.viewer {
+            v.view.update(cx, |v, cx| {
+                v.hide_page(cx);
+                v.cover_page(covered, notices, cx);
+            });
+        }
         let needs_pairing = self.client.is_none()
             || (matches!(self.status, Status::Refused { .. }) && self.ws.workstation.is_none());
         self.settle(cx);
@@ -1618,6 +1760,12 @@ impl Render for Hoomate {
             .relative()
             .size_full()
             .flex()
+            // A click in the window takes the keyboard back from a page.
+            .capture_any_mouse_down(cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                if let Some(v) = &this.viewer {
+                    v.view.read(cx).release_keys(cx);
+                }
+            }))
             .when(floating, |d| {
                 d.on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, window, cx| {
                     let edge = chrome::resize_edge(e.position, window.viewport_size());

@@ -347,7 +347,7 @@ fn the_agent_only_reads() {
         }
     );
     assert_eq!(h.store.ws.needs_you(), 0);
-    h.engine_failed(&channel_key(&c), "hoocode is not installed");
+    h.engine_failed(&channel_key(&c), "hoocode is not installed", None);
     assert!(
         feed(&h, &c)
             .last()
@@ -367,6 +367,469 @@ fn the_agent_only_reads() {
         eng.try_recv().unwrap(),
         EngineCmd::ToolResult { success: false, .. }
     ));
+}
+
+/// A chat (id `q1`) whose agent is waiting on approval `a1`. Returns the ask item's id.
+fn chat_waiting_on_approval(h: &mut Host, eng: &mpsc::Receiver<EngineCmd>) -> String {
+    assert_eq!(
+        h.client(ClientMessage::NewChat {
+            chat_id: "q1".into(),
+            text: "Make a kite picture".into(),
+            attachments: vec![],
+        }),
+        None
+    );
+    let _ = turn(eng);
+    h.engine_event(EngineEvent::Asks {
+        task_id: channel_key("q1"),
+        ask: approval("a1"),
+    });
+    feed(h, "q1").last().unwrap().id.clone()
+}
+
+#[test]
+fn a_chats_approval_goes_to_the_person() {
+    let (mut h, eng) = host();
+    let item_id = chat_waiting_on_approval(&mut h, &eng);
+    // Nothing was sent to the engine: the person is asked instead of a silent decline.
+    assert!(eng.try_recv().is_err());
+    assert_eq!(
+        h.store
+            .ws
+            .channel("q1")
+            .unwrap()
+            .ask
+            .as_ref()
+            .map(|a| a.id.as_str()),
+        Some("a1")
+    );
+    // "Approve for this task" is relabelled for a chat, keeping its id.
+    let stored = h.store.ws.channel("q1").unwrap().ask.clone().unwrap();
+    assert_eq!(
+        stored
+            .options
+            .iter()
+            .find(|o| o.id == hoomate_engine::APPROVE_TASK)
+            .unwrap()
+            .label,
+        "Approve for this chat"
+    );
+    let item = feed(&h, "q1").last().unwrap().clone();
+    assert_eq!(item.id, item_id);
+    assert_eq!(item.text, "Change these files?");
+    let fi = item.item.clone().unwrap();
+    assert_eq!((fi.kind, fi.ask_id.as_deref()), (ItemKind::Ask, Some("a1")));
+
+    h.client(ClientMessage::AnswerChannel {
+        channel_id: "q1".into(),
+        ask_id: "a1".into(),
+        option_id: "approve".into(),
+    });
+    assert_eq!(
+        eng.try_recv().unwrap(),
+        EngineCmd::Answer {
+            task_id: channel_key("q1"),
+            ask_id: "a1".into(),
+            option_id: "approve".into()
+        }
+    );
+    assert!(h.store.ws.channel("q1").unwrap().ask.is_none());
+    let settled = feed(&h, "q1")
+        .into_iter()
+        .find(|m| m.id == item_id)
+        .unwrap();
+    assert_eq!(
+        settled.item.unwrap().settled.as_deref(),
+        Some("You approved.")
+    );
+}
+
+#[test]
+fn a_chats_approval_can_be_declined() {
+    let (mut h, eng) = host();
+    let item_id = chat_waiting_on_approval(&mut h, &eng);
+    assert!(eng.try_recv().is_err());
+    h.client(ClientMessage::AnswerChannel {
+        channel_id: "q1".into(),
+        ask_id: "a1".into(),
+        option_id: DECLINE.into(),
+    });
+    assert_eq!(
+        eng.try_recv().unwrap(),
+        EngineCmd::Answer {
+            task_id: channel_key("q1"),
+            ask_id: "a1".into(),
+            option_id: DECLINE.into()
+        }
+    );
+    assert!(h.store.ws.channel("q1").unwrap().ask.is_none());
+    let settled = feed(&h, "q1")
+        .into_iter()
+        .find(|m| m.id == item_id)
+        .unwrap();
+    assert_eq!(
+        settled.item.unwrap().settled.as_deref(),
+        Some("You declined.")
+    );
+}
+
+#[test]
+fn words_typed_during_a_chats_approval_are_refused_and_nothing_is_posted() {
+    let (mut h, eng, dir) = host_on_disk("chat-approval-words");
+    let _item_id = chat_waiting_on_approval(&mut h, &eng);
+    let folder = h.store.ws.channel("q1").unwrap().folder.clone();
+    let before = feed(&h, "q1").len();
+    let reason = refusal(h.client(ClientMessage::Ask {
+        channel_id: "q1".into(),
+        text: "make it blue".into(),
+        task_id: None,
+        mode: AskMode::Auto,
+        attachments: vec![file("kite.png", b"png")],
+    }));
+    assert_eq!(
+        reason,
+        "This chat is waiting for your approval. Answer it first, then reply."
+    );
+    assert_eq!(feed(&h, "q1").len(), before);
+    assert!(h.store.ws.channel("q1").unwrap().ask.is_some());
+    assert!(eng.try_recv().is_err());
+    // The file was not saved either: the refusal came first.
+    assert!(
+        !std::path::Path::new(&folder)
+            .join("attachments/kite.png")
+            .exists()
+    );
+
+    // Starting fresh still clears the ask, as it did before.
+    ask(&mut h, "q1", "/new");
+    assert_eq!(
+        eng.try_recv().unwrap(),
+        EngineCmd::Forget {
+            task_id: channel_key("q1")
+        }
+    );
+    assert!(h.store.ws.channel("q1").unwrap().ask.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn what_a_chat_asks_meanwhile_waits_its_turn() {
+    let (mut h, eng) = host();
+    let _item_id = chat_waiting_on_approval(&mut h, &eng);
+    let asks = |h: &mut Host, id: &str| {
+        h.engine_event(EngineEvent::Asks {
+            task_id: channel_key("q1"),
+            ask: approval(id),
+        })
+    };
+    let open = |h: &Host| {
+        let ask = h.store.ws.channel("q1").unwrap().ask.clone();
+        ask.map(|a| a.id)
+    };
+    let before = feed(&h, "q1").len();
+    asks(&mut h, "a2");
+    asks(&mut h, "a3");
+    asks(&mut h, "a4");
+    // Nothing is declined for the person, and nothing is lost.
+    assert!(eng.try_recv().is_err());
+    assert_eq!(open(&h).as_deref(), Some("a1"));
+    assert_eq!(feed(&h, "q1").len(), before);
+    // One of them was settled elsewhere before its turn.
+    h.engine_event(EngineEvent::AskSettled {
+        task_id: channel_key("q1"),
+        ask_id: "a2".into(),
+    });
+    for (id, option, next) in [("a1", DECLINE, Some("a3")), ("a3", "approve", Some("a4"))] {
+        h.client(ClientMessage::AnswerChannel {
+            channel_id: "q1".into(),
+            ask_id: id.into(),
+            option_id: option.into(),
+        });
+        assert_eq!(
+            eng.try_recv().unwrap(),
+            EngineCmd::Answer {
+                task_id: channel_key("q1"),
+                ask_id: id.into(),
+                option_id: option.into()
+            }
+        );
+        assert_eq!(open(&h).as_deref(), next);
+        let item = feed(&h, "q1").last().unwrap().item.clone().unwrap();
+        assert_eq!((item.ask_id.as_deref(), item.settled), (next, None));
+    }
+    // The turn ends: nothing of it is asked any more.
+    asks(&mut h, "a5");
+    h.engine_event(EngineEvent::Finished {
+        task_id: channel_key("q1"),
+        result: Ok(()),
+    });
+    assert_eq!(open(&h), None);
+    assert!(h.asks_next.is_empty() && h.began.is_empty());
+}
+
+#[test]
+fn two_questions_of_a_task_are_both_answered() {
+    let (mut h, eng) = host();
+    let c = home(&h);
+    ask_in(&mut h, &c, "Sort the photos", AskMode::Task);
+    let id = turn(&eng).task_id;
+    for ask in ["a1", "a2"] {
+        h.engine_event(EngineEvent::Asks {
+            task_id: id.clone(),
+            ask: approval(ask),
+        });
+    }
+    for ask in ["a1", "a2"] {
+        let t = h.store.ws.task(&id).unwrap();
+        assert_eq!(t.state, TaskState::NeedsYou);
+        assert_eq!(t.ask.as_ref().unwrap().id, ask);
+        h.client(ClientMessage::Answer {
+            task_id: id.clone(),
+            ask_id: ask.into(),
+            option_id: "approve".into(),
+        });
+        assert!(matches!(eng.try_recv(), Ok(EngineCmd::Answer { ask_id, .. }) if ask_id == ask));
+    }
+    assert_eq!(h.store.ws.task(&id).unwrap().state, TaskState::Working);
+}
+
+#[test]
+fn files_a_script_made_are_kept_too() {
+    let (mut h, eng, dir) = host_on_disk("found");
+    h.client(ClientMessage::NewChat {
+        chat_id: "q1".into(),
+        text: "Draw the beds".into(),
+        attachments: vec![file("mine.png", b"\x89PNG\r\n\x1a\nmine")],
+    });
+    let _ = turn(&eng);
+    let folder = std::path::PathBuf::from(&h.store.ws.channel("q1").unwrap().folder);
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    let write = |name: &str, at: Option<std::time::SystemTime>| {
+        let path = folder.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "x").unwrap();
+        if let Some(at) = at {
+            let f = std::fs::File::options().write(true).open(&path).unwrap();
+            f.set_modified(at).unwrap();
+        }
+    };
+    write("before.html", Some(old));
+    // The disk's clock ticks more slowly than the one that notes when a turn began.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    for made in [
+        "charts/beds.png",
+        "beds.html",
+        "plot.py",
+        ".cache/x.png",
+        "node_modules/a/r.md",
+    ] {
+        write(made, None);
+    }
+    h.engine_event(EngineEvent::Finished {
+        task_id: channel_key("q1"),
+        result: Ok(()),
+    });
+    let mut docs: Vec<String> = feed(&h, "q1")
+        .last()
+        .unwrap()
+        .documents
+        .iter()
+        .map(|d| d.path.clone())
+        .collect();
+    docs.sort();
+    assert_eq!(docs, ["beds.html", "charts/beds.png"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn approve_for_this_chat_settles_as_for_this_chat() {
+    let (mut h, eng) = host();
+    let item_id = chat_waiting_on_approval(&mut h, &eng);
+    h.client(ClientMessage::AnswerChannel {
+        channel_id: "q1".into(),
+        ask_id: "a1".into(),
+        option_id: hoomate_engine::APPROVE_TASK.into(),
+    });
+    assert_eq!(
+        eng.try_recv().unwrap(),
+        EngineCmd::Answer {
+            task_id: channel_key("q1"),
+            ask_id: "a1".into(),
+            option_id: hoomate_engine::APPROVE_TASK.into()
+        }
+    );
+    let settled = feed(&h, "q1")
+        .into_iter()
+        .find(|m| m.id == item_id)
+        .unwrap();
+    assert_eq!(
+        settled.item.unwrap().settled.as_deref(),
+        Some("You approved for this chat.")
+    );
+}
+
+#[test]
+fn a_reply_during_a_task_approval_is_refused_and_nothing_is_posted() {
+    let (mut h, eng, dir) = host_on_disk("reply-approval-refused");
+    let c = home(&h);
+    ask(&mut h, &c, "/task Plan the trip");
+    let id = h.store.ws.tasks()[0].id.clone();
+    let _ = turn(&eng);
+    h.engine_event(EngineEvent::Asks {
+        task_id: id.clone(),
+        ask: approval("ask1"),
+    });
+    let folder = h.store.ws.channel(&c).unwrap().folder.clone();
+    let feed_before = feed(&h, &c).len();
+    let thread_before = h.store.ws.messages(&Place::Task(id.clone())).len();
+    let reason = refusal(h.client(ClientMessage::Reply {
+        task_id: id.clone(),
+        text: "make it blue".into(),
+        attachments: vec![file("kite.png", b"png")],
+    }));
+    assert_eq!(
+        reason,
+        "Plan the trip is waiting for your approval. Answer it first, then reply."
+    );
+    assert_eq!(feed(&h, &c).len(), feed_before);
+    assert_eq!(
+        h.store.ws.messages(&Place::Task(id.clone())).len(),
+        thread_before
+    );
+    assert!(h.store.ws.task(&id).unwrap().ask.is_some());
+    assert!(eng.try_recv().is_err());
+    assert!(
+        !std::path::Path::new(&folder)
+            .join("attachments/kite.png")
+            .exists()
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_forgotten_chats_ask_is_dropped_not_left_locking_typing() {
+    // Deleting a chat forgets its session: its ask goes with it, settled.
+    let (mut h, eng) = host();
+    let item_id = chat_waiting_on_approval(&mut h, &eng);
+    h.client(ClientMessage::Delete {
+        channel_id: "q1".into(),
+    });
+    assert_eq!(
+        eng.try_recv().unwrap(),
+        EngineCmd::Forget {
+            task_id: channel_key("q1")
+        }
+    );
+    assert!(h.store.ws.channel("q1").unwrap().ask.is_none());
+    let settled = feed(&h, "q1")
+        .into_iter()
+        .find(|m| m.id == item_id)
+        .unwrap();
+    assert_eq!(
+        settled.item.unwrap().settled.as_deref(),
+        Some("This channel was deleted.")
+    );
+    // Brought back (Undo), the chat takes words again instead of refusing them.
+    h.client(ClientMessage::Undelete {
+        channel_id: "q1".into(),
+    });
+    ask(&mut h, "q1", "hello again");
+    assert_eq!(turn(&eng).task_id, channel_key("q1"));
+}
+
+#[test]
+fn an_engine_failure_drops_a_chats_unanswerable_ask() {
+    let (mut h, eng) = host();
+    let item_id = chat_waiting_on_approval(&mut h, &eng);
+    h.engine_failed(&channel_key("q1"), "hoocode is not installed", Some("a1"));
+    assert!(eng.try_recv().is_err());
+    assert!(h.store.ws.channel("q1").unwrap().ask.is_none());
+    let settled = feed(&h, "q1")
+        .into_iter()
+        .find(|m| m.id == item_id)
+        .unwrap();
+    assert_eq!(
+        settled.item.unwrap().settled.as_deref(),
+        Some("The question ended.")
+    );
+    // Typing is not locked behind the dead ask.
+    ask(&mut h, "q1", "hello again");
+    assert_eq!(turn(&eng).task_id, channel_key("q1"));
+}
+
+#[test]
+fn a_failed_turn_keeps_the_live_ask() {
+    let (mut h, eng) = host();
+    let item_id = chat_waiting_on_approval(&mut h, &eng);
+    // A failed Turn (no ask involved: the person's words in flight when the Asks
+    // event landed) must not drop the approval hoocode is still blocked on.
+    h.engine_failed(&channel_key("q1"), "the steer failed", None);
+    assert_eq!(
+        h.store.ws.channel("q1").unwrap().ask.as_ref().unwrap().id,
+        "a1"
+    );
+    // A failure about another ask concerns that one, not the open one.
+    h.engine_failed(&channel_key("q1"), "answer failed", Some("a2"));
+    assert_eq!(
+        h.store.ws.channel("q1").unwrap().ask.as_ref().unwrap().id,
+        "a1"
+    );
+    let item = feed(&h, "q1")
+        .into_iter()
+        .find(|m| m.id == item_id)
+        .unwrap();
+    assert_eq!(item.item.unwrap().settled, None);
+    // And the open ask can still be answered.
+    h.client(ClientMessage::AnswerChannel {
+        channel_id: "q1".into(),
+        ask_id: "a1".into(),
+        option_id: "approve".into(),
+    });
+    assert_eq!(
+        eng.try_recv().unwrap(),
+        EngineCmd::Answer {
+            task_id: channel_key("q1"),
+            ask_id: "a1".into(),
+            option_id: "approve".into()
+        }
+    );
+}
+
+#[test]
+fn archiving_a_channel_drops_its_ask() {
+    let (mut h, eng) = host();
+    add(&mut h, "Personal", "Garden plan");
+    let c = h.store.ws.channels.last().unwrap().id.clone();
+    h.engine_event(EngineEvent::Asks {
+        task_id: channel_key(&c),
+        ask: Ask {
+            id: "q1".into(),
+            kind: AskKind::Input,
+            question: "Which city?".into(),
+            detail: String::new(),
+            options: vec![choice("o0", "Goa", OptionStyle::Primary)],
+        },
+    });
+    let item_id = feed(&h, &c).last().unwrap().id.clone();
+    let mut edit = h.store.ws.channel(&c).unwrap().clone();
+    edit.archived = true;
+    assert_eq!(
+        h.client(ClientMessage::EditChannel {
+            channel: Box::new(edit)
+        }),
+        None
+    );
+    assert!(eng.try_iter().any(|cmd| cmd
+        == EngineCmd::Forget {
+            task_id: channel_key(&c)
+        }));
+    let archived = h.store.ws.channel(&c).unwrap();
+    assert!(archived.archived && archived.ask.is_none());
+    let settled = feed(&h, &c).into_iter().find(|m| m.id == item_id).unwrap();
+    assert_eq!(
+        settled.item.unwrap().settled.as_deref(),
+        Some("The session was closed.")
+    );
 }
 
 fn choice(id: &str, label: &str, style: OptionStyle) -> AskOption {
@@ -1233,6 +1696,50 @@ fn host_on_disk(name: &str) -> (Host, mpsc::Receiver<EngineCmd>, std::path::Path
 
 fn file(name: &str, bytes: &[u8]) -> Attachment {
     hoomate_core::attach::attachment(name, bytes)
+}
+
+#[test]
+fn a_picture_made_outside_the_folder_is_copied_in_and_kept() {
+    let (mut h, _eng, dir) = host_on_disk("made-pictures");
+    let c = home(&h);
+    let folder = h.store.ws.channel(&c).unwrap().folder.clone();
+    let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
+    // The Image tool's place: a session images folder outside the channel.
+    let outside = dir.join("images");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("img-3.png"), &png).unwrap();
+    std::fs::write(outside.join("fake.png"), b"just words").unwrap();
+    std::fs::write(format!("{folder}/kite.png"), &png).unwrap();
+    let doc = |path: &str| Document {
+        path: path.into(),
+        kind: "image".into(),
+        title: "img-3.png".into(),
+    };
+    let made = h.made(
+        &c,
+        None,
+        vec![
+            doc(outside.join("img-3.png").to_str().unwrap()),
+            doc("kite.png"),
+            doc(outside.join("fake.png").to_str().unwrap()),
+        ],
+    );
+    let paths: Vec<&str> = made.iter().map(|d| d.path.as_str()).collect();
+    assert_eq!(paths, ["attachments/img-3.png", "kite.png"]);
+    assert_eq!(
+        std::fs::read(format!("{folder}/attachments/img-3.png")).unwrap(),
+        png
+    );
+    assert!(hoomate_core::artefacts::by_path(&h.store.ws, &c, "attachments/img-3.png").is_some());
+    assert!(hoomate_core::artefacts::by_path(&h.store.ws, &c, "kite.png").is_some());
+    // The same picture made again takes the next free name in attachments/.
+    let made = h.made(
+        &c,
+        None,
+        vec![doc(outside.join("img-3.png").to_str().unwrap())],
+    );
+    assert_eq!(made[0].path, "attachments/img-3 2.png");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

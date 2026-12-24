@@ -20,7 +20,7 @@ use hoomate_client::{Client, Event, Pairing, Status};
 use hoomate_core::ask::Opened;
 use hoomate_core::nav::ComingChannel;
 use hoomate_core::when::Zone;
-use hoomate_core::{Workspace, document, words};
+use hoomate_core::{Workspace, document, web_page, words};
 use hoomate_protocol::ClientMessage;
 
 mod acts;
@@ -173,16 +173,97 @@ pub fn document_reads_as_page(path: String) -> bool {
     document::reads_as_page(&path)
 }
 
-/// An HTML page: a web view draws it, with its scripts off.
+/// An HTML page: a web view draws it.
 #[uniffi::export]
 pub fn document_is_html(path: String) -> bool {
     document::is_html(&path)
 }
 
-/// An HTML page for the web view: scripts off, as wide as the screen.
+/// The file that the document at `page` links to as `link`.
 #[uniffi::export]
-pub fn document_page(html: String) -> String {
-    document::page_for_phone(&html)
+pub fn document_linked(page: String, link: String) -> String {
+    document::linked(&page, &link)
+}
+
+/// A drawing: a web view draws it from its file.
+#[uniffi::export]
+pub fn document_is_svg(path: String) -> bool {
+    document::is_svg(&path)
+}
+
+/// Whether the bottom bar has made room, and where the finger last turned round.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct BarState {
+    pub away: bool,
+    pub from: f64,
+}
+
+/// The bar after the words moved to `at`, of `length` that scroll. `room`: how high the bar is.
+/// `feed`: read from its end.
+#[uniffi::export]
+pub fn bar_moved(bar: BarState, at: f64, length: f64, room: f64, feed: bool) -> BarState {
+    let hoomate_core::bar::BarState { away, from } = hoomate_core::bar::BarState {
+        away: bar.away,
+        from: bar.from,
+    }
+    .moved(at, length, room, feed);
+    BarState { away, from }
+}
+
+/// The scheme of a page's address in the web view. The app answers it with
+/// [`HoomateClient::page_file`].
+#[uniffi::export]
+pub fn page_scheme() -> String {
+    web_page::SCHEME.into()
+}
+
+/// The Content-Security-Policy every answer carries.
+#[uniffi::export]
+pub fn page_policy() -> String {
+    web_page::POLICY.into()
+}
+
+/// The address of the page opened at `path`.
+#[uniffi::export]
+pub fn page_url(path: String) -> String {
+    web_page::url_of(&path)
+}
+
+/// Where a link or a move in a page goes.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PageRoute {
+    Stay,
+    /// A file with a viewer of its own.
+    Open {
+        path: String,
+    },
+    /// The outside: ask first.
+    Ask,
+    Stop,
+}
+
+#[uniffi::export]
+pub fn page_route(url: String, page: String, tapped: bool) -> PageRoute {
+    match web_page::route(&url, &page, tapped) {
+        web_page::Route::Stay => PageRoute::Stay,
+        web_page::Route::Open(path) => PageRoute::Open { path },
+        web_page::Route::Ask => PageRoute::Ask,
+        web_page::Route::Stop => PageRoute::Stop,
+    }
+}
+
+/// An opened page as the web view gets it.
+#[uniffi::export]
+pub fn page_for_phone(html: String) -> String {
+    web_page::for_phone(&html)
+}
+
+/// A file for the web view.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PageFile {
+    /// Its Content-Type.
+    pub kind: String,
+    pub data: Vec<u8>,
 }
 
 /// The text the reader draws: Markdown as it is, a table as a Markdown table.
@@ -252,6 +333,22 @@ impl HoomateClient {
             })
     }
 
+    /// The file at `url` for the page opened as `page`; none when the page can't have it. Waits for
+    /// the laptop: call it off the main thread.
+    pub fn page_file(&self, channel_id: String, page: String, url: String) -> Option<PageFile> {
+        let path = web_page::path_of(&url)?;
+        let data = self.client.page_file(&channel_id, &page, &path)?;
+        let folder = path.is_empty() || path.ends_with('/');
+        if !folder && !document::is_html(&path) {
+            let kind = web_page::content_type(&path).into();
+            return Some(PageFile { kind, data });
+        }
+        Some(PageFile {
+            kind: web_page::content_type("index.html").into(),
+            data: web_page::for_phone(&String::from_utf8_lossy(&data)).into_bytes(),
+        })
+    }
+
     pub fn host_name(&self) -> String {
         self.client.with_workspace(|ws| {
             ws.workstation
@@ -293,6 +390,14 @@ impl HoomateClient {
         self.client.send(&message).map_err(|e| HoomateError::Send {
             reason: e.to_string(),
         })
+    }
+
+    /// Fails with the reason `why` finds, so that the app keeps the words in the box.
+    fn allowed(&self, why: impl FnOnce(&Workspace) -> Option<String>) -> Result<(), HoomateError> {
+        match self.read(why) {
+            Some(reason) => Err(HoomateError::Refused { reason }),
+            None => Ok(()),
+        }
     }
 
     fn kept(&self) -> MutexGuard<'_, Kept> {

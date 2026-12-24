@@ -8,11 +8,11 @@
 #
 #   mock  hoocode talks to hoocode's mock provider (scripts/eval/mock_provider.py in the hoocode
 #         source), scripted by scripts/e2e/mock_llm.py. Needs python3 and the hoocode source.
-#   live  hoocode talks to OpenCode Go (muse-ember-1.1). hoocode reads the key from
+#   live  hoocode talks to OpenCode Go (muse-ember-1.1, and gpt-5.6-luna for pictures). hoocode reads the key from
 #         OPENCODE_API_KEY; this script only checks that it is set and never prints it.
 #
 # Environment:
-#   HOOCODE_BIN     the hoocode binary (default: `hoocode` on PATH; needs 1.0.14 or newer)
+#   HOOCODE_BIN     the hoocode binary (default: `hoocode` on PATH; needs 1.0.26 or newer)
 #   HOOCODE_SRC     the hoocode source, for the mock provider (default: ../hoocode beside this repo)
 #   E2E_KEEP        copy the host's HOOMATE_HOME here after a passing run (paths in it are
 #                   rewritten), so an app can be pointed at that state later
@@ -79,7 +79,7 @@ if [[ "$mode" == mock ]]; then
     pids+=($!)
     for _ in $(seq 1 100); do [[ -s "$tmp/mock/port" ]] && break; sleep 0.1; done
     [[ -s "$tmp/mock/port" ]] || { cat "$tmp/mock/log" >&2; exit 1; }
-    port="$(cat "$tmp/mock/port")"
+    read -r port images <"$tmp/mock/port" || true
     # "reasoning": false on purpose: Settings start sessions with effort medium, which such a
     # model refuses, and hoomate must start the session on the model's own effort instead.
     cat >"$HOME/.hoocode/models.json" <<EOF
@@ -90,6 +90,12 @@ if [[ "$mode" == mock ]]; then
       "api": "openai-completions",
       "apiKey": "mock-key",
       "models": [{"id": "mock-model", "name": "Mock", "reasoning": false, "contextWindow": 128000, "maxTokens": 4096}]
+    },
+    "opencode-go": {
+      "baseUrl": "http://127.0.0.1:$images/v1",
+      "api": "openai-responses",
+      "apiKey": "mock-key",
+      "models": [{"id": "gpt-5.6-luna", "name": "Image mock", "contextWindow": 128000, "maxTokens": 4096}]
     }
   }
 }
@@ -107,8 +113,26 @@ EOF
     provider=opencode-go model=muse-ember-1.1
 fi
 cat >"$HOME/.hoocode/settings.json" <<EOF
-{"defaultProvider": "$provider", "defaultModel": "$model", "autoNameSessions": false}
+{"defaultProvider": "$provider", "defaultModel": "$model", "autoNameSessions": false,
+ "enableImage": true, "scopedModels": [{"model": "opencode-go/gpt-5.6-luna", "image": "only"}]}
 EOF
+
+if [[ "$mode" == live ]]; then
+    # One word from the model first: a key or a model that OpenCode refuses says so here, not as a
+    # step that waits in vain.
+    works=no
+    for m in "$model" kimi-k3; do
+        said="$(cd "$tmp" && timeout 90 "$hoocode_bin" --model "$provider/$m" -p "Reply with the word ready." \
+            </dev/null 2>&1 | tail -n 1 | cut -c1-200)" || true
+        echo "e2e: $provider/$m says: $said"
+        [[ "$m" == "$model" && "${said,,}" == *ready* ]] && works=yes && break
+    done
+    if [[ $works == no ]]; then
+        echo "e2e: OpenCode does not answer with $model. If it says the credential is invalid for both models," \
+            "the OPENCODE_API_KEY secret needs a new key." >&2
+        exit 1
+    fi
+fi
 
 listen="127.0.0.1:$(free_port)"
 cat >"$HOOMATE_HOME/config.json" <<EOF

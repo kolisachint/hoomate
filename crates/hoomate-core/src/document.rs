@@ -74,30 +74,23 @@ pub fn is_markdown(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_page_opened_outside_has_its_scripts_off() {
-        let p =
-            super::page_without_scripts("<!DOCTYPE html><html lang=\"en\"><HEAD><title>A</title>");
+    fn a_page_in_the_browser_gets_nothing_from_the_network() {
+        let page = |html| super::page_for_browser(html, "/w/my garden");
+        let p = page("<!DOCTYPE html><html lang=\"en\"><HEAD><title>A</title>");
         assert!(p.starts_with("<!DOCTYPE html><meta http-equiv"), "{p}");
-        assert!(p.ends_with("<title>A</title>"));
-        assert!(super::page_without_scripts("<p>Hi</p>").starts_with("<meta"));
-        // Nothing in the page comes before it, nor hides it.
-        for page in [
+        assert!(p.contains("<base href=\"file:///w/my%20garden/\">"), "{p}");
+        assert!(p.ends_with("<title>A</title>") && !p.contains("http:"));
+        // Links to its own parts keep working.
+        assert!(!page("<a href=\"#costs\">Costs</a>").contains("<base"));
+        assert!(!super::page_for_browser("<p>Hi</p>", "").contains("<base"));
+        // Nothing in the page comes before the policy, nor hides it.
+        for html in [
             "<!-- <head> --><script>go()</script>",
             "\n<script>go()</script><head></head>",
             "<!--><script>go()</script><!doctype html>-->",
         ] {
-            let p = super::page_without_scripts(page);
-            assert!(p.trim_start().starts_with("<meta"), "{p}");
+            assert!(page(html).trim_start().starts_with("<meta"), "{html}");
         }
-        // On a phone, as wide as the screen; a page that says how wide it is keeps that.
-        let phone = super::page_for_phone("<!doctype html><title>A</title>");
-        assert!(
-            phone.starts_with("<!doctype html><meta name=\"viewport\""),
-            "{phone}"
-        );
-        assert!(phone.contains("script-src 'none'"));
-        let own = "<head><meta name=\"viewport\" content=\"width=600\">";
-        assert_eq!(super::page_for_phone(own).matches("viewport").count(), 1);
     }
 
     #[test]
@@ -152,31 +145,33 @@ pub fn is_html(path: &str) -> bool {
     name.ends_with(".html") || name.ends_with(".htm")
 }
 
-/// An HTML page with its scripts off, for opening it outside the app: the page says so itself,
-/// first thing in its head.
-pub fn page_without_scripts(html: &str) -> String {
+/// An HTML page for the system's browser, as a copy outside its folder: its scripts run, and it
+/// gets nothing from the network (the page says so itself, before anything it holds). `folder` is
+/// where its pictures and styles are. A page with links to its own parts goes without them: the
+/// browser would look for those parts in the folder.
+pub fn page_for_browser(html: &str, folder: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let own_parts = ["href=\"#", "href='#", "href=#"]
+        .iter()
+        .any(|p| lower.contains(p));
+    let base = if folder.is_empty() || own_parts || lower.contains("<base") {
+        String::new()
+    } else {
+        let folder = crate::web_page::escaped(folder);
+        format!("<base href=\"file://{folder}/\">")
+    };
     in_head(
         html,
-        "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'\">",
-    )
-}
-
-/// An HTML page for a phone's web view: its scripts off, and as wide as the screen unless the page
-/// says how wide it is.
-pub fn page_for_phone(html: &str) -> String {
-    let page = page_without_scripts(html);
-    if html.to_ascii_lowercase().contains("name=\"viewport\"") {
-        return page;
-    }
-    in_head(
-        &page,
-        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
+        &format!(
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src file: data: blob: \
+             'unsafe-inline' 'unsafe-eval'; connect-src data: blob:; form-action 'none'\">{base}"
+        ),
     )
 }
 
 /// Puts a line before anything the page holds, right after its doctype. The browser makes the head
 /// around it. Further down, a script could run before a policy, or a comment could swallow it.
-fn in_head(html: &str, line: &str) -> String {
+pub(crate) fn in_head(html: &str, line: &str) -> String {
     let start = html.len()
         - html
             .trim_start_matches([' ', '\t', '\r', '\n', '\u{feff}'])
@@ -200,6 +195,30 @@ pub fn is_table(path: &str) -> bool {
 /// Markdown); other text shows as its source.
 pub fn reads_as_page(path: &str) -> bool {
     is_markdown(path) || is_html(path) || is_table(path)
+}
+
+/// The file that the document at `page` links to as `link`, by its own path.
+pub fn linked(page: &str, link: &str) -> String {
+    if link.starts_with('/') {
+        return link.to_string();
+    }
+    let mut parts: Vec<&str> = page.split('/').collect();
+    parts.pop();
+    for part in link.split('/') {
+        match part {
+            "." | "" => {}
+            ".." if parts.last().is_some_and(|p| !p.is_empty() && *p != "..") => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    parts.join("/")
+}
+
+/// True for `.svg`: a drawing in words. A web view or the reader draws it from its file.
+pub fn is_svg(path: &str) -> bool {
+    file_name(path).to_ascii_lowercase().ends_with(".svg")
 }
 
 /// The most rows of a table the reader draws.
@@ -501,6 +520,22 @@ fn attr(tag: &str, name: &str) -> Option<String> {
 #[cfg(test)]
 mod html_tests {
     use super::*;
+
+    #[test]
+    fn a_link_names_a_file_from_its_document() {
+        for (page, link, file) in [
+            ("plan.md", "beds.md", "beds.md"),
+            ("notes/plan.md", "./beds.md", "notes/beds.md"),
+            ("notes/may/plan.md", "../beds.md", "notes/beds.md"),
+            ("notes/plan.md", "/w/beds.md", "/w/beds.md"),
+            ("/w/notes/plan.md", "../beds.md", "/w/beds.md"),
+            // The host refuses what leaves the folder.
+            ("plan.md", "../beds.md", "../beds.md"),
+            ("/plan.md", "../beds.md", "/../beds.md"),
+        ] {
+            assert_eq!(linked(page, link), file, "{page} {link}");
+        }
+    }
 
     #[test]
     fn a_page_reads_as_markdown() {

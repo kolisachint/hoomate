@@ -56,8 +56,8 @@ pub enum EngineEvent {
     Wrote {
         task_id: String,
         files: Vec<hoomate_protocol::Document>,
-        /// hoocode named these as the turn's results (`resultFile`); when a task has any, its
-        /// result shows only those.
+        /// These are `resultFile` items: every file that a `Write` or `Edit` changed in the turn
+        /// and that is still there, code too, with a kind and a title. Not those of the shell.
         chosen: bool,
     },
     /// The worker waits on the person.

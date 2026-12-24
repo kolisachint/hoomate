@@ -394,7 +394,15 @@ impl SettingsView {
                 cx.background_executor()
                     .timer(Duration::from_millis(150))
                     .await;
-                if this.update(cx, |this, cx| this.poll(cx)).is_err() {
+                // As in the main window: a changed poll also refreshes the window itself.
+                let done = this.update_in(cx, |this, window, cx| {
+                    let changed = this.poll(cx);
+                    if changed {
+                        window.refresh();
+                    }
+                    changed
+                });
+                if done.is_err() {
                     break;
                 }
             }
@@ -421,7 +429,8 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn poll(&mut self, cx: &mut Context<Self>) {
+    /// Looks at the client; `true` when anything changed and the window should be drawn again.
+    fn poll(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
         match client() {
             Some(c) => {
@@ -475,6 +484,7 @@ impl SettingsView {
         if changed {
             cx.notify();
         }
+        changed
     }
 
     fn send(&mut self, m: ClientMessage) -> bool {

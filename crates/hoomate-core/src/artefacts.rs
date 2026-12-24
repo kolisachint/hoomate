@@ -10,7 +10,7 @@ use crate::{Workspace, attach};
 /// What an artefact is, for its tag, its filter and its viewer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FileKind {
-    /// HTML, shown as it is with its scripts off.
+    /// HTML, shown as it is.
     Page,
     /// Markdown or plain text, rendered.
     Document,
@@ -88,17 +88,19 @@ pub fn tag(path: &str) -> String {
     }
 }
 
+/// Whether a file can be a result at all: not the channel's instructions, and no hidden file.
+pub fn worth_naming(path: &str) -> bool {
+    let name = file_name(path);
+    !name.eq_ignore_ascii_case("agents.md") && !name.starts_with('.')
+}
+
 /// Whether a file an agent wrote on its way is worth keeping as an artefact: something to read or
-/// look at, not source code. A file the agent names as its result always is.
+/// look at, not source code.
 pub fn worth_keeping(path: &str) -> bool {
     let name = file_name(path).to_ascii_lowercase();
-    if name == "agents.md" || name.starts_with('.') {
-        return false;
-    }
-    FileKind::of(&name) != FileKind::Other
-        || [".pdf", ".docx", ".xlsx", ".pptx", ".ics", ".zip"]
-            .iter()
-            .any(|e| name.ends_with(e))
+    let other = [".pdf", ".docx", ".xlsx", ".pptx", ".ics", ".zip"];
+    worth_naming(path)
+        && (FileKind::of(&name) != FileKind::Other || other.iter().any(|e| name.ends_with(e)))
 }
 
 /// One row.

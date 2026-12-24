@@ -44,7 +44,9 @@ channel's context does not touch it.
   chat.
 - It runs in a read-only sandbox with approvals on request, and the host declines every
   approval it asks for, so it can read the channel's folder but never change it. Work that
-  changes files goes to a task.
+  changes files goes to a task. A chat's agent is different: it runs workspace-write in the
+  chat's folder, and its approvals go to the person like a task's. Words typed in the chat
+  while an approval waits are refused (starting fresh still clears the ask).
 - It acts through five client tools that hoomate declares on `thread/start` and `thread/resume`
   (hoocode keeps them in memory only, so a resume passes them again):
   - `task_start {title, brief}` starts a task. With "Start tasks without asking" off, it first

@@ -4,6 +4,9 @@
 //! all apps). Only files inside the channel folder can be read: text up to [`MAX_BYTES`], and a
 //! picture (a file the person sent, say) up to [`attach::MAX_BYTES`], as its bytes. A path that
 //! leaves the folder, by `..` or by a link, is refused.
+//!
+//! An HTML page goes out as it is written. What it names (pictures, styles, scripts, fonts, other
+//! pages) a client asks for one by one ([`page_file`]), under the same rule.
 
 use std::fs;
 use std::io::Read;
@@ -66,6 +69,28 @@ pub fn open(folder: &Path, rel: &str) -> Result<Opened, DocError> {
         }
     }
     read(folder, rel).map(Opened::Text)
+}
+
+/// A file the open page asks for. `page` is the page as it was opened, `rel` where that is in
+/// `folder`, and `file` the file as the page's address space names it: the page's own path with its
+/// last part changed. A folder means its `index.html`. Hidden files stay hidden.
+pub fn page_file(folder: &Path, page: &str, rel: &str, file: &str) -> Result<Vec<u8>, DocError> {
+    let before = page
+        .trim_start_matches('/')
+        .strip_suffix(rel)
+        .ok_or(DocError::Outside)?;
+    let mut file = file
+        .trim_start_matches('/')
+        .strip_prefix(before)
+        .ok_or(DocError::Outside)?
+        .to_string();
+    if file.is_empty() || file.ends_with('/') {
+        file.push_str("index.html");
+    }
+    if file.split('/').any(|part| part.starts_with('.')) {
+        return Err(DocError::Outside);
+    }
+    read_up_to(&inside(folder, &file)?, attach::MAX_BYTES as u64)
 }
 
 /// Reads `rel` (relative to `folder`) as text.
@@ -210,5 +235,47 @@ mod tests {
             Ok(Opened::Text("# Plan\n\n- one\n".into()))
         );
         assert_eq!(open(d.path(), "../x.png"), Err(DocError::Outside));
+    }
+
+    #[test]
+    fn a_page_gets_the_files_beside_it_and_no_others() {
+        let d = folder("page-files");
+        fs::write(d.path().join("notes/style.css"), "@import url(style.css);").unwrap();
+        fs::write(d.path().join("notes/.env"), "SECRET=1").unwrap();
+        fs::write(d.path().join("index.html"), "<h1>Home</h1>").unwrap();
+        fs::write(d.path().join("notes/page.html"), "<p>Hi</p>").unwrap();
+        let page = "notes/page.html";
+        let get = |file: &str| page_file(d.path(), page, page, file);
+        // As it is, also when it names itself.
+        assert_eq!(get("notes/style.css").unwrap(), b"@import url(style.css);");
+        assert_eq!(get("").unwrap(), b"<h1>Home</h1>");
+        assert_eq!(get("notes/.env"), Err(DocError::Outside));
+        assert_eq!(get("notes/../../x"), Err(DocError::Outside));
+        assert_eq!(get("notes/gone.png"), Err(DocError::Missing));
+        #[cfg(unix)]
+        {
+            let outside = Dir::new("page-files-outside");
+            fs::write(outside.path().join("s.png"), "x").unwrap();
+            std::os::unix::fs::symlink(outside.path().join("s.png"), d.path().join("notes/l.png"))
+                .unwrap();
+            assert_eq!(get("notes/l.png"), Err(DocError::Outside));
+        }
+        // A page opened by its full path names its files in full too.
+        let full = format!("{}/notes/page.html", d.path().display());
+        let css = format!("{}/notes/style.css", d.path().display());
+        assert!(page_file(d.path(), &full, page, css.trim_start_matches('/')).is_ok());
+        assert_eq!(
+            page_file(d.path(), &full, page, "etc/hosts"),
+            Err(DocError::Outside)
+        );
+    }
+
+    #[test]
+    fn a_page_opens_as_it_is_written() {
+        let d = folder("as-written");
+        let html = "<style>a{background:url(\"data:image/svg+xml;utf8,<svg a='b'/>\")}</style>\
+                    <script>if(a<b){} // don't\n</script><img srcset=\"pic.png 2x\">";
+        fs::write(d.path().join("p.html"), html).unwrap();
+        assert_eq!(open(d.path(), "p.html"), Ok(Opened::Text(html.into())));
     }
 }

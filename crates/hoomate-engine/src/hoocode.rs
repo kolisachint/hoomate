@@ -156,9 +156,97 @@ struct Book {
     /// Turns given up on without their end (they would not stop): task id -> turn ids. Their
     /// late end is not news, whatever runs by then.
     let_go: HashMap<String, HashSet<String>>,
+    /// Pictures that the Image tool still makes, by task id. hoocode makes them in the background
+    /// (1.0.26): the turn can end first, and hoocode starts another one when a picture is there.
+    /// Until then the work is not finished.
+    drawing: HashMap<String, Drawing>,
+}
+
+/// The pictures on their way for one task.
+#[derive(Default)]
+struct Drawing {
+    /// Where each one will be, and what it shows.
+    to_come: Vec<(String, String)>,
+    /// Turns that have to end before the work can: the one that asked, and one for each picture,
+    /// which hoocode starts when it is there or failed.
+    turns: usize,
+    /// When the last turn ended, with nothing else running.
+    since: Option<Instant>,
+}
+
+/// How long a picture may take after its turn: hoocode gives one up after 4 minutes.
+const DRAWING: Duration = Duration::from_secs(270);
+
+/// A picture's file, once it is there. The provider decides the ending.
+fn drawn(path: &str) -> Option<String> {
+    let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
+    let ends = ["png", "jpg", "jpeg", "webp", "gif"];
+    let mut paths = std::iter::once(path.to_string()).chain(ends.map(|e| format!("{stem}.{e}")));
+    paths.find(|p| std::path::Path::new(p).is_file())
 }
 
 impl Book {
+    /// The task's pictures that are there now.
+    fn take_drawn(&mut self, task_id: &str) -> Vec<Document> {
+        let mut found = Vec::new();
+        if let Some(d) = self.drawing.get_mut(task_id) {
+            d.to_come.retain(|(path, shows)| match drawn(path) {
+                Some(path) => {
+                    found.push(Document {
+                        path,
+                        kind: "image".into(),
+                        title: shows.clone(),
+                    });
+                    false
+                }
+                None => true,
+            });
+        }
+        found
+    }
+
+    /// A picture is on its way.
+    fn draws(&mut self, task_id: &str, picture: (String, String)) {
+        let d = self.drawing.entry(task_id.to_string()).or_insert(Drawing {
+            turns: 1,
+            ..Default::default()
+        });
+        d.to_come.push(picture);
+        d.turns += 1;
+    }
+
+    /// Whether the turn that just ended leaves pictures to wait for.
+    fn still_draws(&mut self, task_id: &str, now: Instant) -> bool {
+        let Some(d) = self.drawing.get_mut(task_id) else {
+            return false;
+        };
+        d.turns = d.turns.saturating_sub(1);
+        d.since = Some(now);
+        if d.to_come.is_empty() || d.turns == 0 {
+            self.drawing.remove(task_id);
+            return false;
+        }
+        true
+    }
+
+    /// Tasks whose pictures did not come in time.
+    fn gave_up_drawing(&mut self, now: Instant) -> Vec<String> {
+        let late: Vec<String> = self
+            .drawing
+            .iter()
+            .filter(|(t, _)| !self.turns.contains_key(*t))
+            .filter(|(_, d)| {
+                d.since
+                    .is_some_and(|at| now.saturating_duration_since(at) >= DRAWING)
+            })
+            .map(|(t, _)| t.clone())
+            .collect();
+        for t in &late {
+            self.drawing.remove(t);
+        }
+        late
+    }
+
     fn touch(&mut self, task_id: &str) {
         self.used.insert(task_id.to_string(), Instant::now());
     }
@@ -197,7 +285,7 @@ impl Book {
     fn idle(&self, before: Instant) -> Vec<String> {
         self.threads
             .keys()
-            .filter(|t| !self.turns.contains_key(*t))
+            .filter(|t| !self.turns.contains_key(*t) && !self.drawing.contains_key(*t))
             .filter(|t| !self.asks.values().any(|o| o.task == **t))
             .filter(|t| !self.calls.values().any(|(owner, _)| owner == *t))
             .filter(|t| self.used.get(*t).is_none_or(|at| *at <= before))
@@ -215,6 +303,7 @@ impl Book {
         self.heard.remove(task_id);
         self.unstick.remove(task_id);
         self.let_go.remove(task_id);
+        self.drawing.remove(task_id);
         // Its open asks and tool calls belong to the old thread: nothing can answer them now.
         self.asks.retain(|_, o| o.task != task_id);
         self.calls.retain(|_, (owner, _)| owner != task_id);
@@ -482,6 +571,9 @@ impl HoocodeEngine {
         let mut b = lock(&self.book);
         if let Some(id) = r.pointer("/turn/id").and_then(Value::as_str) {
             b.turns.insert(task_id.to_string(), id.to_string());
+        }
+        if let Some(d) = b.drawing.get_mut(task_id) {
+            d.turns += 1;
         }
         b.heard.insert(task_id.to_string(), Instant::now());
         b.touch(task_id);
@@ -803,6 +895,9 @@ fn instructions(brief: &TaskBrief) -> String {
             base = format!("{base} {line}");
         }
     }
+    if brief.role != Role::Coordinator {
+        base = format!("{base} {DECLINED} {PAGES}");
+    }
     match brief.settings.approvals.always_ask.instruction() {
         Some(line) if brief.role == Role::Worker => format!("{base} {line}"),
         _ => base,
@@ -813,6 +908,22 @@ fn instructions(brief: &TaskBrief) -> String {
 pub const SHORT_REPLY: &str = "Keep every reply to the person short: five lines at most, as \
 bullets when there is more than one point. Files you make show to them as attachments, so name \
 a file rather than repeat what is in it.";
+
+/// What to do after Decline: hoocode only tells the agent that a gate denied the call. Without this
+/// an agent asked for the same step up to eight times, then gave it to a subagent, whose approvals
+/// hoocode's app-server refuses without asking anybody.
+pub const DECLINED: &str = "A tool call that ends with \"Denied by permission gate\" was declined by \
+the person. That is their answer: don't ask for that step again, and don't try another tool, a \
+command or a subagent for the same end. Do what is left without it, or say in one line what is \
+not done, and finish. A subagent can't ask the person, so do every step that may need their \
+approval, like changing a file, yourself.";
+
+/// How a page has to be made to show in the apps: they give it nothing from the network.
+pub const PAGES: &str = "An HTML page you make for the person opens inside hoomate, on a phone \
+too, with no internet: its scripts run, but anything it loads from the web stays blank. So put \
+its styles and scripts in the page, or in files beside it that it names with relative paths, use \
+no CDN and no web fonts, draw charts with your own script or as SVG, ask and tell on the page \
+itself and not with alert, confirm or prompt, and make it fit a narrow screen.";
 
 /// The line of a worker's instructions while the person sees only final answers. A change to
 /// Show reaches a session when it next opens.
@@ -940,6 +1051,38 @@ impl Engine for HoocodeEngine {
     }
 
     fn forget(&mut self, task_id: &str) {
+        // A running turn must end before its thread is dropped: left alone it may ask
+        // (an approval or a question) long after the forget, and `on_incoming` would
+        // find no task for its thread and drop the request, leaving hoocode blocked for
+        // ever. Interrupt it first, on a side thread: `Connection::request` waits up to
+        // its 60s timeout for hoocode's reply, and a notification would be ignored by
+        // hoocode, so the interrupt must be a request but must not block the engine. A
+        // failed or slow interrupt changes nothing: the drop below happens either way.
+        // Only a server already running is used; forgetting never starts one. (This
+        // crate has no logging, so a failed spawn is simply dropped, as in `scripted`.)
+        let interrupt = {
+            let b = lock(&self.book);
+            match (
+                b.turns.get(task_id).cloned(),
+                b.threads.get(task_id).cloned(),
+            ) {
+                (Some(turn), Some((thread, folder))) => self
+                    .servers
+                    .get(&folder)
+                    .map(|s| (s.conn.clone(), thread, turn)),
+                _ => None,
+            }
+        };
+        if let Some((conn, thread, turn)) = interrupt {
+            let _ = std::thread::Builder::new()
+                .name("hoomate-interrupt-forgotten".into())
+                .spawn(move || {
+                    let _ = conn.request(
+                        "turn/interrupt",
+                        json!({"threadId": thread, "turnId": turn}),
+                    );
+                });
+        }
         lock(&self.book).drop_task(task_id);
     }
 
@@ -1011,6 +1154,13 @@ impl Engine for HoocodeEngine {
 
     fn close_idle(&mut self) {
         self.stop_stalled();
+        let late = lock(&self.book).gave_up_drawing(Instant::now());
+        for task_id in late {
+            let _ = self.events.send(EngineEvent::Finished {
+                task_id,
+                result: Ok(()),
+            });
+        }
         let Some(before) = Instant::now().checked_sub(self.idle_after) else {
             return;
         };
@@ -1039,7 +1189,21 @@ impl Engine for HoocodeEngine {
         let Ok((thread, folder)) = self.thread_of(task_id) else {
             return Ok(());
         };
-        let Some(turn) = lock(&self.book).turns.get(task_id).cloned() else {
+        let running = {
+            let mut b = lock(&self.book);
+            let drew = b.drawing.remove(task_id).is_some();
+            let turn = b.turns.get(task_id).cloned();
+            if turn.is_none() && drew {
+                drop(b);
+                // Only its pictures were on their way: the wait ends here.
+                let _ = self.events.send(EngineEvent::Finished {
+                    task_id: task_id.to_string(),
+                    result: Err("stopped".into()),
+                });
+            }
+            turn
+        };
+        let Some(turn) = running else {
             return Ok(());
         };
         let conn = self.server(&folder)?;
@@ -1077,6 +1241,9 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                     let item = params.get("item").unwrap_or(&Value::Null);
                     if let Some(e) = describe_item(&task_id, item) {
                         send(e);
+                    }
+                    if let Some(on_its_way) = drawing(item) {
+                        lock(book).draws(&task_id, on_its_way);
                     }
                     if let Some((files, chosen)) = written(item) {
                         send(EngineEvent::Wrote {
@@ -1145,6 +1312,25 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                             return;
                         }
                         _ => {}
+                    }
+                    let (pictures, wait) = {
+                        let mut b = lock(book);
+                        let pictures = b.take_drawn(&task_id);
+                        let wait = status == "completed" && b.still_draws(&task_id, Instant::now());
+                        if !wait {
+                            b.drawing.remove(&task_id);
+                        }
+                        (pictures, wait)
+                    };
+                    if !pictures.is_empty() {
+                        send(EngineEvent::Wrote {
+                            task_id: task_id.clone(),
+                            files: pictures,
+                            chosen: false,
+                        });
+                    }
+                    if wait {
+                        return;
                     }
                     let result = match status {
                         "completed" => Ok(()),
@@ -1255,28 +1441,9 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                         .get("command")
                         .and_then(Value::as_str)
                         .unwrap_or("a command");
-                    // The command is the detail, behind Show details; the question is plain.
-                    let mut detail = format!("$ {cmd}");
-                    if let Some(cwd) = params.get("cwd").and_then(Value::as_str) {
-                        detail.push_str(&format!("\nin {cwd}"));
-                    }
-                    let question = match reason_of(&params) {
-                        Some(r) => format!("{r}: OK to run a command for this?"),
-                        None => "OK to run a command on this machine?".to_string(),
-                    };
-                    (question, detail)
+                    command_approval(&params, cmd)
                 }
-                "item/fileChange/requestApproval" => {
-                    let detail = match params.get("grantRoot").and_then(Value::as_str) {
-                        Some(root) => format!("Files under {root}"),
-                        None => format!("Files in {folder}"),
-                    };
-                    let question = match reason_of(&params) {
-                        Some(r) => format!("{r}: OK to change these files?"),
-                        None => "OK to change files in this channel's folder?".to_string(),
-                    };
-                    (question, detail)
-                }
+                "item/fileChange/requestApproval" => file_change_approval(&params, folder),
                 _ => return, // Unknown server requests are left unanswered by design: hoocode times them out.
             };
             let ask_id = {
@@ -1381,8 +1548,182 @@ fn written(item: &Value) -> Option<(Vec<Document>, bool)> {
                 .collect();
             (!files.is_empty()).then_some((files, false))
         }
+        // The Image tool's picture: hoocode saves it in the session's images folder and the
+        // finished call's text names where ("img-3 done. Saved to <path> (…)"). The host copies
+        // it into the channel folder and keeps it as a picture artefact.
+        "dynamicToolCall" if item.get("tool").and_then(Value::as_str) == Some("Image") => {
+            (item.get("status").and_then(Value::as_str) == Some("completed")
+                && item.get("success").and_then(Value::as_bool) != Some(false))
+            .then(|| {
+                let texts: Vec<&str> = item
+                    .get("contentItems")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|i| i.get("text").and_then(Value::as_str))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                texts
+                    .iter()
+                    .find_map(|t| saved_image_path(t))
+                    .map(|path| (vec![doc(path, "image".into(), String::new())], false))
+            })
+            .flatten()
+        }
+        "commandExecution" if item.get("status").and_then(Value::as_str) == Some("completed") => {
+            let cmd = str_of(item, "command");
+            let output = str_of(item, "aggregatedOutput");
+            if cmd.trim_start().starts_with("Image ")
+                && let Some(path) = saved_image_path(&output)
+            {
+                return Some((vec![doc(path, "image".into(), String::new())], false));
+            }
+            let cwd = str_of(item, "cwd");
+            let files: Vec<Document> = copied_pictures(&cmd, &cwd)
+                .into_iter()
+                .map(|p| doc(p, "image".into(), String::new()))
+                .collect();
+            (!files.is_empty()).then_some((files, false))
+        }
         _ => None,
     }
+}
+
+/// A picture that the Image tool started ("img-1 started. … It will be saved to <path>. Do other
+/// work …"): where it will be, and what it shows.
+fn drawing(item: &Value) -> Option<(String, String)> {
+    let is = |k: &str, v: &str| item.get(k).and_then(Value::as_str) == Some(v);
+    if !is("type", "dynamicToolCall") || !is("tool", "Image") || !is("status", "completed") {
+        return None;
+    }
+    let texts = item.get("contentItems").and_then(Value::as_array)?;
+    let path = texts.iter().find_map(|t| {
+        let text = t.get("text").and_then(Value::as_str)?;
+        let rest = text.split_once("It will be saved to ")?.1;
+        let path = rest.split(". Do ").next()?.trim().trim_end_matches('.');
+        (path.starts_with('/') && is_picture_name(path)).then(|| path.to_string())
+    })?;
+    let prompt = item.pointer("/arguments/prompt").and_then(Value::as_str);
+    Some((path, prompt.unwrap_or_default().to_string()))
+}
+
+/// The path in an Image tool result's "Saved to <path> (…)", when it names a picture.
+fn saved_image_path(text: &str) -> Option<String> {
+    let rest = text.split("Saved to ").nth(1)?;
+    let path = rest.split(" (").next()?.trim();
+    (path.starts_with('/') && is_picture_name(path)).then(|| path.to_string())
+}
+
+/// Whether a file name ends like a picture the Image tool saves.
+fn is_picture_name(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif"]
+        .iter()
+        .any(|e| name.ends_with(e))
+}
+
+/// The pictures a shell `cp` or `mv` in `cmd` (run in `cwd`) copied: the destination of each
+/// plain copy of a picture, one such command per line and nothing chained onto it. A copy into a
+/// folder names each picture in it by the copied file's own name.
+fn copied_pictures(cmd: &str, cwd: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in cmd.lines() {
+        let line = line.trim();
+        let Some(rest) = line
+            .strip_prefix("cp ")
+            .or_else(|| line.strip_prefix("mv "))
+            .or_else(|| line.strip_prefix("/bin/cp "))
+            .or_else(|| line.strip_prefix("/bin/mv "))
+        else {
+            continue;
+        };
+        if rest.contains([';', '|', '&', '<', '>', '`']) || rest.contains("$(") {
+            continue;
+        }
+        let Some(tokens) = shell_tokens(rest) else {
+            continue;
+        };
+        // Flags take no separate argument here, except `-t <folder>` (the destination folder).
+        let mut operands: Vec<&str> = Vec::new();
+        let mut folder: Option<&str> = None;
+        let mut tokens = tokens.iter();
+        let mut bad = false;
+        while let Some(token) = tokens.next() {
+            if token == "-t" {
+                folder = tokens.next().map(String::as_str);
+            } else if token.starts_with('-') && token.len() > 1 {
+                if token.contains('t') && !token.starts_with("--") {
+                    bad = true;
+                }
+            } else {
+                operands.push(token);
+            }
+        }
+        if bad || operands.is_empty() {
+            continue;
+        }
+        let join = |dest: &str| {
+            if dest.starts_with('/') || cwd.is_empty() {
+                dest.to_string()
+            } else {
+                format!("{}/{}", cwd.trim_end_matches('/'), dest)
+            }
+        };
+        if let Some(folder) = folder {
+            for src in operands.iter().filter(|s| is_picture_name(s)) {
+                let base = src.rsplit('/').next().unwrap_or(src);
+                out.push(join(&format!("{}/{}", folder.trim_end_matches('/'), base)));
+            }
+            continue;
+        }
+        let (sources, dest) = operands.split_at(operands.len() - 1);
+        let dest = dest[0];
+        for src in sources {
+            if !is_picture_name(src) {
+                continue;
+            }
+            let placed = if is_picture_name(dest) && sources.len() == 1 {
+                join(dest)
+            } else {
+                let base = src.rsplit('/').next().unwrap_or(src);
+                join(&format!("{}/{}", dest.trim_end_matches('/'), base))
+            };
+            if is_picture_name(&placed) {
+                out.push(placed);
+            }
+        }
+    }
+    out
+}
+
+/// A shell line split on spaces, honouring single and double quotes (no escapes inside single
+/// quotes). `None` when a quote is left open.
+fn shell_tokens(line: &str) -> Option<Vec<String>> {
+    let mut tokens = Vec::new();
+    let mut token = String::new();
+    let mut quote: Option<char> = None;
+    for c in line.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => token.push(c),
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c.is_whitespace() => {
+                if !token.is_empty() {
+                    tokens.push(std::mem::take(&mut token));
+                }
+            }
+            None => token.push(c),
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    if !token.is_empty() {
+        tokens.push(token);
+    }
+    Some(tokens)
 }
 
 /// Whether hoocode refused a session because the model has no such reasoning effort.
@@ -1396,6 +1737,171 @@ fn without_effort(mut params: Value) -> Value {
         o.remove("effort");
     }
     params
+}
+
+/// hoocode's reason for its Image tool, exactly as it sends it.
+const IMAGE_REASON: &str = "hoocode tool `Image`";
+
+/// How long a prompt, shortened for an approval's question, may be.
+const PROMPT_IN_QUESTION: usize = 120;
+
+/// A command approval's question and detail. The detail sits behind Show details (closed by
+/// default on both apps) and the question is plain. The Image tool is the exception: its
+/// reason says which tool it is, never the command text alone, and the question carries a
+/// shortened prompt so the person can decide without opening the detail.
+fn command_approval(params: &Value, cmd: &str) -> (String, String) {
+    if params.get("reason").and_then(Value::as_str) == Some(IMAGE_REASON) {
+        return image_approval(cmd);
+    }
+    let mut detail = format!("$ {cmd}");
+    if let Some(cwd) = params.get("cwd").and_then(Value::as_str) {
+        detail.push_str(&format!("\nin {cwd}"));
+    }
+    let question = match reason_of(params) {
+        Some(r) => format!("{r}: OK to run a command for this?"),
+        None => "OK to run a command on this machine?".to_string(),
+    };
+    (question, detail)
+}
+
+/// A file-change approval's question and detail. hoocode's own reason for a Write or Edit
+/// ("Allow: Write <path>") names the file: the question stays plain but names it, and the
+/// path itself is the detail. Any other reason keeps the agent's words as the question and
+/// the folder (or grant root) as the detail, as before.
+fn file_change_approval(params: &Value, folder: &str) -> (String, String) {
+    if let Some(path) = allow_path(params) {
+        return (format!("OK to change {}?", base_name(&path)), path);
+    }
+    let detail = match params.get("grantRoot").and_then(Value::as_str) {
+        Some(root) => format!("Files under {root}"),
+        None => format!("Files in {folder}"),
+    };
+    let question = match reason_of(params) {
+        Some(r) => format!("{r}: OK to change these files?"),
+        None => "OK to change files in this channel's folder?".to_string(),
+    };
+    (question, detail)
+}
+
+/// The path in an "Allow: Write <path>" / "Allow: Edit <path>" reason, if that is the
+/// reason and the path is a real one.
+fn allow_path(params: &Value) -> Option<String> {
+    let reason = params.get("reason").and_then(Value::as_str)?.trim();
+    let path = reason
+        .strip_prefix("Allow: Write ")
+        .or_else(|| reason.strip_prefix("Allow: Edit "))?
+        .trim();
+    (!path.is_empty() && path != "(unknown)").then(|| path.to_string())
+}
+
+/// A path's file name: what follows its last `/`.
+fn base_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The Image tool's approval: the command text is the detail, without the "$ " a shell
+/// command gets and without an "in <cwd>" line; the question names making or editing and
+/// shows the prompt, shortened to one line. An edit's source image is uploaded to a
+/// provider, and the question says so: the detail alone would hide it.
+fn image_approval(cmd: &str) -> (String, String) {
+    let prompt = image_prompt(cmd).filter(|p| !p.is_empty());
+    if cmd.starts_with("Image edit") {
+        let mut question = match image_source(cmd) {
+            Some((source, provider)) => {
+                let mut q = format!("OK to edit {}?", base_name(&source));
+                if let Some(provider) = provider {
+                    q.push_str(&format!(" It is uploaded to {provider}."));
+                }
+                q
+            }
+            None => "OK to edit an image?".to_string(),
+        };
+        if let Some(prompt) = prompt {
+            question.push_str(&format!(" \"{prompt}\""));
+        }
+        return (question, cmd.to_string());
+    }
+    let question = match prompt {
+        Some(prompt) => format!("OK to make an image? \"{prompt}\""),
+        None => "OK to make an image?".to_string(),
+    };
+    (question, cmd.to_string())
+}
+
+/// The source of an Image edit ("Source  <path>  (uploaded to <provider>)"), as the file
+/// and, when the line names one, the provider it is uploaded to.
+fn image_source(cmd: &str) -> Option<(String, Option<String>)> {
+    for line in cmd.lines() {
+        let Some(rest) = line.strip_prefix("Source") else {
+            continue;
+        };
+        if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let rest = rest.trim();
+        if rest.is_empty() {
+            return None;
+        }
+        return Some(match rest.rsplit_once("  (uploaded to ") {
+            Some((path, provider)) => (
+                path.trim().to_string(),
+                Some(provider.trim_end_matches(')').trim().to_string()),
+            ),
+            None => (rest.to_string(), None),
+        });
+    }
+    None
+}
+
+/// The prompt in an Image command ("Image create\nPrompt  a red kite\nModel ..."), as one
+/// line cut at about `PROMPT_IN_QUESTION` characters. Lines after it that are not another
+/// field's (Model, Shape, Source) belong to the prompt.
+fn image_prompt(cmd: &str) -> Option<String> {
+    let lines: Vec<&str> = cmd.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        let Some(rest) = line.strip_prefix("Prompt") else {
+            continue;
+        };
+        if !rest.is_empty() && !rest.starts_with(char::is_whitespace) && !rest.starts_with(':') {
+            continue;
+        }
+        let mut prompt = rest.trim().trim_start_matches(':').trim().to_string();
+        for next in &lines[i + 1..] {
+            let next = next.trim();
+            if ["Model", "Shape", "Source"]
+                .iter()
+                .any(|field| is_field_line(next, field))
+            {
+                break;
+            }
+            if !next.is_empty() {
+                if !prompt.is_empty() {
+                    prompt.push(' ');
+                }
+                prompt.push_str(next);
+            }
+        }
+        return Some(short_one_line(&prompt, PROMPT_IN_QUESTION));
+    }
+    None
+}
+
+/// Whether `line` is the field `field`'s ("Model   x/y").
+fn is_field_line(line: &str, field: &str) -> bool {
+    line.strip_prefix(field)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+}
+
+/// One line of `s`: whitespace collapsed, cut at `max` characters (by char, so a cut never
+/// splits a character) with an ellipsis when anything was left off.
+fn short_one_line(s: &str, max: usize) -> String {
+    let one = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= max {
+        return one;
+    }
+    let mut out: String = one.chars().take(max).collect();
+    out.push('…');
+    out
 }
 
 /// An approval's reason, as the agent wrote it, without a closing full stop.
@@ -1489,6 +1995,108 @@ mod tests {
             r("Save the plan and notes."),
             Some("Save the plan and notes".into())
         );
+    }
+
+    #[test]
+    fn an_image_approval_says_what_it_makes() {
+        let create = "Image create\nPrompt  a red kite\nModel   x/y\nShape   1:1";
+        let (question, detail) = super::command_approval(
+            &json!({"reason": "hoocode tool `Image`", "cwd": "/w"}),
+            create,
+        );
+        assert_eq!(question, "OK to make an image? \"a red kite\"");
+        assert_eq!(detail, create);
+
+        // hoocode's real order for an edit: Prompt, Source, Model, Shape; the source
+        // line names the provider it is uploaded to.
+        let edit = "Image edit\nPrompt  a blue kite\nSource  /w/photo.png  (uploaded to openai)\nModel   openai/x/y\nShape   1:1";
+        let (question, detail) =
+            super::command_approval(&json!({"reason": "hoocode tool `Image`"}), edit);
+        assert_eq!(
+            question,
+            "OK to edit photo.png? It is uploaded to openai. \"a blue kite\""
+        );
+        assert_eq!(detail, edit);
+
+        // An edit whose source names no provider just names the file.
+        let edit = "Image edit\nPrompt  a blue kite\nSource  /w/photo.png\nModel   x\nShape   1:1";
+        let (question, _) =
+            super::command_approval(&json!({"reason": "hoocode tool `Image`"}), edit);
+        assert_eq!(question, "OK to edit photo.png? \"a blue kite\"");
+
+        // No prompt line: the plain question, and no cwd line in the detail.
+        let (question, detail) = super::command_approval(
+            &json!({"reason": "hoocode tool `Image`", "cwd": "/w"}),
+            "Image create",
+        );
+        assert_eq!(question, "OK to make an image?");
+        assert_eq!(detail, "Image create");
+    }
+
+    #[test]
+    fn an_image_prompt_in_a_question_is_one_short_line() {
+        let long = "é".repeat(200);
+        let cmd = format!("Image create\nPrompt  {long} and\n  more\nModel   x/y");
+        let (question, _) =
+            super::command_approval(&json!({"reason": "hoocode tool `Image`"}), &cmd);
+        assert!(
+            question.starts_with("OK to make an image? \"é"),
+            "{question}"
+        );
+        assert!(question.ends_with("…\""), "{question}");
+        assert!(!question.contains('\n'));
+        // About 120 characters of prompt, cut between characters, not bytes.
+        let shown = question
+            .strip_prefix("OK to make an image? \"")
+            .and_then(|q| q.strip_suffix('"'))
+            .unwrap();
+        assert_eq!(shown.chars().count(), 121);
+    }
+
+    #[test]
+    fn a_shell_command_is_not_an_image_because_of_its_text() {
+        let cmd = "Image views\nPrompt  a red kite";
+        let (question, detail) = super::command_approval(&json!({"cwd": "/w"}), cmd);
+        assert_eq!(question, "OK to run a command on this machine?");
+        assert_eq!(detail, format!("$ {cmd}\nin /w"));
+        // Another tool's reason, and a reason from the agent, stay command wording too.
+        let (question, _) = super::command_approval(
+            &json!({"reason": "hoocode tool `Shell`"}),
+            "Image create\nPrompt  a red kite",
+        );
+        assert_eq!(question, "OK to run a command on this machine?");
+        let (question, _) = super::command_approval(
+            &json!({"reason": "Make an image"}),
+            "Image create\nPrompt  a red kite",
+        );
+        assert_eq!(question, "Make an image: OK to run a command for this?");
+    }
+
+    #[test]
+    fn a_file_change_approval_names_the_file() {
+        // hoocode's reason for a Write or an Edit is "Allow: Write <path>".
+        let (question, detail) = super::file_change_approval(
+            &json!({"reason": "Allow: Write /w/garden/hoo-config.json"}),
+            "/w/garden",
+        );
+        assert_eq!(question, "OK to change hoo-config.json?");
+        assert_eq!(detail, "/w/garden/hoo-config.json");
+        let (question, detail) = super::file_change_approval(
+            &json!({"reason": "Allow: Edit /w/garden/beds.md"}),
+            "/w/garden",
+        );
+        assert_eq!(question, "OK to change beds.md?");
+        assert_eq!(detail, "/w/garden/beds.md");
+
+        // Any other reason keeps today's wording, with the folder or grant root.
+        let (question, detail) =
+            super::file_change_approval(&json!({"reason": "Write seed-kits.md"}), "/w/garden");
+        assert_eq!(question, "Write seed-kits.md: OK to change these files?");
+        assert_eq!(detail, "Files in /w/garden");
+        let (question, detail) =
+            super::file_change_approval(&json!({"grantRoot": "/w"}), "/w/garden");
+        assert_eq!(question, "OK to change files in this channel's folder?");
+        assert_eq!(detail, "Files under /w");
     }
 
     #[test]
@@ -1806,6 +2414,154 @@ mod tests {
         assert_eq!(req["method"], "turn/steer");
         server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{"turnId":"u1"}}));
         replier.join().unwrap().1.unwrap();
+    }
+
+    #[test]
+    fn forgetting_a_turn_blocked_on_an_ask_interrupts_it() {
+        let (eng, events, servers) = engine();
+        let (mut eng, mut server) = running(eng, &events, &servers);
+        server.send(json!({"jsonrpc":"2.0","id":7,"method":"item/fileChange/requestApproval",
+            "params":{"threadId":"th1","turnId":"u1","itemId":"i2","startedAtMs":1,"reason":"Write a.md"}}));
+        let EngineEvent::Asks { ask, .. } = events.recv().unwrap() else {
+            panic!("expected an ask")
+        };
+        // Forgetting returns at once (the interrupt runs on a side thread) and asks
+        // hoocode to interrupt the blocked turn, without starting a new server.
+        eng.forget("t1");
+        assert!(servers.try_recv().is_err(), "forget started a server");
+        let req = server.next();
+        assert_eq!(req["method"], "turn/interrupt");
+        assert_eq!(req["params"]["threadId"], "th1");
+        assert_eq!(req["params"]["turnId"], "u1");
+        server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{}}));
+        // The turn's late end belongs to a forgotten thread: no event, and the ask is gone.
+        turn_ended(&mut server, "u1", "interrupted");
+        assert!(events.try_recv().is_err());
+        assert!(eng.answer("t1", &ask.id, APPROVE).is_err());
+    }
+
+    #[test]
+    fn forgetting_a_running_turn_without_an_ask_interrupts_it() {
+        let (eng, events, servers) = engine();
+        let (mut eng, mut server) = running(eng, &events, &servers);
+        // No ask is open, but the turn is live: left alone it could ask later, to a
+        // thread nobody knows any more.
+        eng.forget("t1");
+        assert!(servers.try_recv().is_err(), "forget started a server");
+        let req = server.next();
+        assert_eq!(req["method"], "turn/interrupt");
+        assert_eq!(req["params"]["threadId"], "th1");
+        assert_eq!(req["params"]["turnId"], "u1");
+        server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{}}));
+    }
+
+    #[test]
+    fn a_turn_is_not_over_before_its_pictures() {
+        let folder = std::env::temp_dir().join(format!("hoomate-draws-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (tx, events) = mpsc::channel();
+        let book = Mutex::new(Book::default());
+        lock(&book)
+            .tasks_by_thread
+            .insert("th1".into(), "t1".into());
+        let hear = |method: &str, params: Value| {
+            let mut params = params;
+            params["threadId"] = json!("th1");
+            let method = method.to_string();
+            on_incoming(&book, &tx, "/w", Incoming::Notification { method, params });
+        };
+        let starts = |turn: &str| hear("turn/started", json!({"turn": {"id": turn}}));
+        let ends = |turn: &str| {
+            let turn = json!({"id": turn, "status": "completed"});
+            hear("turn/completed", json!({ "turn": turn }));
+        };
+        let draws = |n: u32| {
+            let path = folder.join(format!("img-{n}.png"));
+            let text = format!(
+                "img-{n} started. The file does not exist yet. It will be saved to {}. Do other \
+                 work that is left, or end your turn now.",
+                path.display()
+            );
+            let item = json!({"type": "dynamicToolCall", "tool": "Image", "status": "completed",
+                "success": true, "arguments": {"action": "create", "prompt": "A red kite"},
+                "contentItems": [{"type": "inputText", "text": text}]});
+            hear("item/completed", json!({ "item": item }));
+        };
+        let heard = || -> Vec<String> {
+            let name = |d: &Document| d.path.rsplit('/').next().unwrap().to_string();
+            events
+                .try_iter()
+                .filter_map(|e| match e {
+                    EngineEvent::Wrote { files, .. } => {
+                        assert_eq!(files[0].title, "A red kite");
+                        Some(files.iter().map(name).collect::<Vec<_>>().join(" "))
+                    }
+                    EngineEvent::Finished { result, .. } => Some(format!("{result:?}")),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Two pictures: each one that comes starts a turn. The provider chose another ending.
+        starts("u1");
+        draws(1);
+        draws(2);
+        ends("u1");
+        assert!(heard().is_empty());
+        std::fs::write(folder.join("img-1.png"), "x").unwrap();
+        starts("u2");
+        ends("u2");
+        assert_eq!(heard(), ["img-1.png"]);
+        std::fs::write(folder.join("img-2.webp"), "x").unwrap();
+        starts("u3");
+        ends("u3");
+        assert_eq!(heard(), ["img-2.webp", "Ok(())"]);
+
+        // One that fails starts a turn too, and leaves no file.
+        starts("u4");
+        draws(3);
+        ends("u4");
+        assert!(heard().is_empty());
+        assert!(lock(&book).drawing.contains_key("t1"));
+        starts("u5");
+        ends("u5");
+        assert_eq!(heard(), ["Ok(())"]);
+
+        // One that never comes is given up.
+        starts("u6");
+        draws(4);
+        ends("u6");
+        let now = Instant::now();
+        assert!(lock(&book).gave_up_drawing(now).is_empty());
+        assert_eq!(lock(&book).gave_up_drawing(now + DRAWING * 2), ["t1"]);
+        assert!(lock(&book).drawing.is_empty());
+
+        // One that is there before the turn ends is part of it.
+        starts("u7");
+        draws(5);
+        std::fs::write(folder.join("img-5.png"), "x").unwrap();
+        ends("u7");
+        assert_eq!(heard(), ["img-5.png", "Ok(())"]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn forgetting_without_a_running_turn_sends_no_interrupt() {
+        let (eng, events, servers) = engine();
+        let (mut eng, mut server) = running(eng, &events, &servers);
+        turn_ended(&mut server, "u1", "completed");
+        assert!(matches!(
+            events.recv().unwrap(),
+            EngineEvent::Finished { .. }
+        ));
+        eng.forget("t1");
+        // Nothing is written to the server: read on a side thread so the test can time out.
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let req = server.next();
+            let _ = tx.send(req);
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(400)).is_err());
+        assert!(servers.try_recv().is_err(), "forget started a server");
     }
 
     #[test]
@@ -2281,6 +3037,7 @@ mod tests {
         let p = session_params(&brief, true);
         assert!(p.get("approvalPolicy").is_none() && p.get("sandbox").is_none());
         assert!(!instructions(&brief).contains("Always ask"));
+        assert!(!instructions(&brief).contains(PAGES));
     }
 
     #[test]
@@ -2291,6 +3048,8 @@ mod tests {
             ..Default::default()
         };
         assert!(instructions(&brief).contains(FINAL_ANSWER));
+        assert!(instructions(&brief).contains(PAGES));
+        assert!(instructions(&brief).contains(DECLINED));
         brief.role = Role::Coordinator;
         assert!(instructions(&brief).contains(FINAL_ANSWER_CHANNEL));
         assert!(!instructions(&brief).contains(FINAL_ANSWER));
@@ -2368,5 +3127,78 @@ mod tests {
             ("file", "notes.txt")
         );
         assert_eq!(d(json!({"type":"agentMessage","text":"  "})), None);
+    }
+
+    #[test]
+    fn a_picture_an_image_tool_made_is_written() {
+        let saved = "/home/u/.hoocode/sessions/s/images/img-3.png";
+        let item = |extra: Value| {
+            let mut v = json!({"type":"dynamicToolCall","tool":"Image","status":"completed",
+                "success":true,
+                "contentItems":[{"type":"inputText","text":format!(
+                    "img-3 done. Saved to {saved} (1024\u{d7}1024, m). Tell the user the path.")}] });
+            extra.as_object().unwrap().iter().for_each(|(k, val)| {
+                v[k] = val.clone();
+            });
+            v
+        };
+        let (files, chosen) = written(&item(json!({}))).unwrap();
+        assert!(!chosen);
+        assert_eq!(
+            files,
+            [Document {
+                path: saved.into(),
+                kind: "image".into(),
+                title: "img-3.png".into()
+            }]
+        );
+        // Another tool, a failed call and a result naming no picture are not kept.
+        assert_eq!(written(&item(json!({"tool":"WebFetch"}))), None);
+        assert_eq!(written(&item(json!({"status":"failed"}))), None);
+        assert_eq!(written(&item(json!({"success":false}))), None);
+        assert_eq!(
+            written(
+                &json!({"type":"dynamicToolCall","tool":"Image","status":"completed",
+                "contentItems":[{"type":"inputText","text":"no picture made"}]})
+            ),
+            None
+        );
+        // The same result as a command's output (an Image command line) counts too.
+        let (files, _) = written(&json!({"type":"commandExecution","status":"completed",
+            "command":"Image create\nPrompt  a kite",
+            "aggregatedOutput":format!("img-1 done. Saved to {saved} (1\u{d7}1, m)."), "cwd":"/w"}))
+        .unwrap();
+        assert_eq!(files[0].path, saved);
+    }
+
+    #[test]
+    fn a_picture_copied_in_the_shell_is_written() {
+        let paths = |v: Value| {
+            written(&v)
+                .map(|(f, chosen)| (f.into_iter().map(|d| d.path).collect::<Vec<_>>(), chosen))
+        };
+        let cmd = |command: &str, cwd: &str| json!({"type":"commandExecution","status":"completed","command":command,"cwd":cwd});
+        assert_eq!(
+            paths(cmd("cp /x/images/img-1.png kite.png", "/w/garden")),
+            Some((vec!["/w/garden/kite.png".to_string()], false))
+        );
+        assert_eq!(
+            paths(cmd("cp \"/x/my pic.png\" \"pics/\"", "/w")),
+            Some((vec!["/w/pics/my pic.png".to_string()], false))
+        );
+        assert_eq!(
+            paths(cmd("cp -t pics /x/img-1.png /x/notes.txt", "/w")),
+            Some((vec!["/w/pics/img-1.png".to_string()], false))
+        );
+        // Not a copy, chained, failed or of something that is no picture: nothing.
+        assert_eq!(paths(cmd("ls kite.png", "/w")), None);
+        assert_eq!(paths(cmd("cp a.png b.png && echo done", "/w")), None);
+        assert_eq!(paths(cmd("cp a.txt b.txt", "/w")), None);
+        assert_eq!(
+            paths(
+                json!({"type":"commandExecution","status":"failed","command":"cp a.png b.png","cwd":"/w"})
+            ),
+            None
+        );
     }
 }

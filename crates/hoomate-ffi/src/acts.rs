@@ -113,6 +113,7 @@ impl HoomateClient {
         who: WhoDecides,
         files: Vec<FileToSend>,
     ) -> Result<(), HoomateError> {
+        self.allowed(|ws| ws.cant_write(&channel_id, task_id.as_deref(), &text))?;
         self.send(ClientMessage::Ask {
             channel_id,
             text,
@@ -140,6 +141,7 @@ impl HoomateClient {
         text: String,
         files: Vec<FileToSend>,
     ) -> Result<(), HoomateError> {
+        self.allowed(|ws| ws.cant_write("", Some(&task_id), &text))?;
         self.send(ClientMessage::Reply {
             task_id,
             text,
@@ -149,6 +151,7 @@ impl HoomateClient {
 
     /// The box under an artefact: a question about it, or a change to it.
     pub fn ask_artefact(&self, artefact_id: String, text: String) -> Result<(), HoomateError> {
+        self.allowed(|ws| ws.cant_ask_about(&artefact_id, &text))?;
         self.send(ClientMessage::AskArtefact { artefact_id, text })
     }
 

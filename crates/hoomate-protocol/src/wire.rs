@@ -148,6 +148,17 @@ pub enum ClientMessage {
         /// Relative to the channel folder.
         path: String,
     },
+    /// Read a file that an open page names: a picture, a style, a script, another page. The host
+    /// answers this client only, with [`HostMessage::PageFile`]. An older host never answers.
+    ReadPageFile {
+        /// The client's own number for this request.
+        request: u64,
+        channel_id: String,
+        /// The page, as it was opened with [`ClientMessage::OpenDocument`].
+        page: String,
+        /// The file, by the path the page's address gives it.
+        file: String,
+    },
     /// Start a chat with its first message. The client makes the id (`q` and letters or digits),
     /// so it can open the chat at once.
     NewChat {
@@ -348,6 +359,13 @@ pub enum HostMessage {
         channel_id: String,
         path: String,
         reason: String,
+    },
+    /// The answer to [`ClientMessage::ReadPageFile`]. Sent to that client only.
+    PageFile {
+        request: u64,
+        /// The bytes, base64. `None`: there is no such file, or the page may not have it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data: Option<String>,
     },
     Pong,
 }

@@ -1057,7 +1057,7 @@ impl Hoomate {
     }
 
     /// A link in an agent's words: the web in the browser, a file in the viewer.
-    fn follow(
+    pub(crate) fn follow(
         &mut self,
         channel: &str,
         to: &str,

@@ -308,6 +308,7 @@ impl Host {
         self.engine(EngineCmd::Forget {
             task_id: channel_key(channel_id),
         });
+        self.drop_channel_ask(channel_id, "This channel was deleted.");
         let now = self.now();
         self.change_channel(channel_id, |c| c.deleted_at = Some(now));
         Ok(())
@@ -330,6 +331,7 @@ impl Host {
                 self.engine(EngineCmd::Forget {
                     task_id: channel_key(&id),
                 });
+                self.drop_channel_ask(&id, "This chat was archived.");
                 self.change_channel(&id, |c| c.archived = true);
             }
         }
@@ -376,6 +378,7 @@ impl Host {
                     task_id: task_id.clone(),
                 });
             }
+            self.drop_channel_ask(&c.id, "This channel was deleted.");
             self.before.remove(&c.id);
             self.store.commit(Change::Gone {
                 channels: vec![c.id],

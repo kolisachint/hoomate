@@ -12,14 +12,23 @@ next to the run) with three scripts, picked per request:
   final line. A reply gets one more line, and the restarted session's first turn waits long
   enough for the driver to stop it.
 
+- the things made (`made_things` in the driver): a request that names `<kind>-<chat|task>-<yes|no>`.
+  Each makes its kind of file, or asks for the Image tool.
+
+A second port answers the Image tool: a one-pixel picture, as OpenAI Responses sends it.
+
 Usage: mock_llm.py MOCK_PROVIDER_DIR PORT_FILE [LOG_FILE]
-The port goes to PORT_FILE once the server listens; the process runs until it is killed.
+Both ports go to PORT_FILE once the servers listen; the process runs until it is killed.
 """
 
 from __future__ import annotations
 
+import json
+import re
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -79,6 +88,84 @@ WORKER = [
     {"delay_s": 8, "text": "Starting over."},
 ]
 
+CASE = re.compile(r"\b(doc|page|chart|image|pair|pick)-(chat|task)-(yes|no)")
+
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+
+
+def call(n: int, name: str, **arguments: Any) -> dict[str, Any]:
+    return {"id": f"call_{n}", "name": name, "arguments": arguments}
+
+
+def made(kind: str, n: str) -> list[dict[str, Any]]:
+    """The turns that make `kind` under the name `n`."""
+    end = [{"text": f"That is {n}."}] * 3
+    if kind == "page":
+        page = f"""<!doctype html><title>{n}</title><link rel="stylesheet" href="{n}.css">
+<h1>Packing</h1><ul id="list"></ul><a href="{n}-more.html">More</a><script src="./{n}.js"></script>"""
+        files = {
+            f"{n}.css": "li { padding: 4px }",
+            f"{n}.js": "document.getElementById('list').innerHTML = '<li>Boots</li>'",
+            f"{n}-more.html": f'<!doctype html><title>More</title><a href="{n}.html">Back</a>',
+            f"{n}.html": page,
+        }
+        return [{"tool_calls": [call(i, "Write", path=p, content=c)]} for i, (p, c) in enumerate(files.items())] + end
+    if kind == "chart":
+        svg = '<svg xmlns="http://www.w3.org/2000/svg"/>'
+        script = f"open('{n}.svg', 'w').write('{svg}')\n"
+        return [
+            {"tool_calls": [call(0, "Write", path=f"{n}.py", content=script)]},
+            {"tool_calls": [call(1, "Shell", command=f"python3 {n}.py")]},
+        ] + end
+    if kind in ("image", "pair"):
+        names = [n] if kind == "image" else [f"{n}-kite", f"{n}-boat"]
+        images = [call(i, "Image", action="create", prompt=f"A picture for {x}") for i, x in enumerate(names)]
+        # The picture is in the session's folder: a copy gives it its name.
+        folder = '"$HOME/.hoocode"/sessions/*"$(basename "$PWD")"--/*/images'
+        copy = "sleep 1; " + "; ".join(f"cp {folder}/img-{i + 1}.png {x}.png" for i, x in enumerate(names))
+        # One picture alone is left where the tool saved it: hoomate finds it there.
+        copies = [{"tool_calls": [call(9, "Shell", command=copy)]}] if kind == "pair" else []
+        return [{"tool_calls": images}, {"text": "The picture is on its way."}] + copies + end
+    tips = {"tool_calls": [call(1, "Write", path=f"{n}.md", content="# Tips\n\n- Start early\n")]}
+    if kind == "pick":
+        question = {
+            "question": "Tips for what?",
+            "options": [{"label": "Sun", "description": "Hot days"}, {"label": "Rain", "description": "Wet days"}],
+        }
+        return [{"tool_calls": [call(0, "AskUserQuestion", questions=[question])]}, tips] + end
+    return [tips] + end
+
+
+class Images(BaseHTTPRequestHandler):
+    """Answers every image request with one small picture."""
+
+    def log_message(self, *args: Any) -> None:
+        pass
+
+    def do_POST(self) -> None:  # noqa: N802
+        self.rfile.read(int(self.headers.get("content-length") or 0))
+        # As in life, the picture comes after the turn that asked for it.
+        time.sleep(3)
+        item = {
+            "type": "image_generation_call",
+            "id": "ig_1",
+            "status": "completed",
+            "result": PNG,
+            "output_format": "png",
+            "size": "1024x1024",
+        }
+        usage = {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+        events = [
+            {"type": "response.created", "response": {"id": "r", "status": "in_progress"}},
+            {"type": "response.output_item.done", "item": item},
+            {"type": "response.completed", "response": {"id": "r", "status": "completed", "usage": usage}},
+        ]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for e in events:
+            self.wfile.write(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode())
+
 
 def main() -> int:
     if len(sys.argv) < 3:
@@ -98,6 +185,10 @@ def main() -> int:
                     return "channel"
                 if "day bag" in text:
                     return "chat"
+                if case := CASE.search(text):
+                    if case[0] not in self.routes:
+                        self.routes[case[0]] = Route(case[0], made(case[1], case[0]))
+                    return case[0]
             return "worker"
 
     log = sys.argv[3] if len(sys.argv) > 3 else None
@@ -107,7 +198,9 @@ def main() -> int:
         default="worker",
     )
     port = provider.start()
-    Path(sys.argv[2]).write_text(str(port), encoding="utf-8")
+    images = ThreadingHTTPServer(("127.0.0.1", 0), Images)
+    threading.Thread(target=images.serve_forever, daemon=True).start()
+    Path(sys.argv[2]).write_text(f"{port} {images.server_address[1]}", encoding="utf-8")
     try:
         while True:
             time.sleep(1)

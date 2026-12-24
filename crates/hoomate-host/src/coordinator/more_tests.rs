@@ -566,6 +566,33 @@ fn a_task_takes_the_place_of_the_words_that_started_it() {
 // ---- artefacts --------------------------------------------------------------------------------
 
 #[test]
+fn asking_about_a_chat_artefact_during_its_approval_is_refused() {
+    let mut d = Desk::new("artefact-chat-approval");
+    let _ = d.chat("q1", "Draw a kite");
+    d.writes("q1", &channel_key("q1"), "kite.md", "# Kite", false);
+    d.answer("q1", "Here it is.");
+    let a = d.h.store.ws.artefacts[0].clone();
+    assert_eq!(a.task_id, None);
+    // The chat's agent is now waiting on an approval.
+    d.h.engine_event(EngineEvent::Asks {
+        task_id: channel_key("q1"),
+        ask: approval("a1"),
+    });
+    let before = feed(&d.h, "q1").len();
+    let reason = d.refused(ClientMessage::AskArtefact {
+        artefact_id: a.id.clone(),
+        text: "make it blue".into(),
+    });
+    assert_eq!(
+        reason,
+        "This chat is waiting for your approval. Answer it first, then reply."
+    );
+    assert_eq!(feed(&d.h, "q1").len(), before);
+    assert!(d.ch("q1").ask.is_some());
+    assert!(d.eng.try_recv().is_err());
+}
+
+#[test]
 fn a_result_is_new_until_it_is_seen() {
     let mut d = Desk::new("seen");
     let c = d.channel("Garden");
@@ -881,4 +908,84 @@ fn state_from_before_artefacts_is_brought_up_to_date() {
     );
     assert_eq!(d.remembers(&c), ["What is on?", "Plan it", "Plan it again"]);
     assert!(d.task("Plan it").seen, "old results are not news");
+}
+
+#[test]
+fn a_made_picture_is_kept_once_under_a_name_that_says_what_it_shows() {
+    let mut r = Desk::new("made-picture");
+    r.chat("qa", "Draw a kite and a boat");
+    let images = PathBuf::from(&r.ch("qa").folder).with_extension("images");
+    std::fs::create_dir_all(&images).unwrap();
+    // The agent copied the boat into the folder itself. (The disk's clock ticks more slowly than
+    // the one that notes when a turn began.)
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(r.path("qa", "boat.png"), b"\x89PNG\r\n\x1a\nboat").unwrap();
+    for (n, title) in [(1, "a red kite over a green hill at dawn"), (2, "a boat")] {
+        let path = images.join(format!("img-{n}.png"));
+        let what = if n == 1 { "kite" } else { "boat" };
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend(what.as_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        r.h.engine_event(EngineEvent::Wrote {
+            task_id: channel_key("qa"),
+            files: vec![Document {
+                path: path.to_string_lossy().into_owned(),
+                kind: "image".into(),
+                title: title.into(),
+            }],
+            chosen: false,
+        });
+    }
+    r.writes("qa", &channel_key("qa"), "notes.md", "x", true);
+    r.answer("qa", "Here they are.");
+    let mut paths: Vec<&str> =
+        r.h.store
+            .ws
+            .artefacts
+            .iter()
+            .map(|a| a.path.as_str())
+            .collect();
+    paths.sort();
+    assert_eq!(
+        paths,
+        [
+            "attachments/a-red-kite-over-a-green.png",
+            "boat.png",
+            "notes.md"
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&images);
+}
+
+#[test]
+fn code_behind_a_result_is_no_result() {
+    let mut r = Desk::new("code-behind");
+    let made = |r: &mut Desk, id: &str| -> Vec<String> {
+        let list = r.h.store.ws.artefacts.iter();
+        let mut paths: Vec<String> = list
+            .filter(|a| a.channel_id == id)
+            .map(|a| a.path.clone())
+            .collect();
+        paths.sort();
+        paths
+    };
+    // hoocode lists every file that Write made. A script then drew the chart, and the Image tool
+    // made a picture that only its own step names.
+    r.chat("qa", "Draw a chart");
+    let key = channel_key("qa");
+    r.writes("qa", &key, "kite.png", "\u{89}PNG", false);
+    for name in ["chart.py", "chart.css", "page.html"] {
+        r.writes("qa", &key, name, "x", true);
+    }
+    // The disk's clock ticks more slowly than the one that notes when a turn began.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(r.path("qa", "chart.svg"), "<svg/>").unwrap();
+    r.answer("qa", "Here is the chart.");
+    assert_eq!(made(&mut r, "qa"), ["chart.svg", "kite.png", "page.html"]);
+
+    // Code alone is what was asked for.
+    r.chat("qb", "Write a script");
+    r.writes("qb", &channel_key("qb"), "tidy.py", "x", true);
+    r.answer("qb", "Here is the script.");
+    assert_eq!(made(&mut r, "qb"), ["tidy.py"]);
 }

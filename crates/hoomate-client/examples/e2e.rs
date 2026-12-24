@@ -10,7 +10,8 @@
 //! It goes through the app's surface as a person would: groups and channels made, edited and
 //! moved; an ask in a channel that the channel agent turns into a task; the task's plan, its
 //! approval and its result; a rename, a reply from the channel, close, reopen, restart and stop;
-//! archive and restore. It prints one PASS or FAIL line per step, then the channel's feed and the
+//! archive and restore. Then every kind of artefact (a document, a page with its files, a chart from
+//! a script, pictures) and a question, from tasks and from chats, approved and declined. It prints one PASS or FAIL line per step, then the channel's feed and the
 //! task's checklist as the person would read them, and exits non-zero when a step failed.
 
 use std::sync::{Arc, Mutex};
@@ -958,6 +959,7 @@ fn scenario(run: &mut Run) {
         });
     run.record("archive and restore an empty group", r, |()| String::new());
     context_and_chats(run, &ch.id, &tid);
+    made_things(run, &g1.id);
 
     // ---- no session ids where the person reads ----------------------------------------------
     let r = run.client.with_workspace(|ws| {
@@ -1202,4 +1204,420 @@ fn context_and_chats(run: &mut Run, channel: &str, task: &str) {
             })
         });
     run.record("make a schedule and remove it", r, |()| String::new());
+}
+
+/// One thing asked for: made by a task or in a chat, with every approval approved or declined.
+/// Its name is in the file's name, which is also how the scripted model tells the cases apart.
+struct Case {
+    kind: &'static str,
+    chat: bool,
+    yes: bool,
+}
+
+/// A case that was asked and is on its way.
+struct Asked {
+    case: Case,
+    name: String,
+    channel: String,
+    task: Option<String>,
+    start: Instant,
+    asks: Vec<(AskKind, String)>,
+    /// The ask that was answered last: it is not answered twice.
+    last: String,
+    /// When that was.
+    moved: Instant,
+}
+
+impl Asked {
+    /// Where it stands, for a run that stopped.
+    fn stands(&self, ws: &Workspace) -> String {
+        let place = match &self.task {
+            Some(id) => Place::Task(id.clone()),
+            None => Place::Channel(self.channel.clone()),
+        };
+        let state = self.task.as_ref().and_then(|id| ws.task(id));
+        let said = ws.messages(&place);
+        let last: Vec<String> = said
+            .iter()
+            .rev()
+            .take(3)
+            .map(|m| {
+                format!(
+                    "{:?}: {}",
+                    m.author,
+                    m.text.chars().take(160).collect::<String>()
+                )
+            })
+            .collect();
+        format!("state {:?}, newest first {last:?}", state.map(|t| t.state))
+    }
+
+    /// Its artefacts, by path.
+    fn made(&self, ws: &Workspace) -> Vec<String> {
+        ws.artefacts
+            .iter()
+            .filter(|x| x.channel_id == self.channel && x.removed_at.is_none())
+            .map(|x| x.path.clone())
+            .collect()
+    }
+
+    /// The endings of the wanted files that are not among `made`.
+    fn missing(&self, made: &[String]) -> Vec<&'static str> {
+        let wants = self.case.wants().iter().copied();
+        wants
+            .filter(|end| {
+                // hoomate names a lone picture after what it shows.
+                let name = match self.case.kind {
+                    "image" => end.to_string(),
+                    _ => format!("{}{end}", self.name),
+                };
+                !made.iter().any(|p| p.ends_with(&name))
+            })
+            .collect()
+    }
+}
+
+impl Case {
+    fn name(&self) -> String {
+        format!(
+            "{}-{}-{}",
+            self.kind,
+            if self.chat { "chat" } else { "task" },
+            if self.yes { "yes" } else { "no" }
+        )
+    }
+
+    fn words(&self) -> String {
+        let n = self.name();
+        match self.kind {
+            "doc" => format!("Write five short tips for a day in the hills into {n}.md."),
+            "page" => format!(
+                "Make a small web page {n}.html on packing for the hills, with a checklist that can \
+                 be ticked. Put its style in {n}.css and its script in {n}.js beside it, and link \
+                 it to a second page {n}-more.html with three more tips."
+            ),
+            "chart" => format!(
+                "Write a Python script {n}.py that uses only the standard library and writes a \
+                 small bar chart of four mountain heights to {n}.svg. Run it with python3."
+            ),
+            "image" => format!(
+                "Use the Image tool once to make a simple picture of a mountain hut ({n}). If you \
+                 may not make it, just say so."
+            ),
+            "pair" => format!(
+                "Use the Image tool twice in the same step, for two pictures: a red kite and a blue \
+                 boat. Keep them here as {n}-kite.png and {n}-boat.png. If you may not make one, \
+                 just say so."
+            ),
+            _ => format!(
+                "Ask me first, with your question tool and two options, whether I'd like tips for \
+                 sun or for rain. Then write three tips for what I chose into {n}.md."
+            ),
+        }
+    }
+
+    /// Endings of the files it must leave when everything was approved.
+    fn wants(&self) -> &'static [&'static str] {
+        match self.kind {
+            "page" => &[".html", "-more.html"],
+            "chart" => &[".svg"],
+            "image" => &[".png"],
+            "pair" => &["-kite.png", "-boat.png"],
+            _ => &[".md"],
+        }
+    }
+}
+
+/// Every kind of artefact, from a task and from a chat, approved and declined. They run side by
+/// side: the host lets four tasks work at once, and three chats are kept going here.
+fn made_things(run: &mut Run, group: &str) {
+    let mut settings = run.client.workspace().settings;
+    settings.approvals.ask = AskWhen::Always;
+    let want = settings.clone();
+    let r = run
+        .send(ClientMessage::SetSettings { settings })
+        .and_then(|()| run.wait("the settings", |ws| (ws.settings == want).then_some(())));
+    run.record("set approvals to ask every time", r, |_| String::new());
+
+    let mut left = Vec::new();
+    for kind in ["doc", "page", "chart", "image", "pair", "pick"] {
+        for chat in [true, false] {
+            for yes in [true, false] {
+                left.push(Case { kind, chat, yes });
+            }
+        }
+    }
+    let mut going: Vec<Asked> = Vec::new();
+    while !left.is_empty() || !going.is_empty() {
+        // Four tasks and three chats at a time.
+        while let Some(i) = left.iter().position(|c| {
+            let same = going.iter().filter(|a| a.case.chat == c.chat).count();
+            same < if c.chat { 3 } else { 4 }
+        }) {
+            let case = left.remove(i);
+            let name = case.name();
+            match ask_for(run, group, &case) {
+                Ok((channel, task)) => going.push(Asked {
+                    case,
+                    name,
+                    channel,
+                    task,
+                    start: Instant::now(),
+                    asks: Vec::new(),
+                    last: String::new(),
+                    moved: Instant::now(),
+                }),
+                Err(e) => {
+                    run.record::<()>(&format!("make {name}"), Err(e), |_| String::new());
+                }
+            }
+        }
+        let mut i = 0;
+        while i < going.len() {
+            match go_on(run, &mut going[i]) {
+                None => i += 1,
+                Some(r) => {
+                    let a = going.remove(i);
+                    let r = r.and_then(|()| check_made(run, &a));
+                    let took = a.start.elapsed().as_secs();
+                    run.record(&format!("make {}", a.name), r, |d| {
+                        format!("{d} ({took} s)")
+                    });
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Asks for a case in a chat, or as a task in a channel of its own. The channel, and the task.
+fn ask_for(run: &Run, group: &str, case: &Case) -> Step<(String, Option<String>)> {
+    let name = case.name();
+    if case.chat {
+        let chat_id = format!("q{}", name.replace('-', ""));
+        run.send(ClientMessage::NewChat {
+            chat_id: chat_id.clone(),
+            text: case.words(),
+            attachments: Vec::new(),
+        })?;
+        run.wait("the chat", |ws| ws.channel(&chat_id).map(|_| ()))?;
+        return Ok((chat_id, None));
+    }
+    run.send(ClientMessage::AddChannel {
+        group: String::new(),
+        name: name.clone(),
+        folder: None,
+        emoji: String::new(),
+        description: String::new(),
+        group_emoji: String::new(),
+        group_id: Some(group.into()),
+    })?;
+    let id = run.wait("the channel", |ws| {
+        let c = ws.channels.iter().find(|c| c.name == name)?;
+        Some(c.id.clone())
+    })?;
+    run.send(ClientMessage::Ask {
+        channel_id: id.clone(),
+        text: case.words(),
+        task_id: None,
+        mode: AskMode::Task,
+        attachments: Vec::new(),
+    })?;
+    let task = run.wait("the task", |ws| {
+        ws.tasks_in(&id).next().map(|t| t.id.clone())
+    })?;
+    Ok((id, Some(task)))
+}
+
+/// Answers what the case asks. `None` while it goes on; its end otherwise.
+fn go_on(run: &Run, a: &mut Asked) -> Option<Step<()>> {
+    if let Some(r) = lock(&run.heard).refused.pop() {
+        return Some(Err(format!("the host refused: {r}")));
+    }
+    if a.start.elapsed() > run.patience * 2 {
+        return Some(Err(format!(
+            "timed out; answered {:?}, the last {} s before the end; {}",
+            a.asks,
+            a.moved.elapsed().as_secs(),
+            run.client.with_workspace(|ws| a.stands(ws))
+        )));
+    }
+    let (ask, over) = run.client.with_workspace(|ws| match &a.task {
+        Some(id) => match ws.task(id) {
+            Some(t) if t.state == TaskState::Stopped => {
+                let why = t.failure.clone().unwrap_or_default();
+                (None, Some(Err(format!("the task stopped: {why}"))))
+            }
+            Some(t) => (
+                t.ask.clone(),
+                (t.state == TaskState::Done).then_some(Ok(())),
+            ),
+            None => (None, Some(Err("the task is gone".into()))),
+        },
+        None => {
+            let said = ws.messages(&Place::Channel(a.channel.clone()));
+            let ended = said
+                .iter()
+                .any(|m| m.author == Author::Coordinator && !m.step && !m.text.is_empty());
+            let ask = ws.channel(&a.channel).and_then(|c| c.ask.clone());
+            // A picture comes after the chat's first words.
+            let there = !a.case.yes || a.missing(&a.made(ws)).is_empty();
+            (ask, (ended && there).then_some(Ok(())))
+        }
+    });
+    let Some(ask) = ask else {
+        // A model may ask in its words, though it was told to use its tool: so is the answer.
+        if a.case.kind == "pick" && a.asks.is_empty() && a.task.is_none() {
+            let asked = run.client.with_workspace(|ws| {
+                let said = ws.messages(&Place::Channel(a.channel.clone()));
+                let last = said.last()?;
+                (last.author == Author::Coordinator && !last.step && last.text.contains('?'))
+                    .then(|| last.text.clone())
+            });
+            if let Some(words) = asked.filter(|_| a.moved.elapsed() > Duration::from_secs(20)) {
+                a.asks.push((AskKind::Input, words));
+                a.moved = Instant::now();
+                let sent = run.send(ClientMessage::Ask {
+                    channel_id: a.channel.clone(),
+                    text: "The first one, please.".into(),
+                    task_id: None,
+                    mode: AskMode::Answer,
+                    attachments: Vec::new(),
+                });
+                return sent.err().map(Err);
+            }
+            // A person is still to be asked.
+            return over.filter(Result::is_err);
+        }
+        return over;
+    };
+    if ask.id == a.last {
+        return None;
+    }
+    // The person finds it on Home, wherever it was asked.
+    let on_home = run.client.with_workspace(|ws| {
+        board::turns(ws, now())
+            .iter()
+            .any(|t| t.ask_id.as_deref() == Some(ask.id.as_str()))
+    });
+    if !on_home {
+        return Some(Err(format!("\"{}\" is not on Home", ask.question)));
+    }
+    let option_id = match ask.kind {
+        AskKind::Approval if a.case.yes => "approve".to_string(),
+        AskKind::Approval => "decline".to_string(),
+        _ => match ask.options.first() {
+            Some(o) => o.id.clone(),
+            None => return Some(Err(format!("\"{}\" has no options", ask.question))),
+        },
+    };
+    a.asks.push((ask.kind, ask.question.clone()));
+    a.last = ask.id.clone();
+    a.moved = Instant::now();
+    let sent = run.send(match &a.task {
+        Some(id) => ClientMessage::Answer {
+            task_id: id.clone(),
+            ask_id: ask.id,
+            option_id,
+        },
+        None => ClientMessage::AnswerChannel {
+            channel_id: a.channel.clone(),
+            ask_id: ask.id,
+            option_id,
+        },
+    });
+    sent.err().map(Err)
+}
+
+/// What a finished case left: its artefacts when it was approved, and that each opens as the
+/// phone opens it. Declined, it may leave none, and nothing may wait any more.
+fn check_made(run: &Run, a: &Asked) -> Step<String> {
+    let approvals = a
+        .asks
+        .iter()
+        .filter(|(k, _)| *k == AskKind::Approval)
+        .count();
+    let asked = format!("{} asked", a.asks.len());
+    let pictures = matches!(a.case.kind, "image" | "pair");
+    if a.case.kind == "pick" && !a.asks.iter().any(|(k, _)| *k != AskKind::Approval) {
+        return Err(format!("it asked no question: {:?}", a.asks));
+    }
+    if pictures && approvals == 0 {
+        return Err("a picture was made, or left out, with no approval".into());
+    }
+    if !a.case.yes {
+        let made = run.client.with_workspace(|ws| a.made(ws));
+        let picture = made.iter().find(|p| p.ends_with(".png"));
+        if let (true, Some(p)) = (pictures, picture) {
+            return Err(format!("{p} was made though it was declined"));
+        }
+        return Ok(format!("{asked}, {} made", made.len()));
+    }
+    let start = Instant::now();
+    let made = loop {
+        let made = run.client.with_workspace(|ws| a.made(ws));
+        if a.missing(&made).is_empty() {
+            break made;
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            return Err(format!(
+                "no {:?} among the artefacts {made:?}",
+                a.missing(&made)
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let shown = made.iter().filter(|p| p.ends_with(".png")).count();
+    if pictures && shown != a.case.wants().len() {
+        return Err(format!("not each picture once: {made:?}"));
+    }
+    for path in &made {
+        lock(&run.heard).documents.clear();
+        run.send(ClientMessage::OpenDocument {
+            channel_id: a.channel.clone(),
+            path: path.clone(),
+        })?;
+        let start = Instant::now();
+        let text = loop {
+            if let Some((_, got)) = lock(&run.heard).documents.pop() {
+                break got.map_err(|e| format!("{path} does not open: {e}"))?;
+            }
+            if start.elapsed() > Duration::from_secs(10) {
+                return Err(format!("the host did not send {path}"));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        if path.ends_with(".html") {
+            page_files(run, a, path, &text)?;
+        }
+    }
+    Ok(format!("{asked}, made {}", made.join(", ")))
+}
+
+/// Each file that a page names comes as the phone asks for it, and none is on the internet.
+fn page_files(run: &Run, a: &Asked, page: &str, html: &str) -> Step<()> {
+    let folder = page.rsplit_once('/').map_or("", |(f, _)| f);
+    for tag in html.split('<').skip(1) {
+        let tag = tag.split('>').next().unwrap_or_default();
+        let link = tag.starts_with("a ");
+        for name in ["src=\"", "href=\""] {
+            let Some((_, rest)) = tag.split_once(name) else {
+                continue;
+            };
+            let url = rest.split('"').next().unwrap_or_default();
+            let file = url.split(['#', '?']).next().unwrap_or_default();
+            if file.is_empty() || url.starts_with("data:") || (link && url.contains(':')) {
+                continue;
+            }
+            if url.contains("//") {
+                return Err(format!("{page} loads {url} from the internet"));
+            }
+            let path = format!("{folder}/{}", file.trim_start_matches("./"));
+            let path = path.trim_start_matches('/');
+            if run.client.page_file(&a.channel, page, path).is_none() {
+                return Err(format!("{page} does not get its {file}"));
+            }
+        }
+    }
+    Ok(())
 }

@@ -56,6 +56,7 @@ struct ChannelView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 6)
+                .makesRoom(feed: true)
             }
             .scrollDismissesKeyboard(.interactively)
             .onAppear { reader.scrollTo("end", anchor: .bottom) }
@@ -188,11 +189,7 @@ struct FeedRow: View {
     }
 
     private func open(_ file: SentFile) {
-        if let id = store.read(nil, { $0.artefactAt(channelId: channelId, path: file.path) }) {
-            nav.open(.artefact(id))
-        } else {
-            nav.open(.file(channel: channelId, path: file.path))
-        }
+        nav.openFile(file.path, channel: channelId, store: store)
     }
 
     private func say(

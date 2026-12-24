@@ -29,7 +29,8 @@ use std::sync::mpsc::Sender;
 use hoomate_core::when::Zone;
 use hoomate_core::{attach, context};
 use hoomate_engine::{
-    ANSWER_ONLY, ASK_FIRST, DECLINE, EngineEvent, Role, TaskBrief, channel_key, channel_of, tools,
+    ANSWER_ONLY, APPROVE_TASK, ASK_FIRST, DECLINE, EngineEvent, Role, TaskBrief, channel_key,
+    channel_of, tools,
 };
 use hoomate_protocol::{
     Ask, AskKind, AskMode, Attachment, Author, Change, Channel, ClientMessage, ContextKind,
@@ -132,7 +133,9 @@ impl Default for Origin<'_> {
 
 #[derive(Default)]
 struct Made {
+    /// hoocode's list at the end of the turn, with titles.
     chosen: Vec<Document>,
+    /// What each step said it wrote: the Image tool's pictures and the shell's copies too.
     wrote: Vec<Document>,
 }
 
@@ -160,6 +163,11 @@ pub struct Host {
     /// task id -> files it made since its last result: the ones hoocode named as results, else
     /// the ones it wrote.
     written: HashMap<String, Made>,
+    /// task or channel key -> when its running turn began, by the disk's clock.
+    began: HashMap<String, std::time::SystemTime>,
+    /// task or channel key -> what its agent asks while another question is open. One shows at a
+    /// time; the next one follows its answer.
+    asks_next: HashMap<String, VecDeque<Ask>>,
     /// The turn each task's last plan came from, so a plan from a new turn keeps the old one.
     plan_turns: HashMap<String, String>,
     /// channel id -> the person's message its agent answers now.
@@ -195,6 +203,8 @@ impl Host {
             cards: HashMap::new(),
             restarting: Default::default(),
             written: HashMap::new(),
+            began: HashMap::new(),
+            asks_next: HashMap::new(),
             plan_turns: HashMap::new(),
             asked: HashMap::new(),
             offered: Default::default(),
@@ -630,6 +640,22 @@ impl Host {
         }
     }
 
+    /// Drops a channel's open ask and settles its item: the session behind it is going
+    /// (forgotten, archived, deleted…), so the ask can no longer be answered and must not
+    /// stay open, locking the person's typing behind a dead question.
+    pub(crate) fn drop_channel_ask(&mut self, channel_id: &str, settled: &str) {
+        if !self
+            .store
+            .ws
+            .channel(channel_id)
+            .is_some_and(|c| c.ask.is_some())
+        {
+            return;
+        }
+        self.change_channel(channel_id, |c| c.ask = None);
+        self.settle(&Place::Channel(channel_id.into()), None, settled);
+    }
+
     /// Settles the newest open item in `place` that belongs to `task_id` (or to no task: the
     /// channel agent's own question), in place: same message, `settled` set.
     fn settle(&mut self, place: &Place, task_id: Option<&str>, how: &str) {
@@ -679,7 +705,20 @@ impl Host {
         }
     }
 
-    pub(crate) fn engine(&self, cmd: EngineCmd) {
+    pub(crate) fn engine(&mut self, cmd: EngineCmd) {
+        match &cmd {
+            EngineCmd::Turn(brief) => {
+                self.began
+                    .entry(brief.task_id.clone())
+                    .or_insert_with(std::time::SystemTime::now);
+            }
+            // The turn ends, and what it asked can't be answered any more.
+            EngineCmd::Stop { task_id } | EngineCmd::Forget { task_id } => {
+                self.asks_next.remove(task_id);
+                self.began.remove(task_id);
+            }
+            _ => {}
+        }
         let _ = self.engine.send(cmd);
     }
 
@@ -804,10 +843,15 @@ impl Host {
                 task_id: None,
                 mode,
                 attachments,
-            } => match self.save_files(&channel_id, &attachments) {
-                Ok(files) => self.ask(&channel_id, &text, mode, &files, None),
-                Err(reason) => return Some(HostMessage::Refused { reason }),
-            },
+            } => {
+                if let Some(reason) = self.store.ws.cant_write(&channel_id, None, &text) {
+                    return Some(HostMessage::Refused { reason });
+                }
+                match self.save_files(&channel_id, &attachments) {
+                    Ok(files) => self.ask(&channel_id, &text, mode, &files, None),
+                    Err(reason) => return Some(HostMessage::Refused { reason }),
+                }
+            }
             ClientMessage::Ask {
                 text,
                 task_id: Some(task_id),
@@ -817,13 +861,8 @@ impl Host {
                 // Reply on a task's item in the channel: the words show there, "↳ to" the
                 // task, and go on to its agent.
                 let t = self.task(&task_id)?;
-                if t.ask.as_ref().is_some_and(|a| a.kind == AskKind::Approval) {
-                    return Some(HostMessage::Refused {
-                        reason: format!(
-                            "{} is waiting for your approval. Answer it first, then reply.",
-                            t.title
-                        ),
-                    });
+                if let Some(reason) = self.store.ws.cant_write("", Some(&task_id), &text) {
+                    return Some(HostMessage::Refused { reason });
                 }
                 match self.save_files(&t.channel_id, &attachments) {
                     Ok(files) => {
@@ -846,6 +885,9 @@ impl Host {
                 text,
                 attachments,
             } => {
+                if let Some(reason) = self.store.ws.cant_write("", Some(&task_id), &text) {
+                    return Some(HostMessage::Refused { reason });
+                }
                 let channel_id = self
                     .task(&task_id)
                     .map(|t| t.channel_id)
@@ -944,7 +986,8 @@ impl Host {
             // The connection answers these itself (a document goes to one client only).
             ClientMessage::Hello { .. }
             | ClientMessage::Ping
-            | ClientMessage::OpenDocument { .. } => {}
+            | ClientMessage::OpenDocument { .. }
+            | ClientMessage::ReadPageFile { .. } => {}
         }
         None
     }
@@ -969,6 +1012,17 @@ impl Host {
             if let Err(why) = self.start_fresh(channel_id) {
                 self.say(Place::Channel(channel.id), Author::Activity, &why, None);
             }
+            return;
+        }
+        // A chat's approval needs its buttons: words typed meanwhile go nowhere. Client
+        // routes refuse them before anything is posted; this keeps any other caller
+        // (a note on an artefact goes through its own refusal) from posting into the void.
+        if channel.chat
+            && channel
+                .ask
+                .as_ref()
+                .is_some_and(|a| a.kind == AskKind::Approval)
+        {
             return;
         }
         let place = Place::Channel(channel.id.clone());
@@ -1013,6 +1067,7 @@ impl Host {
                 ask_id: ask.id,
                 text: attach::with_note(text, files),
             });
+            self.ask_next(&channel_key(&channel.id));
             return;
         }
         let title = if text.is_empty() {
@@ -1230,6 +1285,7 @@ impl Host {
                 ask_id: a.id,
                 text: words.clone(),
             });
+            self.ask_next(task_id);
             return;
         }
         let was = t.state;
@@ -1275,7 +1331,7 @@ impl Host {
         let Some(option) = ask.options.iter().find(|o| o.id == option_id) else {
             return;
         };
-        let chose = chose(&ask, option);
+        let chose = chose(&ask, option, false);
         self.activity(task_id, &chose);
         self.settle_task_item(&t, &chose);
         t.ask = None;
@@ -1286,6 +1342,7 @@ impl Host {
             ask_id: ask_id.into(),
             option_id: option_id.into(),
         });
+        self.ask_next(task_id);
     }
 
     fn answer_channel(&mut self, channel_id: &str, ask_id: &str, option_id: &str) {
@@ -1298,7 +1355,7 @@ impl Host {
         let Some(option) = ask.options.iter().find(|o| o.id == option_id) else {
             return;
         };
-        let chose = chose(&ask, option);
+        let chose = chose(&ask, option, channel.chat);
         let id = channel.id.clone();
         self.change_channel(&id, |c| c.ask = None);
         self.settle(&Place::Channel(id.clone()), None, &chose);
@@ -1307,6 +1364,7 @@ impl Host {
             ask_id: ask_id.into(),
             option_id: option_id.into(),
         });
+        self.ask_next(&channel_key(&id));
     }
 
     fn stop(&mut self, task_id: &str, note: &str) -> bool {
@@ -1545,11 +1603,16 @@ impl Host {
                 if let Some(t) = self.task(&task_id)
                     && t.state != TaskState::Done
                 {
+                    if t.ask.is_some() {
+                        self.asks_next.entry(task_id).or_default().push_back(ask);
+                        return;
+                    }
                     self.waits(t, ask);
                     self.pump();
                 }
             }
             EngineEvent::AskSettled { task_id, ask_id } => {
+                self.not_asked(&task_id, &ask_id);
                 if let Some(mut t) = self.task(&task_id)
                     && t.ask.as_ref().is_some_and(|a| a.id == ask_id)
                 {
@@ -1557,10 +1620,13 @@ impl Host {
                     t.state = TaskState::Working;
                     self.settle_task_item(&t, "Settled.");
                     self.put(t);
+                    self.ask_next(&task_id);
                 }
             }
             EngineEvent::Finished { task_id, result } => {
+                self.asks_next.remove(&task_id);
                 self.finished(&task_id, result);
+                self.began.remove(&task_id);
                 self.pump();
             }
         }
@@ -1583,15 +1649,10 @@ impl Host {
 
     /// The files a chat's turn made go under its last words.
     fn chat_made(&mut self, channel: &Channel) {
-        let Some(made) = self.written.remove(&channel_key(&channel.id)) else {
-            return;
-        };
-        let (docs, chosen) = if made.chosen.is_empty() {
-            (made.wrote, false)
-        } else {
-            (made.chosen, true)
-        };
-        let docs = self.made(&channel.id, None, docs, chosen);
+        let key = channel_key(&channel.id);
+        let made = self.written.remove(&key).unwrap_or_default();
+        let docs = self.results(&key, Some(&channel.folder), made);
+        let docs = self.made(&channel.id, None, docs);
         if docs.is_empty() {
             return;
         }
@@ -1634,14 +1695,9 @@ impl Host {
         match result {
             Ok(()) => {
                 let made = self.written.remove(task_id).unwrap_or_default();
-                // In a project of the person's own, the files it changed are not results: only
-                // what the agent names is.
-                let (docs, chosen) = match made.chosen.is_empty() {
-                    true if t.folder.is_empty() => (made.wrote, false),
-                    true => (Vec::new(), false),
-                    false => (made.chosen, true),
-                };
-                let docs = self.made(&t.channel_id, Some(task_id), docs, chosen);
+                let own = t.folder.is_empty().then(|| self.folder_of(&t.channel_id));
+                let docs = self.results(task_id, own.as_deref(), made);
+                let docs = self.made(&t.channel_id, Some(task_id), docs);
                 t.state = TaskState::Done;
                 t.closed = false;
                 t.seen = false;
@@ -1732,47 +1788,39 @@ impl Host {
             } if channel.chat => self.wrote(&channel.folder, task_id, files, chosen),
             EngineEvent::Wrote { .. } | EngineEvent::Plan { .. } => {}
             EngineEvent::Asks { task_id, ask } => {
-                if ask.kind == AskKind::Approval {
-                    // The agent only reads: changes are a task's work.
+                if ask.kind == AskKind::Approval && !channel.chat {
+                    // A channel's agent only reads: changes are a task's work, so its
+                    // approvals are declined. A chat's agent may write in the chat's
+                    // folder, so its approval goes to the person like any other ask.
                     self.engine(EngineCmd::Answer {
                         task_id,
                         ask_id: ask.id,
                         option_id: DECLINE.into(),
                     });
                     // Quietly: the person needs no line about a request they never saw.
-                    let _ = place;
                     return;
                 }
-                self.alerts
-                    .needs_you(&self.store.ws.settings.alerts, &channel.name, &ask.question);
-                self.settle(&place, None, "Moved on.");
-                let ask_id = ask.id.clone();
-                let text = ask.question.clone();
-                self.change_channel(&channel.id, |c| c.ask = Some(ask));
-                self.post(
-                    place,
-                    Author::Coordinator,
-                    &text,
-                    None,
-                    Some(FeedItem {
-                        kind: ItemKind::Ask,
-                        ask_id: Some(ask_id),
-                        documents: Vec::new(),
-                        settled: None,
-                    }),
-                );
+                if channel.ask.is_some() {
+                    self.asks_next.entry(task_id).or_default().push_back(ask);
+                    return;
+                }
+                self.channel_waits(&channel, ask);
             }
-            EngineEvent::AskSettled { ask_id, .. } => {
+            EngineEvent::AskSettled { task_id, ask_id } => {
+                self.not_asked(&task_id, &ask_id);
                 if channel.ask.as_ref().is_some_and(|a| a.id == ask_id) {
                     self.change_channel(&channel.id, |c| c.ask = None);
                     self.settle(&place, None, "Settled.");
+                    self.ask_next(&task_id);
                 }
             }
-            EngineEvent::Finished { result, .. } => {
+            EngineEvent::Finished { task_id, result } => {
                 self.offered.remove(&channel.id);
+                self.asks_next.remove(&task_id);
                 if channel.chat {
                     self.chat_made(&channel);
                 }
+                self.began.remove(&task_id);
                 // Tasks it started but said nothing about still get their card.
                 for (task_id, line) in self.cards.remove(&channel.id).unwrap_or_default() {
                     self.say(place.clone(), Author::Coordinator, &line, Some(&task_id));
@@ -1944,8 +1992,13 @@ impl Host {
         }
     }
 
-    /// An engine call failed (hoocode missing, a crashed server).
-    pub fn engine_failed(&mut self, task_id: &str, error: &str) {
+    /// An engine call failed (hoocode missing, a crashed server). `ask_id` is the ask
+    /// a failed Answer/AnswerText concerned, if the failure was one.
+    pub fn engine_failed(&mut self, task_id: &str, error: &str, ask_id: Option<&str>) {
+        if ask_id.is_none() {
+            // The turn is over, or never began: the next one has its own start.
+            self.began.remove(task_id);
+        }
         if let Some(channel) = channel_of(task_id) {
             self.offered.remove(channel);
             if self.store.ws.channel(channel).is_some() {
@@ -1953,6 +2006,20 @@ impl Host {
                 self.change_channel(channel, |c| {
                     c.context.hand_over = c.session.is_none() && !c.context.items.is_empty();
                 });
+                // Drop the channel's ask only when the failed call was the answer to
+                // that very ask: a failed answer has already taken it off the engine's
+                // book (or hoocode is unreachable), so it can no longer be answered.
+                // Any other failure (a Turn steered just before the Asks event landed)
+                // leaves hoocode blocked on the open ask, which stays.
+                let open_ask = self
+                    .store
+                    .ws
+                    .channel(channel)
+                    .and_then(|c| c.ask.as_ref().map(|a| a.id.clone()));
+                if open_ask.is_some() && open_ask.as_deref() == ask_id {
+                    self.drop_channel_ask(channel, "The question ended.");
+                    self.ask_next(task_id);
+                }
                 self.say(
                     Place::Channel(channel.to_string()),
                     Author::Activity,
@@ -1978,6 +2045,58 @@ impl Host {
             self.put(t);
             self.pump();
         }
+    }
+
+    /// Shows what an agent asked while the question before it was open.
+    fn ask_next(&mut self, key: &str) {
+        let Some(next) = self.asks_next.get_mut(key).and_then(VecDeque::pop_front) else {
+            return;
+        };
+        if let Some(channel) = channel_of(key) {
+            if let Some(c) = self.store.ws.channel(channel).cloned() {
+                self.channel_waits(&c, next);
+            }
+        } else if let Some(t) = self.task(key) {
+            self.waits(t, next);
+        }
+    }
+
+    /// A question that waited its turn was settled some other way.
+    fn not_asked(&mut self, key: &str, ask_id: &str) {
+        if let Some(asks) = self.asks_next.get_mut(key) {
+            asks.retain(|a| a.id != ask_id);
+        }
+    }
+
+    /// The channel's or chat's own agent waits on the person.
+    fn channel_waits(&mut self, channel: &Channel, mut ask: Ask) {
+        let place = Place::Channel(channel.id.clone());
+        if channel.chat {
+            // "Approve for this task" is wrong in a chat; the id stays the same.
+            for option in &mut ask.options {
+                if option.id == APPROVE_TASK {
+                    option.label = "Approve for this chat".into();
+                }
+            }
+        }
+        self.alerts
+            .needs_you(&self.store.ws.settings.alerts, &channel.name, &ask.question);
+        self.settle(&place, None, "Moved on.");
+        let ask_id = ask.id.clone();
+        let text = ask.question.clone();
+        self.change_channel(&channel.id, |c| c.ask = Some(ask));
+        self.post(
+            place,
+            Author::Coordinator,
+            &text,
+            None,
+            Some(FeedItem {
+                kind: ItemKind::Ask,
+                ask_id: Some(ask_id),
+                documents: Vec::new(),
+                settled: None,
+            }),
+        );
     }
 
     fn waits(&mut self, mut t: Task, ask: Ask) {
@@ -2040,13 +2159,19 @@ fn task_folder_arg(arg: &str, home: Option<std::ffi::OsString>) -> Result<String
     Ok(shown.trim_end_matches('/').to_string())
 }
 
-/// The line an answered ask settles to: "You approved for this task." for an approval,
-/// "You chose Start a task." for a question.
-fn chose(ask: &hoomate_protocol::Ask, option: &hoomate_protocol::AskOption) -> String {
+/// The line an answered ask settles to: "You approved for this task." (or "…for this
+/// chat." in a chat) for an approval, "You chose Start a task." for a question.
+fn chose(ask: &hoomate_protocol::Ask, option: &hoomate_protocol::AskOption, chat: bool) -> String {
     if ask.kind == AskKind::Approval {
         match option.id.as_str() {
             hoomate_engine::APPROVE => return "You approved.".into(),
-            hoomate_engine::APPROVE_TASK => return "You approved for this task.".into(),
+            hoomate_engine::APPROVE_TASK => {
+                return if chat {
+                    "You approved for this chat.".into()
+                } else {
+                    "You approved for this task.".into()
+                };
+            }
             hoomate_engine::DECLINE => return "You declined.".into(),
             _ => {}
         }

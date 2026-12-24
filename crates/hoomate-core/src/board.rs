@@ -253,7 +253,7 @@ pub fn turns(ws: &Workspace, now: Millis) -> Vec<Turn> {
     out.extend(
         ws.channels
             .iter()
-            .filter(|c| c.ask.is_some() && !c.chat && ws.is_live(&c.id))
+            .filter(|c| c.ask.is_some() && ws.is_live(&c.id))
             .filter_map(|c| Some((false, c.used_at, channel_turn(ws, &c.id, now)?))),
     );
     out.sort_by(|a, b| (a.0, a.1, &a.2.key).cmp(&(b.0, b.1, &b.2.key)));
@@ -804,6 +804,18 @@ mod tests {
                 .iter()
                 .any(|t| t.key == "channel:garden" && t.task_id.is_none())
         );
+        // So does a chat's approval, and words typed meanwhile stay in the box.
+        assert_eq!(ws.cant_write("garden", None, "Hi"), None);
+        let mut chat = ws.channel("garden").unwrap().clone();
+        (chat.id, chat.chat) = ("q1".into(), true);
+        chat.ask.as_mut().unwrap().kind = AskKind::Approval;
+        let before = ws.needs_you();
+        ws.apply_unchecked(Change::Channel { channel: chat });
+        assert_eq!(ws.needs_you(), before + 1);
+        assert!(turns(&ws, 0).iter().any(|t| t.key == "channel:q1"));
+        let why = ws.cant_write("q1", None, "Hi").unwrap();
+        assert!(why.starts_with("This chat is waiting for your approval."));
+        assert_eq!(ws.cant_write("q1", None, "/new"), None);
     }
 
     #[test]

@@ -10,11 +10,10 @@ use std::path::{Path, PathBuf};
 use hoomate_core::artefacts::{self, FileKind};
 use hoomate_core::{attach, document};
 use hoomate_protocol::{
-    Artefact, AskKind, AskMode, Author, Change, ClientMessage, Document, Message, Millis, Note,
-    Place,
+    Artefact, AskMode, Author, Change, ClientMessage, Document, Message, Millis, Note, Place,
 };
 
-use super::Host;
+use super::{Host, Made};
 
 type Done = Result<(), String>;
 
@@ -98,17 +97,134 @@ impl Host {
         channel_id: &str,
         task_id: Option<&str>,
         docs: Vec<Document>,
-        chosen: bool,
     ) -> Vec<Document> {
         let at = self.now();
         let docs: Vec<Document> = docs
             .into_iter()
-            .filter(|d| chosen || artefacts::worth_keeping(&d.path))
+            .filter_map(|d| self.copy_picture(channel_id, d))
             .collect();
         for d in &docs {
             self.keep(channel_id, &d.path, task_id, false, at);
         }
         docs
+    }
+
+    /// The files of a turn that are results: what there is to read or look at, not the code and
+    /// styles behind it. When code is all that a turn made, the code is the result. `own`: the
+    /// channel's folder. In a project of the person's own (`None`) changed code is no result.
+    pub(super) fn results(&self, key: &str, own: Option<&str>, made: Made) -> Vec<Document> {
+        let mut docs = made.chosen;
+        if let Some(folder) = own {
+            // What a step wrote may be gone by now: hoocode's list has only what is still there.
+            let listed = !docs.is_empty();
+            for d in made.wrote {
+                let there = !listed || Path::new(folder).join(&d.path).exists();
+                if there && !docs.iter().any(|o| o.path == d.path) {
+                    docs.push(d);
+                }
+            }
+            docs = self.with_found(key, folder, docs);
+        }
+        let docs = once_each(docs, own);
+        let (keep, code): (Vec<_>, Vec<_>) = docs
+            .into_iter()
+            .partition(|d| artefacts::worth_keeping(&d.path));
+        if keep.is_empty() && own.is_some() {
+            return code
+                .into_iter()
+                .filter(|d| artefacts::worth_naming(&d.path))
+                .collect();
+        }
+        keep
+    }
+
+    /// `docs`, the files a turn said it wrote, and the ones it made without saying so: a script's
+    /// picture, a page printed into a file. They are the ones in the folder that are newer than
+    /// the turn. A folder under git changes for many reasons, and another turn in the same folder
+    /// makes files too: then only what the turn said counts.
+    fn with_found(&self, key: &str, folder: &str, mut docs: Vec<Document>) -> Vec<Document> {
+        let Some(&began) = self.began.get(key) else {
+            return docs;
+        };
+        let root = Path::new(folder);
+        let shared = self.began.keys().any(|k| {
+            k != key
+                && match hoomate_engine::channel_of(k) {
+                    Some(c) => self
+                        .store
+                        .ws
+                        .channel(c)
+                        .is_some_and(|c| c.chat && c.folder == folder),
+                    None => self.store.ws.task(k).is_some_and(|t| {
+                        t.folder.is_empty() && self.folder_of(&t.channel_id) == folder
+                    }),
+                }
+        });
+        if folder.is_empty() || shared || root.join(".git").exists() {
+            return docs;
+        }
+        for path in newer_files(root, began) {
+            if !docs.iter().any(|d| d.path == path) {
+                docs.push(Document {
+                    title: document::file_name(&path),
+                    kind: String::new(),
+                    path,
+                });
+            }
+        }
+        docs
+    }
+
+    /// A picture made outside the channel folder (the Image tool saves in the session's images
+    /// folder) is copied into the folder, under `attachments/`, and named there, so it can be
+    /// opened and kept like every other artefact. A picture already in the folder is left as it
+    /// is; one that is no picture, or too big to keep, is left out altogether.
+    fn copy_picture(&self, channel_id: &str, doc: Document) -> Option<Document> {
+        if FileKind::of(&doc.path) != FileKind::Picture {
+            return Some(doc);
+        }
+        let folder = self
+            .store
+            .ws
+            .channel(channel_id)
+            .map(|c| c.folder.clone())
+            .unwrap_or_default();
+        if folder.is_empty() {
+            return Some(doc);
+        }
+        let root = Path::new(&folder);
+        let src = if Path::new(&doc.path).is_absolute() {
+            PathBuf::from(&doc.path)
+        } else {
+            root.join(&doc.path)
+        };
+        if let (Ok(inside_root), Ok(file)) =
+            (std::fs::canonicalize(root), std::fs::canonicalize(&src))
+            && file.starts_with(&inside_root)
+        {
+            return Some(doc);
+        }
+        if !Path::new(&doc.path).is_absolute() {
+            // A relative path the folder does not hold: keep the row as it was kept before.
+            return Some(doc);
+        }
+        let meta = std::fs::metadata(&src).ok()?;
+        if !meta.is_file() || meta.len() > attach::MAX_BYTES as u64 {
+            return None;
+        }
+        let bytes = std::fs::read(&src).ok()?;
+        if attach::is_picture(&doc.path) && attach::picture_kind(&bytes).is_none() {
+            return None;
+        }
+        let rel = attach::place(&picture_name(&doc), |p| root.join(p).exists());
+        let dir = root.join(attach::FOLDER);
+        std::fs::create_dir_all(&dir).ok()?;
+        std::fs::write(root.join(&rel), &bytes).ok()?;
+        Some(Document {
+            path: rel.clone(),
+            title: document::file_name(&rel),
+            ..doc
+        })
     }
 
     pub(super) fn sent_by_you(&mut self, channel_id: &str, files: &[String]) {
@@ -345,6 +461,9 @@ impl Host {
         if text.is_empty() {
             return Ok(());
         }
+        if let Some(why) = self.store.ws.cant_ask_about(&a.id, text) {
+            return Err(why);
+        }
         let note = Note::About {
             artefact_id: a.id.clone(),
         };
@@ -354,12 +473,6 @@ impl Host {
             .and_then(|t| self.task(t))
             .filter(|t| self.store.ws.is_live(&t.channel_id));
         if let Some(t) = task {
-            if t.ask.as_ref().is_some_and(|q| q.kind == AskKind::Approval) {
-                return Err(format!(
-                    "{} waits for your approval. Answer it first.",
-                    t.title
-                ));
-            }
             self.used(&t.channel_id);
             self.reply(&t.id, text, Author::You, &[], Some(note));
             return Ok(());
@@ -388,6 +501,92 @@ impl Host {
 }
 
 /// `path` with another file name.
+/// The most files a turn makes without saying so that still read as results, and the most looked at.
+const MOST_FOUND: usize = 20;
+
+/// The name that a made picture gets: from what it shows, when that is known.
+fn picture_name(doc: &Document) -> String {
+    let file = document::file_name(&doc.path);
+    let words: Vec<&str> = doc.title.split_whitespace().take(6).collect();
+    let shows = words.join(" ");
+    match attach::extension(&file) {
+        Some(end) if doc.title != file && shows.contains(char::is_alphanumeric) => {
+            format!("{}.{end}", super::slug(&shows))
+        }
+        _ => file,
+    }
+}
+
+/// Without the Image tool's pictures that the agent also put in the folder under a name of its own.
+fn once_each(docs: Vec<Document>, own: Option<&str>) -> Vec<Document> {
+    let pictures = |outside: bool| {
+        docs.iter().filter(move |d| {
+            FileKind::of(&d.path) == FileKind::Picture
+                && Path::new(&d.path).is_absolute() == outside
+        })
+    };
+    let Some(folder) = own.filter(|_| pictures(true).next().is_some()) else {
+        return docs;
+    };
+    let kept: Vec<Vec<u8>> = pictures(false)
+        .filter_map(|d| std::fs::read(Path::new(folder).join(&d.path)).ok())
+        .collect();
+    let twice: HashSet<String> = pictures(true)
+        .filter(|d| std::fs::read(&d.path).is_ok_and(|b| kept.contains(&b)))
+        .map(|d| d.path.clone())
+        .collect();
+    docs.into_iter()
+        .filter(|d| !twice.contains(&d.path))
+        .collect()
+}
+
+/// The pages, documents, tables and pictures under `root` written since `began`, oldest first, by
+/// their path in it. None when there are too many to be results.
+fn newer_files(root: &Path, began: std::time::SystemTime) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut folders = vec![(root.to_path_buf(), 0)];
+    let mut looked = 0;
+    while let Some((folder, depth)) = folders.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            looked += 1;
+            if looked > LOOK_AT {
+                return Vec::new();
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Ok(meta) = entry.metadata() else { continue };
+            if name.starts_with('.') {
+                continue;
+            }
+            if meta.is_dir() {
+                let not_theirs = ["node_modules", "target", "venv", "__pycache__"];
+                let sent = depth == 0 && name == attach::FOLDER;
+                if depth < 5 && !sent && !not_theirs.contains(&name.as_str()) {
+                    folders.push((entry.path(), depth + 1));
+                }
+                continue;
+            }
+            let result = match FileKind::of(&name) {
+                FileKind::Page | FileKind::Table | FileKind::Picture => true,
+                FileKind::Document => document::is_markdown(&name),
+                FileKind::Other => false,
+            };
+            let at = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            if meta.is_file()
+                && result
+                && at >= began
+                && let Ok(path) = entry.path().strip_prefix(root)
+            {
+                found.push((at, path.to_string_lossy().into_owned()));
+            }
+        }
+    }
+    if found.len() > MOST_FOUND {
+        return Vec::new();
+    }
+    found.sort();
+    found.into_iter().map(|(_, path)| path).collect()
+}
+
 fn with_name(path: &str, name: &str) -> String {
     match path.rsplit_once('/') {
         Some((dir, _)) => format!("{dir}/{name}"),

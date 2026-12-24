@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: working pages, and more room on the iPhone (2026-12-24)
+- **Pages work** on the Mac and the iPhone, as in Inkuno: scripts run, pictures, styles and links to
+  other pages of the folder load, and the options have Reload. The iPhone can Share any document,
+  and a page there can ask with `confirm` and `prompt`; the Mac's web view leaves those out.
+  A page never loads from the internet, and a link to the outside asks before the browser opens. On
+  Linux a page still reads as text, with Open in the browser.
+- **More room on the iPhone**: the bar at the bottom goes away while you read a page, a document or
+  older messages. It comes back at the end, when you scroll back up, or with a tap. A tap on a
+  picture does the same.
+- Agents are told to put all that a page needs in its folder, and to make it fit a phone.
+- Update the host, the desktop app and the iPhone app together: with an older host a page on the
+  iPhone comes without its pictures and styles.
+
+### Fixed: made pictures appear, questions wait their turn, screens repaint at once (2026-12-24)
+- **Pictures**: a picture an agent makes while working is kept in the channel folder and listed with
+  the artefacts: from the Image tool, copied in the shell, or drawn by a script. So are the pages,
+  documents and tables that a script writes. Before, they never appeared. The Image tool works in
+  the background now (hoocode 1.0.26): a task waits for its picture, which gets a name from what it
+  shows.
+- **Artefacts show results, not the code behind them**: a page's styles and scripts no longer have
+  rows of their own. When code is all that you asked for, it is the result.
+- **Documents**: the pictures in a Markdown document show, its links open the web page or the file,
+  and a drawing (SVG) draws. Before, both apps showed neither, and an SVG as its source.
+  On the desktop a scrolled document no longer covers its title and buttons, a link to a heading
+  goes there, and Back from a linked document returns to the one with the link.
+- **Chat approvals**: a chat's approvals (the Image tool's among them) reach you as buttons, with
+  what it is making named. They count on Home and in Now, and they notify you like a task's.
+- **Decline is an answer**: agents are told not to ask again for what you declined, nor to try it
+  another way.
+- **Two questions at once**: the second waits until you have answered the first. Before, it was
+  declined or lost.
+- **Your words stay in the box** when they can't be sent yet, for example while an approval waits.
+- **Repaint**: the feed and the Artefacts list update the moment the host speaks, with no need to
+  type or click first.
+
 ### Changed: hoomate v9.2, on the desktop and the iPhone (2026-12-23)
 - **Update the host, the desktop app and the iPhone app together.** They speak a new version of the
   protocol. Your groups, channels, tasks and files stay.
