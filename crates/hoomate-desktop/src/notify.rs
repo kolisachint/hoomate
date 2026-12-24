@@ -2,7 +2,7 @@
 //! hours in Settings › Notifications. The host's ntfy alerts to the iPhone are separate.
 
 use hoomate_core::Workspace;
-use hoomate_protocol::TaskState;
+use hoomate_protocol::{Ask, TaskState};
 
 use crate::device::Notify;
 
@@ -20,9 +20,25 @@ pub fn notices(old: &Workspace, new: &Workspace, n: &Notify, minute: u16) -> Vec
         return Vec::new();
     }
     let mut out = Vec::new();
+    let id = |a: &Option<Ask>| a.as_ref().map(|a| a.id.clone());
+    // A chat or a channel's own agent asks.
+    for c in new.channels.iter().filter(|c| new.is_live(&c.id)) {
+        let Some(ask) = c.ask.as_ref().filter(|_| n.needs_you) else {
+            continue;
+        };
+        if old.channel(&c.id).and_then(|o| id(&o.ask)).as_ref() != Some(&ask.id) {
+            out.push(Notice {
+                title: format!("🙋 {}", c.name),
+                body: ask.question.clone(),
+            });
+        }
+    }
     for t in new.tasks() {
-        let before = old.task(&t.id).map(|o| o.state);
-        if before == Some(t.state) {
+        let was = old.task(&t.id);
+        let before = was.map(|o| o.state);
+        // One question can follow another without work between them.
+        let next_question = t.ask.is_some() && was.is_some_and(|o| id(&o.ask) != id(&t.ask));
+        if before == Some(t.state) && !next_question {
             continue;
         }
         let (on, mark, line) = match t.state {
@@ -144,5 +160,41 @@ mod tests {
             "quiet at night"
         );
         assert!(notices(&Workspace::default(), &new, &n, noon).is_empty());
+    }
+
+    #[test]
+    fn a_chats_question_and_a_second_one_are_heard() {
+        use hoomate_protocol::{AskKind, Channel};
+        let ask = |id: &str| Ask {
+            id: id.into(),
+            kind: AskKind::Approval,
+            question: format!("OK to {id}?"),
+            detail: String::new(),
+            options: Vec::new(),
+        };
+        let asked = |id: Option<&str>| {
+            let mut w = ws(&[("t1", TaskState::NeedsYou)]);
+            let mut t = w.task("t1").unwrap().clone();
+            t.ask = id.map(ask);
+            w.apply_unchecked(Change::Task { task: t });
+            w.apply_unchecked(Change::Channel {
+                channel: Channel {
+                    id: "q1".into(),
+                    name: "Kites".into(),
+                    chat: true,
+                    ask: id.map(ask),
+                    ..Default::default()
+                },
+            });
+            w
+        };
+        let n = Notify::default();
+        let heard = |a, b| notices(&asked(a), &asked(b), &n, 12 * 60);
+        assert_eq!(heard(Some("draw"), Some("draw")), []);
+        let both = heard(Some("draw"), Some("copy"));
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[0].title, "🙋 Kites");
+        assert!(both.iter().all(|n| n.body == "OK to copy?"));
+        assert_eq!(heard(Some("draw"), None), []);
     }
 }

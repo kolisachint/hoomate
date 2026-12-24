@@ -355,6 +355,14 @@ impl HoomateClient {
         })
     }
 
+    /// Fails with the reason `why` finds, so that the app keeps the words in the box.
+    fn allowed(&self, why: impl FnOnce(&Workspace) -> Option<String>) -> Result<(), HoomateError> {
+        match self.read(why) {
+            Some(reason) => Err(HoomateError::Refused { reason }),
+            None => Ok(()),
+        }
+    }
+
     fn kept(&self) -> MutexGuard<'_, Kept> {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }

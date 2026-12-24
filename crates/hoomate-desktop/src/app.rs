@@ -788,6 +788,15 @@ impl Hoomate {
             cx.notify();
             return;
         }
+        let refused = self
+            .ws
+            .cant_write(&to, self.reply_to.as_deref(), &text)
+            .filter(|_| to != "new");
+        if let Some(why) = refused {
+            self.org.say(why);
+            cx.notify();
+            return;
+        }
         let Some(attachments) = self.picked.take(Composer::Channel) else {
             cx.notify();
             return;
@@ -881,6 +890,16 @@ impl Hoomate {
             Some(Full::File { .. }) => return,
             None => None,
         };
+        let refused = match (&artefact, &self.side) {
+            (Some(a), _) => self.ws.cant_ask_about(a, &text),
+            (None, Some(Side::Task(t))) => self.ws.cant_write("", Some(t), &text),
+            _ => None,
+        };
+        if let Some(why) = refused {
+            self.org.say(why);
+            cx.notify();
+            return;
+        }
         if let Some(artefact_id) = artefact {
             self.send(ClientMessage::AskArtefact { artefact_id, text });
         } else if let Some(Side::Task(task_id)) = self.side.clone() {

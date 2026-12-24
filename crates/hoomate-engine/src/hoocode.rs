@@ -803,6 +803,9 @@ fn instructions(brief: &TaskBrief) -> String {
             base = format!("{base} {line}");
         }
     }
+    if brief.role != Role::Coordinator {
+        base = format!("{base} {PAGES}");
+    }
     match brief.settings.approvals.always_ask.instruction() {
         Some(line) if brief.role == Role::Worker => format!("{base} {line}"),
         _ => base,
@@ -813,6 +816,13 @@ fn instructions(brief: &TaskBrief) -> String {
 pub const SHORT_REPLY: &str = "Keep every reply to the person short: five lines at most, as \
 bullets when there is more than one point. Files you make show to them as attachments, so name \
 a file rather than repeat what is in it.";
+
+/// How a page has to be made to show in the apps: they give it nothing from the network.
+pub const PAGES: &str = "An HTML page you make for the person opens inside hoomate, on a phone \
+too, with no internet: its scripts run, but anything it loads from the web stays blank. So put \
+its styles and scripts in the page, or in files beside it that it names with relative paths, use \
+no CDN and no web fonts, draw charts with your own script or as SVG, and make it fit a narrow \
+screen.";
 
 /// The line of a worker's instructions while the person sees only final answers. A change to
 /// Show reaches a session when it next opens.
@@ -2776,6 +2786,7 @@ mod tests {
         let p = session_params(&brief, true);
         assert!(p.get("approvalPolicy").is_none() && p.get("sandbox").is_none());
         assert!(!instructions(&brief).contains("Always ask"));
+        assert!(instructions(&brief).contains(PAGES));
     }
 
     #[test]

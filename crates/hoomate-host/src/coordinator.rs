@@ -842,20 +842,8 @@ impl Host {
                 mode,
                 attachments,
             } => {
-                // A chat waiting on an approval: typed words would go nowhere, so refuse
-                // them before saving files or posting anything. Starting fresh still
-                // clears the ask (see `ask`), as it does today.
-                let waiting = self.store.ws.channel(&channel_id).is_some_and(|c| {
-                    c.chat
-                        && !context::asks_fresh(&text)
-                        && c.ask.as_ref().is_some_and(|a| a.kind == AskKind::Approval)
-                });
-                if waiting {
-                    return Some(HostMessage::Refused {
-                        reason: "This chat is waiting for your approval. Answer it first, \
-                                 then reply."
-                            .into(),
-                    });
+                if let Some(reason) = self.store.ws.cant_write(&channel_id, None, &text) {
+                    return Some(HostMessage::Refused { reason });
                 }
                 match self.save_files(&channel_id, &attachments) {
                     Ok(files) => self.ask(&channel_id, &text, mode, &files, None),
@@ -871,13 +859,8 @@ impl Host {
                 // Reply on a task's item in the channel: the words show there, "↳ to" the
                 // task, and go on to its agent.
                 let t = self.task(&task_id)?;
-                if t.ask.as_ref().is_some_and(|a| a.kind == AskKind::Approval) {
-                    return Some(HostMessage::Refused {
-                        reason: format!(
-                            "{} is waiting for your approval. Answer it first, then reply.",
-                            t.title
-                        ),
-                    });
+                if let Some(reason) = self.store.ws.cant_write("", Some(&task_id), &text) {
+                    return Some(HostMessage::Refused { reason });
                 }
                 match self.save_files(&t.channel_id, &attachments) {
                     Ok(files) => {
@@ -900,17 +883,8 @@ impl Host {
                 text,
                 attachments,
             } => {
-                // Like an ask on a task's item: an approval needs its buttons, and words
-                // typed meanwhile would be posted but never reach the agent.
-                if let Some(t) = self.task(&task_id)
-                    && t.ask.as_ref().is_some_and(|a| a.kind == AskKind::Approval)
-                {
-                    return Some(HostMessage::Refused {
-                        reason: format!(
-                            "{} is waiting for your approval. Answer it first, then reply.",
-                            t.title
-                        ),
-                    });
+                if let Some(reason) = self.store.ws.cant_write("", Some(&task_id), &text) {
+                    return Some(HostMessage::Refused { reason });
                 }
                 let channel_id = self
                     .task(&task_id)

@@ -10,8 +10,7 @@ use std::path::{Path, PathBuf};
 use hoomate_core::artefacts::{self, FileKind};
 use hoomate_core::{attach, document};
 use hoomate_protocol::{
-    Artefact, AskKind, AskMode, Author, Change, ClientMessage, Document, Message, Millis, Note,
-    Place,
+    Artefact, AskMode, Author, Change, ClientMessage, Document, Message, Millis, Note, Place,
 };
 
 use super::Host;
@@ -440,6 +439,9 @@ impl Host {
         if text.is_empty() {
             return Ok(());
         }
+        if let Some(why) = self.store.ws.cant_ask_about(&a.id, text) {
+            return Err(why);
+        }
         let note = Note::About {
             artefact_id: a.id.clone(),
         };
@@ -449,29 +451,12 @@ impl Host {
             .and_then(|t| self.task(t))
             .filter(|t| self.store.ws.is_live(&t.channel_id));
         if let Some(t) = task {
-            if t.ask.as_ref().is_some_and(|q| q.kind == AskKind::Approval) {
-                return Err(format!(
-                    "{} waits for your approval. Answer it first.",
-                    t.title
-                ));
-            }
             self.used(&t.channel_id);
             self.reply(&t.id, text, Author::You, &[], Some(note));
             return Ok(());
         }
         if !self.store.ws.is_live(&a.channel_id) {
             return Err("It has no channel now. Move it to one, then ask there.".into());
-        }
-        // A chat waiting on an approval: the words would be posted but never heard.
-        // Starting fresh (which clears the ask) is still allowed, as in `ask`.
-        if self.store.ws.channel(&a.channel_id).is_some_and(|c| {
-            c.chat
-                && !hoomate_core::context::asks_fresh(text)
-                && c.ask.as_ref().is_some_and(|q| q.kind == AskKind::Approval)
-        }) {
-            return Err(
-                "This chat is waiting for your approval. Answer it first, then reply.".into(),
-            );
         }
         self.ask(&a.channel_id, text, AskMode::Auto, &[], Some(note));
         Ok(())

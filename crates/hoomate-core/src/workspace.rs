@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use hoomate_protocol::{
-    Artefact, Change, Channel, Group, Message, ModelChoice, Place, Schedule, Settings, Snapshot,
-    Task, TaskState, Workstation,
+    Artefact, Ask, AskKind, Change, Channel, Group, Message, ModelChoice, Place, Schedule,
+    Settings, Snapshot, Task, TaskState, Workstation,
 };
 
 /// A change came out of order: the client missed one and must ask for a fresh snapshot
@@ -284,12 +284,41 @@ impl Workspace {
         self.messages.get(place).map(Vec::as_slice).unwrap_or(&[])
     }
 
-    /// How many things wait on the person in a channel: its open decisions (the channel agent's own
-    /// question too) and its stopped tasks. The amber number, the same everywhere.
+    /// Why words can't go to a chat, or to a task, right now: an approval needs its buttons, and the
+    /// agent would never hear them. The apps ask before they empty the box, and the host refuses.
+    pub fn cant_write(
+        &self,
+        channel_id: &str,
+        task_id: Option<&str>,
+        text: &str,
+    ) -> Option<String> {
+        let approval = |a: &Option<Ask>| a.as_ref().is_some_and(|a| a.kind == AskKind::Approval);
+        let who = match task_id {
+            Some(t) => self.task(t).filter(|t| approval(&t.ask))?.title.clone(),
+            None => {
+                // Words to a channel go to its own agent, which asks for none. A fresh start ends
+                // the question.
+                self.channel(channel_id)
+                    .filter(|c| c.chat && approval(&c.ask) && !crate::context::asks_fresh(text))?;
+                "This chat".into()
+            }
+        };
+        Some(format!(
+            "{who} is waiting for your approval. Answer it first, then reply."
+        ))
+    }
+
+    /// The same for a note on an artefact, which goes to the task or the chat that made it.
+    pub fn cant_ask_about(&self, artefact_id: &str, text: &str) -> Option<String> {
+        let a = self.artefact(artefact_id)?;
+        let task = a.task_id.as_deref().filter(|t| self.task(t).is_some());
+        self.cant_write(&a.channel_id, task, text)
+    }
+
+    /// How many things wait on the person in a channel or a chat: its open decisions (its own
+    /// agent's question too) and its stopped tasks. The amber number, the same everywhere.
     pub fn needs_you_in_channel(&self, channel_id: &str) -> usize {
-        let agent = self
-            .channel(channel_id)
-            .is_some_and(|c| c.ask.is_some() && !c.chat);
+        let agent = self.channel(channel_id).is_some_and(|c| c.ask.is_some());
         self.tasks_in(channel_id).filter(|t| waits(t)).count() + usize::from(agent)
     }
 
