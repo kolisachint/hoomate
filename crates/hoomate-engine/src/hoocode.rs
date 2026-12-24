@@ -896,7 +896,7 @@ fn instructions(brief: &TaskBrief) -> String {
         }
     }
     if brief.role != Role::Coordinator {
-        base = format!("{base} {PAGES}");
+        base = format!("{base} {DECLINED} {PAGES}");
     }
     match brief.settings.approvals.always_ask.instruction() {
         Some(line) if brief.role == Role::Worker => format!("{base} {line}"),
@@ -908,6 +908,11 @@ fn instructions(brief: &TaskBrief) -> String {
 pub const SHORT_REPLY: &str = "Keep every reply to the person short: five lines at most, as \
 bullets when there is more than one point. Files you make show to them as attachments, so name \
 a file rather than repeat what is in it.";
+
+/// What to do after Decline. Without this an agent asked for the same step up to eight times.
+pub const DECLINED: &str = "When the person declines a step, that is their answer: don't ask for \
+it again, and don't try another way to the same end. Do what is left without it, or say in one \
+line what is not done, and finish.";
 
 /// How a page has to be made to show in the apps: they give it nothing from the network.
 pub const PAGES: &str = "An HTML page you make for the person opens inside hoomate, on a phone \
@@ -3040,6 +3045,7 @@ mod tests {
         };
         assert!(instructions(&brief).contains(FINAL_ANSWER));
         assert!(instructions(&brief).contains(PAGES));
+        assert!(instructions(&brief).contains(DECLINED));
         brief.role = Role::Coordinator;
         assert!(instructions(&brief).contains(FINAL_ANSWER_CHANNEL));
         assert!(!instructions(&brief).contains(FINAL_ANSWER));

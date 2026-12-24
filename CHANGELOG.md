@@ -34,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   goes there, and Back from a linked document returns to the one with the link.
 - **Chat approvals**: a chat's approvals (the Image tool's among them) reach you as buttons, with
   what it is making named. They count on Home and in Now, and they notify you like a task's.
+- **Decline is an answer**: agents are told not to ask again for what you declined, nor to try it
+  another way.
 - **Two questions at once**: the second waits until you have answered the first. Before, it was
   declined or lost.
 - **Your words stay in the box** when they can't be sent yet, for example while an approval waits.

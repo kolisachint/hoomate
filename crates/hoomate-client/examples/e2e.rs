@@ -1224,9 +1224,34 @@ struct Asked {
     asks: Vec<(AskKind, String)>,
     /// The ask that was answered last: it is not answered twice.
     last: String,
+    /// When that was.
+    moved: Instant,
 }
 
 impl Asked {
+    /// Where it stands, for a run that stopped.
+    fn stands(&self, ws: &Workspace) -> String {
+        let place = match &self.task {
+            Some(id) => Place::Task(id.clone()),
+            None => Place::Channel(self.channel.clone()),
+        };
+        let state = self.task.as_ref().and_then(|id| ws.task(id));
+        let said = ws.messages(&place);
+        let last: Vec<String> = said
+            .iter()
+            .rev()
+            .take(3)
+            .map(|m| {
+                format!(
+                    "{:?}: {}",
+                    m.author,
+                    m.text.chars().take(160).collect::<String>()
+                )
+            })
+            .collect();
+        format!("state {:?}, newest first {last:?}", state.map(|t| t.state))
+    }
+
     /// Its artefacts, by path.
     fn made(&self, ws: &Workspace) -> Vec<String> {
         ws.artefacts
@@ -1340,6 +1365,7 @@ fn made_things(run: &mut Run, group: &str) {
                     start: Instant::now(),
                     asks: Vec::new(),
                     last: String::new(),
+                    moved: Instant::now(),
                 }),
                 Err(e) => {
                     run.record::<()>(&format!("make {name}"), Err(e), |_| String::new());
@@ -1409,7 +1435,12 @@ fn go_on(run: &Run, a: &mut Asked) -> Option<Step<()>> {
         return Some(Err(format!("the host refused: {r}")));
     }
     if a.start.elapsed() > run.patience * 2 {
-        return Some(Err(format!("timed out; answered {:?}", a.asks)));
+        return Some(Err(format!(
+            "timed out; answered {:?}, the last {} s before the end; {}",
+            a.asks,
+            a.moved.elapsed().as_secs(),
+            run.client.with_workspace(|ws| a.stands(ws))
+        )));
     }
     let (ask, over) = run.client.with_workspace(|ws| match &a.task {
         Some(id) => match ws.task(id) {
@@ -1434,7 +1465,30 @@ fn go_on(run: &Run, a: &mut Asked) -> Option<Step<()>> {
             (ask, (ended && there).then_some(Ok(())))
         }
     });
-    let Some(ask) = ask else { return over };
+    let Some(ask) = ask else {
+        // A model may ask in its words, though it was told to use its tool: so is the answer.
+        if a.case.kind == "pick" && a.asks.is_empty() && over.is_none() && a.task.is_none() {
+            let asked = run.client.with_workspace(|ws| {
+                let said = ws.messages(&Place::Channel(a.channel.clone()));
+                let last = said.last()?;
+                (last.author == Author::Coordinator && !last.step && last.text.contains('?'))
+                    .then(|| last.text.clone())
+            });
+            if let Some(words) = asked.filter(|_| a.moved.elapsed() > Duration::from_secs(20)) {
+                a.asks.push((AskKind::Input, words));
+                a.moved = Instant::now();
+                let sent = run.send(ClientMessage::Ask {
+                    channel_id: a.channel.clone(),
+                    text: "The first one, please.".into(),
+                    task_id: None,
+                    mode: AskMode::Answer,
+                    attachments: Vec::new(),
+                });
+                return sent.err().map(Err);
+            }
+        }
+        return over;
+    };
     if ask.id == a.last {
         return None;
     }
@@ -1457,6 +1511,7 @@ fn go_on(run: &Run, a: &mut Asked) -> Option<Step<()>> {
     };
     a.asks.push((ask.kind, ask.question.clone()));
     a.last = ask.id.clone();
+    a.moved = Instant::now();
     let sent = run.send(match &a.task {
         Some(id) => ClientMessage::Answer {
             task_id: id.clone(),
