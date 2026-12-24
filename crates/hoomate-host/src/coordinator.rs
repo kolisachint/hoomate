@@ -1995,6 +1995,10 @@ impl Host {
     /// An engine call failed (hoocode missing, a crashed server). `ask_id` is the ask
     /// a failed Answer/AnswerText concerned, if the failure was one.
     pub fn engine_failed(&mut self, task_id: &str, error: &str, ask_id: Option<&str>) {
+        if ask_id.is_none() {
+            // The turn is over, or never began: the next one has its own start.
+            self.began.remove(task_id);
+        }
         if let Some(channel) = channel_of(task_id) {
             self.offered.remove(channel);
             if self.store.ws.channel(channel).is_some() {

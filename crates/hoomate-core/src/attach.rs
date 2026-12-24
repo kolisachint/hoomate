@@ -41,7 +41,7 @@ pub fn picture_kind(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-fn extension(name: &str) -> Option<&str> {
+pub fn extension(name: &str) -> Option<&str> {
     let (stem, ext) = name.rsplit_once('.')?;
     (!stem.is_empty() && !ext.is_empty()).then_some(ext)
 }

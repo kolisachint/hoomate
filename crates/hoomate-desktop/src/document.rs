@@ -139,6 +139,18 @@ impl DocumentView {
                 Link::Note { path, .. } => cx.emit(DocumentEvent::Follow(
                     hoomate_core::document::linked(&this.doc.path, path),
                 )),
+                // "#week-by-week" and "#Week by week" name the same heading.
+                Link::Heading(title) => {
+                    let bare = |s: &str| -> String {
+                        let letters = s.chars().filter(|c| c.is_alphanumeric());
+                        letters.flat_map(char::to_lowercase).collect()
+                    };
+                    let headings = this.reader.read(cx).outline(cx);
+                    if let Some(h) = headings.iter().find(|h| bare(&h.title) == bare(title)) {
+                        let at = h.at;
+                        this.reader.update(cx, |r, cx| r.go_to(at, cx));
+                    }
+                }
                 _ => {}
             }
         })

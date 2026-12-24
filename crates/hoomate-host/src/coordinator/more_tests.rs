@@ -911,6 +911,53 @@ fn state_from_before_artefacts_is_brought_up_to_date() {
 }
 
 #[test]
+fn a_made_picture_is_kept_once_under_a_name_that_says_what_it_shows() {
+    let mut r = Desk::new("made-picture");
+    r.chat("qa", "Draw a kite and a boat");
+    let images = PathBuf::from(&r.ch("qa").folder).with_extension("images");
+    std::fs::create_dir_all(&images).unwrap();
+    // The agent copied the boat into the folder itself. (The disk's clock ticks more slowly than
+    // the one that notes when a turn began.)
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(r.path("qa", "boat.png"), b"\x89PNG\r\n\x1a\nboat").unwrap();
+    for (n, title) in [(1, "a red kite over a green hill at dawn"), (2, "a boat")] {
+        let path = images.join(format!("img-{n}.png"));
+        let what = if n == 1 { "kite" } else { "boat" };
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend(what.as_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        r.h.engine_event(EngineEvent::Wrote {
+            task_id: channel_key("qa"),
+            files: vec![Document {
+                path: path.to_string_lossy().into_owned(),
+                kind: "image".into(),
+                title: title.into(),
+            }],
+            chosen: false,
+        });
+    }
+    r.writes("qa", &channel_key("qa"), "notes.md", "x", true);
+    r.answer("qa", "Here they are.");
+    let mut paths: Vec<&str> =
+        r.h.store
+            .ws
+            .artefacts
+            .iter()
+            .map(|a| a.path.as_str())
+            .collect();
+    paths.sort();
+    assert_eq!(
+        paths,
+        [
+            "attachments/a-red-kite-over-a-green.png",
+            "boat.png",
+            "notes.md"
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&images);
+}
+
+#[test]
 fn code_behind_a_result_is_no_result() {
     let mut r = Desk::new("code-behind");
     let made = |r: &mut Desk, id: &str| -> Vec<String> {

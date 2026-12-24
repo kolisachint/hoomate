@@ -117,6 +117,23 @@ cat >"$HOME/.hoocode/settings.json" <<EOF
  "enableImage": true, "scopedModels": [{"model": "opencode-go/gpt-5.6-luna", "image": "only"}]}
 EOF
 
+if [[ "$mode" == live ]]; then
+    # One word from the model first: a key or a model that OpenCode refuses says so here, not as a
+    # step that waits in vain.
+    works=no
+    for m in "$model" kimi-k3; do
+        said="$(cd "$tmp" && timeout 90 "$hoocode_bin" --model "$provider/$m" -p "Reply with the word ready." \
+            </dev/null 2>&1 | tail -n 1 | cut -c1-200)" || true
+        echo "e2e: $provider/$m says: $said"
+        [[ "$m" == "$model" && "${said,,}" == *ready* ]] && works=yes && break
+    done
+    if [[ $works == no ]]; then
+        echo "e2e: OpenCode does not answer with $model. If it says the credential is invalid for both models," \
+            "the OPENCODE_API_KEY secret needs a new key." >&2
+        exit 1
+    fi
+fi
+
 listen="127.0.0.1:$(free_port)"
 cat >"$HOOMATE_HOME/config.json" <<EOF
 {"listen": "$listen", "hoocode": "$hoocode_bin", "name": "e2e"}

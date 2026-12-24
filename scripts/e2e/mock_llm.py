@@ -121,10 +121,11 @@ def made(kind: str, n: str) -> list[dict[str, Any]]:
         names = [n] if kind == "image" else [f"{n}-kite", f"{n}-boat"]
         images = [call(i, "Image", action="create", prompt=f"A picture for {x}") for i, x in enumerate(names)]
         # The picture is in the session's folder: a copy gives it its name.
-        copy = "; ".join(
-            f'cp "$(find "$HOME/.hoocode" -name "img-{i + 1}*.png" | head -1)" {x}.png' for i, x in enumerate(names)
-        )
-        return [{"tool_calls": images}, {"tool_calls": [call(9, "Shell", command=copy)]}] + end
+        folder = '"$HOME/.hoocode"/sessions/*"$(basename "$PWD")"--/*/images'
+        copy = "sleep 1; " + "; ".join(f"cp {folder}/img-{i + 1}.png {x}.png" for i, x in enumerate(names))
+        # One picture alone is left where the tool saved it: hoomate finds it there.
+        copies = [{"tool_calls": [call(9, "Shell", command=copy)]}] if kind == "pair" else []
+        return [{"tool_calls": images}, {"text": "The picture is on its way."}] + copies + end
     tips = {"tool_calls": [call(1, "Write", path=f"{n}.md", content="# Tips\n\n- Start early\n")]}
     if kind == "pick":
         question = {
@@ -143,6 +144,8 @@ class Images(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         self.rfile.read(int(self.headers.get("content-length") or 0))
+        # As in life, the picture comes after the turn that asked for it.
+        time.sleep(3)
         item = {
             "type": "image_generation_call",
             "id": "ig_1",

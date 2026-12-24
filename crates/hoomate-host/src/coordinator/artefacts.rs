@@ -125,6 +125,7 @@ impl Host {
             }
             docs = self.with_found(key, folder, docs);
         }
+        let docs = once_each(docs, own);
         let (keep, code): (Vec<_>, Vec<_>) = docs
             .into_iter()
             .partition(|d| artefacts::worth_keeping(&d.path));
@@ -215,7 +216,7 @@ impl Host {
         if attach::is_picture(&doc.path) && attach::picture_kind(&bytes).is_none() {
             return None;
         }
-        let rel = attach::place(&document::file_name(&doc.path), |p| root.join(p).exists());
+        let rel = attach::place(&picture_name(&doc), |p| root.join(p).exists());
         let dir = root.join(attach::FOLDER);
         std::fs::create_dir_all(&dir).ok()?;
         std::fs::write(root.join(&rel), &bytes).ok()?;
@@ -502,6 +503,42 @@ impl Host {
 /// `path` with another file name.
 /// The most files a turn makes without saying so that still read as results, and the most looked at.
 const MOST_FOUND: usize = 20;
+
+/// The name that a made picture gets: from what it shows, when that is known.
+fn picture_name(doc: &Document) -> String {
+    let file = document::file_name(&doc.path);
+    let words: Vec<&str> = doc.title.split_whitespace().take(6).collect();
+    let shows = words.join(" ");
+    match attach::extension(&file) {
+        Some(end) if doc.title != file && shows.contains(char::is_alphanumeric) => {
+            format!("{}.{end}", super::slug(&shows))
+        }
+        _ => file,
+    }
+}
+
+/// Without the Image tool's pictures that the agent also put in the folder under a name of its own.
+fn once_each(docs: Vec<Document>, own: Option<&str>) -> Vec<Document> {
+    let pictures = |outside: bool| {
+        docs.iter().filter(move |d| {
+            FileKind::of(&d.path) == FileKind::Picture
+                && Path::new(&d.path).is_absolute() == outside
+        })
+    };
+    let Some(folder) = own.filter(|_| pictures(true).next().is_some()) else {
+        return docs;
+    };
+    let kept: Vec<Vec<u8>> = pictures(false)
+        .filter_map(|d| std::fs::read(Path::new(folder).join(&d.path)).ok())
+        .collect();
+    let twice: HashSet<String> = pictures(true)
+        .filter(|d| std::fs::read(&d.path).is_ok_and(|b| kept.contains(&b)))
+        .map(|d| d.path.clone())
+        .collect();
+    docs.into_iter()
+        .filter(|d| !twice.contains(&d.path))
+        .collect()
+}
 
 /// The pages, documents, tables and pictures under `root` written since `began`, oldest first, by
 /// their path in it. None when there are too many to be results.

@@ -156,9 +156,97 @@ struct Book {
     /// Turns given up on without their end (they would not stop): task id -> turn ids. Their
     /// late end is not news, whatever runs by then.
     let_go: HashMap<String, HashSet<String>>,
+    /// Pictures that the Image tool still makes, by task id. hoocode makes them in the background
+    /// (1.0.26): the turn can end first, and hoocode starts another one when a picture is there.
+    /// Until then the work is not finished.
+    drawing: HashMap<String, Drawing>,
+}
+
+/// The pictures on their way for one task.
+#[derive(Default)]
+struct Drawing {
+    /// Where each one will be, and what it shows.
+    to_come: Vec<(String, String)>,
+    /// Turns that have to end before the work can: the one that asked, and one for each picture,
+    /// which hoocode starts when it is there or failed.
+    turns: usize,
+    /// When the last turn ended, with nothing else running.
+    since: Option<Instant>,
+}
+
+/// How long a picture may take after its turn: hoocode gives one up after 4 minutes.
+const DRAWING: Duration = Duration::from_secs(270);
+
+/// A picture's file, once it is there. The provider decides the ending.
+fn drawn(path: &str) -> Option<String> {
+    let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
+    let ends = ["png", "jpg", "jpeg", "webp", "gif"];
+    let mut paths = std::iter::once(path.to_string()).chain(ends.map(|e| format!("{stem}.{e}")));
+    paths.find(|p| std::path::Path::new(p).is_file())
 }
 
 impl Book {
+    /// The task's pictures that are there now.
+    fn take_drawn(&mut self, task_id: &str) -> Vec<Document> {
+        let mut found = Vec::new();
+        if let Some(d) = self.drawing.get_mut(task_id) {
+            d.to_come.retain(|(path, shows)| match drawn(path) {
+                Some(path) => {
+                    found.push(Document {
+                        path,
+                        kind: "image".into(),
+                        title: shows.clone(),
+                    });
+                    false
+                }
+                None => true,
+            });
+        }
+        found
+    }
+
+    /// A picture is on its way.
+    fn draws(&mut self, task_id: &str, picture: (String, String)) {
+        let d = self.drawing.entry(task_id.to_string()).or_insert(Drawing {
+            turns: 1,
+            ..Default::default()
+        });
+        d.to_come.push(picture);
+        d.turns += 1;
+    }
+
+    /// Whether the turn that just ended leaves pictures to wait for.
+    fn still_draws(&mut self, task_id: &str, now: Instant) -> bool {
+        let Some(d) = self.drawing.get_mut(task_id) else {
+            return false;
+        };
+        d.turns = d.turns.saturating_sub(1);
+        d.since = Some(now);
+        if d.to_come.is_empty() || d.turns == 0 {
+            self.drawing.remove(task_id);
+            return false;
+        }
+        true
+    }
+
+    /// Tasks whose pictures did not come in time.
+    fn gave_up_drawing(&mut self, now: Instant) -> Vec<String> {
+        let late: Vec<String> = self
+            .drawing
+            .iter()
+            .filter(|(t, _)| !self.turns.contains_key(*t))
+            .filter(|(_, d)| {
+                d.since
+                    .is_some_and(|at| now.saturating_duration_since(at) >= DRAWING)
+            })
+            .map(|(t, _)| t.clone())
+            .collect();
+        for t in &late {
+            self.drawing.remove(t);
+        }
+        late
+    }
+
     fn touch(&mut self, task_id: &str) {
         self.used.insert(task_id.to_string(), Instant::now());
     }
@@ -197,7 +285,7 @@ impl Book {
     fn idle(&self, before: Instant) -> Vec<String> {
         self.threads
             .keys()
-            .filter(|t| !self.turns.contains_key(*t))
+            .filter(|t| !self.turns.contains_key(*t) && !self.drawing.contains_key(*t))
             .filter(|t| !self.asks.values().any(|o| o.task == **t))
             .filter(|t| !self.calls.values().any(|(owner, _)| owner == *t))
             .filter(|t| self.used.get(*t).is_none_or(|at| *at <= before))
@@ -215,6 +303,7 @@ impl Book {
         self.heard.remove(task_id);
         self.unstick.remove(task_id);
         self.let_go.remove(task_id);
+        self.drawing.remove(task_id);
         // Its open asks and tool calls belong to the old thread: nothing can answer them now.
         self.asks.retain(|_, o| o.task != task_id);
         self.calls.retain(|_, (owner, _)| owner != task_id);
@@ -482,6 +571,9 @@ impl HoocodeEngine {
         let mut b = lock(&self.book);
         if let Some(id) = r.pointer("/turn/id").and_then(Value::as_str) {
             b.turns.insert(task_id.to_string(), id.to_string());
+        }
+        if let Some(d) = b.drawing.get_mut(task_id) {
+            d.turns += 1;
         }
         b.heard.insert(task_id.to_string(), Instant::now());
         b.touch(task_id);
@@ -1053,6 +1145,13 @@ impl Engine for HoocodeEngine {
 
     fn close_idle(&mut self) {
         self.stop_stalled();
+        let late = lock(&self.book).gave_up_drawing(Instant::now());
+        for task_id in late {
+            let _ = self.events.send(EngineEvent::Finished {
+                task_id,
+                result: Ok(()),
+            });
+        }
         let Some(before) = Instant::now().checked_sub(self.idle_after) else {
             return;
         };
@@ -1081,7 +1180,21 @@ impl Engine for HoocodeEngine {
         let Ok((thread, folder)) = self.thread_of(task_id) else {
             return Ok(());
         };
-        let Some(turn) = lock(&self.book).turns.get(task_id).cloned() else {
+        let running = {
+            let mut b = lock(&self.book);
+            let drew = b.drawing.remove(task_id).is_some();
+            let turn = b.turns.get(task_id).cloned();
+            if turn.is_none() && drew {
+                drop(b);
+                // Only its pictures were on their way: the wait ends here.
+                let _ = self.events.send(EngineEvent::Finished {
+                    task_id: task_id.to_string(),
+                    result: Err("stopped".into()),
+                });
+            }
+            turn
+        };
+        let Some(turn) = running else {
             return Ok(());
         };
         let conn = self.server(&folder)?;
@@ -1119,6 +1232,9 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                     let item = params.get("item").unwrap_or(&Value::Null);
                     if let Some(e) = describe_item(&task_id, item) {
                         send(e);
+                    }
+                    if let Some(on_its_way) = drawing(item) {
+                        lock(book).draws(&task_id, on_its_way);
                     }
                     if let Some((files, chosen)) = written(item) {
                         send(EngineEvent::Wrote {
@@ -1187,6 +1303,25 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                             return;
                         }
                         _ => {}
+                    }
+                    let (pictures, wait) = {
+                        let mut b = lock(book);
+                        let pictures = b.take_drawn(&task_id);
+                        let wait = status == "completed" && b.still_draws(&task_id, Instant::now());
+                        if !wait {
+                            b.drawing.remove(&task_id);
+                        }
+                        (pictures, wait)
+                    };
+                    if !pictures.is_empty() {
+                        send(EngineEvent::Wrote {
+                            task_id: task_id.clone(),
+                            files: pictures,
+                            chosen: false,
+                        });
+                    }
+                    if wait {
+                        return;
                     }
                     let result = match status {
                         "completed" => Ok(()),
@@ -1445,6 +1580,24 @@ fn written(item: &Value) -> Option<(Vec<Document>, bool)> {
         }
         _ => None,
     }
+}
+
+/// A picture that the Image tool started ("img-1 started. … It will be saved to <path>. Do other
+/// work …"): where it will be, and what it shows.
+fn drawing(item: &Value) -> Option<(String, String)> {
+    let is = |k: &str, v: &str| item.get(k).and_then(Value::as_str) == Some(v);
+    if !is("type", "dynamicToolCall") || !is("tool", "Image") || !is("status", "completed") {
+        return None;
+    }
+    let texts = item.get("contentItems").and_then(Value::as_array)?;
+    let path = texts.iter().find_map(|t| {
+        let text = t.get("text").and_then(Value::as_str)?;
+        let rest = text.split_once("It will be saved to ")?.1;
+        let path = rest.split(". Do ").next()?.trim().trim_end_matches('.');
+        (path.starts_with('/') && is_picture_name(path)).then(|| path.to_string())
+    })?;
+    let prompt = item.pointer("/arguments/prompt").and_then(Value::as_str);
+    Some((path, prompt.unwrap_or_default().to_string()))
 }
 
 /// The path in an Image tool result's "Saved to <path> (…)", when it names a picture.
@@ -2291,6 +2444,95 @@ mod tests {
         assert_eq!(req["params"]["threadId"], "th1");
         assert_eq!(req["params"]["turnId"], "u1");
         server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{}}));
+    }
+
+    #[test]
+    fn a_turn_is_not_over_before_its_pictures() {
+        let folder = std::env::temp_dir().join(format!("hoomate-draws-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (tx, events) = mpsc::channel();
+        let book = Mutex::new(Book::default());
+        lock(&book)
+            .tasks_by_thread
+            .insert("th1".into(), "t1".into());
+        let hear = |method: &str, params: Value| {
+            let mut params = params;
+            params["threadId"] = json!("th1");
+            let method = method.to_string();
+            on_incoming(&book, &tx, "/w", Incoming::Notification { method, params });
+        };
+        let starts = |turn: &str| hear("turn/started", json!({"turn": {"id": turn}}));
+        let ends = |turn: &str| {
+            let turn = json!({"id": turn, "status": "completed"});
+            hear("turn/completed", json!({ "turn": turn }));
+        };
+        let draws = |n: u32| {
+            let path = folder.join(format!("img-{n}.png"));
+            let text = format!(
+                "img-{n} started. The file does not exist yet. It will be saved to {}. Do other \
+                 work that is left, or end your turn now.",
+                path.display()
+            );
+            let item = json!({"type": "dynamicToolCall", "tool": "Image", "status": "completed",
+                "success": true, "arguments": {"action": "create", "prompt": "A red kite"},
+                "contentItems": [{"type": "inputText", "text": text}]});
+            hear("item/completed", json!({ "item": item }));
+        };
+        let heard = || -> Vec<String> {
+            let name = |d: &Document| d.path.rsplit('/').next().unwrap().to_string();
+            events
+                .try_iter()
+                .filter_map(|e| match e {
+                    EngineEvent::Wrote { files, .. } => {
+                        assert_eq!(files[0].title, "A red kite");
+                        Some(files.iter().map(name).collect::<Vec<_>>().join(" "))
+                    }
+                    EngineEvent::Finished { result, .. } => Some(format!("{result:?}")),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Two pictures: each one that comes starts a turn. The provider chose another ending.
+        starts("u1");
+        draws(1);
+        draws(2);
+        ends("u1");
+        assert!(heard().is_empty());
+        std::fs::write(folder.join("img-1.png"), "x").unwrap();
+        starts("u2");
+        ends("u2");
+        assert_eq!(heard(), ["img-1.png"]);
+        std::fs::write(folder.join("img-2.webp"), "x").unwrap();
+        starts("u3");
+        ends("u3");
+        assert_eq!(heard(), ["img-2.webp", "Ok(())"]);
+
+        // One that fails starts a turn too, and leaves no file.
+        starts("u4");
+        draws(3);
+        ends("u4");
+        assert!(heard().is_empty());
+        assert!(lock(&book).drawing.contains_key("t1"));
+        starts("u5");
+        ends("u5");
+        assert_eq!(heard(), ["Ok(())"]);
+
+        // One that never comes is given up.
+        starts("u6");
+        draws(4);
+        ends("u6");
+        let now = Instant::now();
+        assert!(lock(&book).gave_up_drawing(now).is_empty());
+        assert_eq!(lock(&book).gave_up_drawing(now + DRAWING * 2), ["t1"]);
+        assert!(lock(&book).drawing.is_empty());
+
+        // One that is there before the turn ends is part of it.
+        starts("u7");
+        draws(5);
+        std::fs::write(folder.join("img-5.png"), "x").unwrap();
+        ends("u7");
+        assert_eq!(heard(), ["img-5.png", "Ok(())"]);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

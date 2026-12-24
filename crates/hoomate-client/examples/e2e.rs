@@ -1226,6 +1226,32 @@ struct Asked {
     last: String,
 }
 
+impl Asked {
+    /// Its artefacts, by path.
+    fn made(&self, ws: &Workspace) -> Vec<String> {
+        ws.artefacts
+            .iter()
+            .filter(|x| x.channel_id == self.channel && x.removed_at.is_none())
+            .map(|x| x.path.clone())
+            .collect()
+    }
+
+    /// The endings of the wanted files that are not among `made`.
+    fn missing(&self, made: &[String]) -> Vec<&'static str> {
+        let wants = self.case.wants().iter().copied();
+        wants
+            .filter(|end| {
+                // hoomate names a lone picture after what it shows.
+                let name = match self.case.kind {
+                    "image" => end.to_string(),
+                    _ => format!("{}{end}", self.name),
+                };
+                !made.iter().any(|p| p.ends_with(&name))
+            })
+            .collect()
+    }
+}
+
 impl Case {
     fn name(&self) -> String {
         format!(
@@ -1250,8 +1276,8 @@ impl Case {
                  small bar chart of four mountain heights to {n}.svg. Run it with python3."
             ),
             "image" => format!(
-                "Use the Image tool once to make a simple picture of a mountain hut, and keep it \
-                 here as {n}.png. If you may not make it, just say so."
+                "Use the Image tool once to make a simple picture of a mountain hut ({n}). If you \
+                 may not make it, just say so."
             ),
             "pair" => format!(
                 "Use the Image tool twice in the same step, for two pictures: a red kite and a blue \
@@ -1403,7 +1429,9 @@ fn go_on(run: &Run, a: &mut Asked) -> Option<Step<()>> {
                 .iter()
                 .any(|m| m.author == Author::Coordinator && !m.step && !m.text.is_empty());
             let ask = ws.channel(&a.channel).and_then(|c| c.ask.clone());
-            (ask, ended.then_some(Ok(())))
+            // A picture comes after the chat's first words.
+            let there = !a.case.yes || a.missing(&a.made(ws)).is_empty();
+            (ask, (ended && there).then_some(Ok(())))
         }
     });
     let Some(ask) = ask else { return over };
@@ -1460,45 +1488,32 @@ fn check_made(run: &Run, a: &Asked) -> Step<String> {
     if pictures && approvals == 0 {
         return Err("a picture was made, or left out, with no approval".into());
     }
-    let list = |ws: &Workspace| -> Vec<String> {
-        ws.artefacts
-            .iter()
-            .filter(|x| x.channel_id == a.channel && x.removed_at.is_none())
-            .map(|x| x.path.clone())
-            .collect()
-    };
     if !a.case.yes {
-        let made = run.client.with_workspace(list);
+        let made = run.client.with_workspace(|ws| a.made(ws));
         let picture = made.iter().find(|p| p.ends_with(".png"));
         if let (true, Some(p)) = (pictures, picture) {
             return Err(format!("{p} was made though it was declined"));
         }
         return Ok(format!("{asked}, {} made", made.len()));
     }
-    let missing = |made: &[String]| -> Vec<&'static str> {
-        let wants = a.case.wants().iter().copied();
-        wants
-            .filter(|end| {
-                !made
-                    .iter()
-                    .any(|p| p.ends_with(&format!("{}{end}", a.name)))
-            })
-            .collect()
-    };
     let start = Instant::now();
     let made = loop {
-        let made = run.client.with_workspace(list);
-        if missing(&made).is_empty() {
+        let made = run.client.with_workspace(|ws| a.made(ws));
+        if a.missing(&made).is_empty() {
             break made;
         }
         if start.elapsed() > Duration::from_secs(10) {
             return Err(format!(
                 "no {:?} among the artefacts {made:?}",
-                missing(&made)
+                a.missing(&made)
             ));
         }
         std::thread::sleep(Duration::from_millis(100));
     };
+    let shown = made.iter().filter(|p| p.ends_with(".png")).count();
+    if pictures && shown != a.case.wants().len() {
+        return Err(format!("not each picture once: {made:?}"));
+    }
     for path in &made {
         lock(&run.heard).documents.clear();
         run.send(ClientMessage::OpenDocument {

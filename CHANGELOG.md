@@ -22,7 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed: made pictures appear, questions wait their turn, screens repaint at once (2026-12-24)
 - **Pictures**: a picture an agent makes while working is kept in the channel folder and listed with
   the artefacts: from the Image tool, copied in the shell, or drawn by a script. So are the pages,
-  documents and tables that a script writes. Before, they never appeared.
+  documents and tables that a script writes. Before, they never appeared. The Image tool works in
+  the background now (hoocode 1.0.26): a task waits for its picture, which gets a name from what it
+  shows.
 - **Artefacts show results, not the code behind them**: a page's styles and scripts no longer have
   rows of their own. When code is all that you asked for, it is the result.
 - **Documents**: the pictures in a Markdown document show, its links open the web page or the file,
