@@ -80,6 +80,7 @@ final class HoomateWalkTests: XCTestCase {
         app.buttons["channel.context"].tap()
         expect(app.buttons["context.fresh"], "Start fresh")
         shot(app, "16-context-light")
+        app.buttons["bar.back"].tap()
 
         // A longer chat: the bar and the box make room for older words, and come back at the newest.
         let more = String(repeating: "Tell me more about herbs that grow well in a small shady bed. ", count: 5)
@@ -88,7 +89,7 @@ final class HoomateWalkTests: XCTestCase {
             app.buttons["box.send"].tap()
             hideKeyboard(app)
         }
-        app.swipeDown()
+        app.swipeDown(velocity: .slow)
         expectGone(app.buttons["bar.back"], "the bar while older words are read")
         shot(app, "17-chat-older-light")
         app.swipeUp()
@@ -147,6 +148,9 @@ final class HoomateWalkTests: XCTestCase {
         // Scheduled, from Home.
         app.buttons["bar.back"].tap()
         go(app, "Home")
+        // The agent's question adds a row and moves the ones under it.
+        let busy = NSPredicate(format: "identifier == 'bar.now' AND label CONTAINS 'working'")
+        expectGone(app.buttons.matching(busy).firstMatch, "the working agent", timeout: 30)
         scrollTo(app, app.buttons["home.scheduled"])
         app.buttons["home.scheduled"].tap()
         expect(rows(app, "", prefix: "schedule.").firstMatch, "the schedule in Scheduled")
@@ -168,7 +172,8 @@ final class HoomateWalkTests: XCTestCase {
         expect(any(app, "document.text"), "the document", timeout: 20)
         shot(app, "31-document-light")
         // The bar makes room as the page is read; a tap, or a little way back, brings it.
-        app.swipeUp()
+        // (A quick swipe runs on to the end, where the bar comes back by itself.)
+        app.swipeUp(velocity: .slow)
         expectGone(app.buttons["bar.back"], "the bar while the document is read")
         shot(app, "31b-document-room-light")
         app.tap()
@@ -204,7 +209,7 @@ final class HoomateWalkTests: XCTestCase {
         shot(app, "34c-page-outside-light")
         app.alerts.buttons["Cancel"].tap()
         // The page fills the screen as it is read.
-        app.swipeUp()
+        app.swipeUp(velocity: .slow)
         expectGone(app.buttons["bar.back"], "the bar while the page is read")
         shot(app, "34d-page-room-light")
         app.swipeDown()
@@ -327,18 +332,23 @@ final class HoomateWalkTests: XCTestCase {
     }
 
     private func expectGone(
-        _ element: XCUIElement, _ what: String, file: StaticString = #filePath, line: UInt = #line
+        _ element: XCUIElement, _ what: String, timeout: TimeInterval = 10,
+        file: StaticString = #filePath, line: UInt = #line
     ) {
         let gone = NSPredicate(format: "exists == false")
         let wait = XCTNSPredicateExpectation(predicate: gone, object: element)
-        XCTAssertEqual(XCTWaiter.wait(for: [wait], timeout: 10), .completed, "still there: \(what)", file: file, line: line)
+        let done = XCTWaiter.wait(for: [wait], timeout: timeout) == .completed
+        if !done { shot(XCUIApplication(), "failed: still there: \(what)") }
+        XCTAssertTrue(done, "still there: \(what)", file: file, line: line)
     }
 
     private func expect(
         _ element: XCUIElement, _ what: String, timeout: TimeInterval = 10,
         file: StaticString = #filePath, line: UInt = #line
     ) {
-        XCTAssertTrue(element.waitForExistence(timeout: timeout), "missing: \(what)", file: file, line: line)
+        let there = element.waitForExistence(timeout: timeout)
+        if !there { shot(XCUIApplication(), "failed: missing: \(what)") }
+        XCTAssertTrue(there, "missing: \(what)", file: file, line: line)
     }
 
     private func shot(_ app: XCUIApplication, _ name: String) {
