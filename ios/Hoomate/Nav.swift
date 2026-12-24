@@ -1,6 +1,7 @@
 import HoomateCore
 import Observation
 import SwiftUI
+import UIKit
 
 /// A page over one of the four places.
 enum Page: Hashable {
@@ -65,13 +66,19 @@ enum Sheet: Identifiable, Equatable {
 @MainActor
 @Observable
 final class Nav {
-    private(set) var place: PlaceId = .home
-    var path: [Page] = []
+    private(set) var place: PlaceId = .home { didSet { barAway = false } }
+    var path: [Page] = [] { didSet { barAway = false } }
     var sheet: Sheet?
     /// The artefact whose box is open.
-    var asking: String?
+    var asking: String? { didSet { barAway = false } }
     /// The bar is put away: a tap on the strip at the bottom brings it back.
     var focus = false
+    /// The bar and its box make room for what is read, until the end, a tap or the way back up.
+    private(set) var barAway = false
+    /// How high they are.
+    @ObservationIgnored var barRoom: CGFloat = 80
+    /// The web page on the screen.
+    @ObservationIgnored var web: OpenWebPage?
     /// The keyboard is up: the bar makes room for it.
     var typing = false
     /// Groups and channels are being arranged.
@@ -113,7 +120,19 @@ final class Nav {
         asking = nil
     }
 
+    /// Puts the bar away or brings it back. It stays on the four places, over an artefact's open
+    /// box, and for who moves with VoiceOver or a switch.
+    func putBar(away: Bool) {
+        let stays = path.isEmpty || typing || asking != nil || UIAccessibility.isVoiceOverRunning
+            || UIAccessibility.isSwitchControlRunning
+        let away = away && !stays
+        guard away != barAway else { return }
+        withAnimation(.easeOut(duration: 0.22)) { barAway = away }
+    }
+
+    /// Back from the bar. In a web page it goes to the page before first.
     func back() {
+        if web?.back() == true { return }
         if !path.isEmpty { path.removeLast() }
         asking = nil
     }

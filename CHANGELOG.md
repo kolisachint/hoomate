@@ -7,15 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed: pages draw as pages, made pictures appear, screens repaint at once (2026-12-24)
-- **Pages**: an HTML artefact opens as the page itself on the Mac (Inkuno's web view, served from
-  its folder) and on the iPhone with its pictures and styles, which the host now sends inside the
-  page. On Linux it still reads as text.
-- **Pictures**: a picture an agent makes while working — with the Image tool, or copied in the
-  shell — is kept in the channel folder and listed with the artefacts. Before, it never appeared.
-- **Chat approvals**: a chat's tool approvals (the Image tool's among them) reach you as buttons,
-  with what it is making named; a channel agent's approvals are still declined for it, now without
-  leaving a stale question behind. Typing while an approval waits is refused instead of lost.
+### Added: working pages, and more room on the iPhone (2026-12-24)
+- **Pages work** on the Mac and the iPhone, as in Inkuno: scripts run, pictures, styles and links to
+  other pages of the folder load, and the options have Reload. The iPhone can Share any document.
+  A page never loads from the internet, and a link to the outside asks before the browser opens. On
+  Linux a page still reads as text, with Open in the browser.
+- **More room on the iPhone**: the bar at the bottom goes away while you read a page, a document or
+  older messages. It comes back at the end, when you scroll back up, or with a tap. A tap on a
+  picture does the same.
+- Agents are told to put all that a page needs in its folder, and to make it fit a phone.
+- Update the host, the desktop app and the iPhone app together: with an older host a page on the
+  iPhone comes without its pictures and styles.
+
+### Fixed: made pictures appear, questions wait their turn, screens repaint at once (2026-12-24)
+- **Pictures**: a picture an agent makes while working is kept in the channel folder and listed with
+  the artefacts: from the Image tool, copied in the shell, or drawn by a script. So are the pages,
+  documents and tables that a script writes. Before, they never appeared.
+- **Chat approvals**: a chat's approvals (the Image tool's among them) reach you as buttons, with
+  what it is making named. They count on Home and in Now, and they notify you like a task's.
+- **Two questions at once**: the second waits until you have answered the first. Before, it was
+  declined or lost.
+- **Your words stay in the box** when they can't be sent yet, for example while an approval waits.
 - **Repaint**: the feed and the Artefacts list update the moment the host speaks, with no need to
   type or click first.
 

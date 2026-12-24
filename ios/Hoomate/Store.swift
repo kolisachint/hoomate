@@ -95,6 +95,7 @@ final class Store {
         client?.disconnect()
         client = nil
         Keychain.delete()
+        PageFiles.forgetAll()
         paired = false
         conn = .connecting
         revision &+= 1
@@ -128,6 +129,7 @@ final class Store {
         case .document(let channel, let path, let text, let picture):
             if document?.channel == channel, document?.path == path {
                 document?.state = picture.isEmpty ? .ready(text) : .picture(picture)
+                document?.copy = Store.copy(path, picture.isEmpty ? Data(text.utf8) : picture)
             }
         case .documentRefused(let channel, let path, let reason):
             if document?.channel == channel, document?.path == path {
@@ -321,6 +323,26 @@ final class Store {
         document = nil
     }
 
+    /// What an HTML page gets its files with.
+    func pageFiles(channel: String, page: String, text: String) -> PageFiles? {
+        client.map { PageFiles(client: $0, channel: channel, page: page, text: text) }
+    }
+
+    /// The open document as a file of this phone, for Share. Each takes the place of the last.
+    private static func copy(_ path: String, _ data: Data) -> URL? {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "share")
+        let name = path.split(separator: "/").last.map(String.init) ?? "document"
+        let file = folder.appending(path: name)
+        do {
+            try? FileManager.default.removeItem(at: folder)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try data.write(to: file)
+            return file
+        } catch {
+            return nil
+        }
+    }
+
     // MARK: Helpers
 
     static func describe(_ error: Error) -> String {
@@ -374,6 +396,10 @@ struct OpenedDocument: Equatable {
     /// Relative to the channel folder.
     let path: String
     var state: State
+    /// The same file on this phone, for Share.
+    var copy: URL?
+
+    func isFile(_ info: ArtefactInfo?) -> Bool { channel == info?.channelId && path == info?.path }
 
     var text: String? {
         if case .ready(let text) = state { return text }

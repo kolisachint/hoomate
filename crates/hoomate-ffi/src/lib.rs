@@ -186,14 +186,15 @@ pub struct BarState {
     pub from: f64,
 }
 
-/// The bar after the words moved to `at`, of `length` that scroll. `feed`: read from its end.
+/// The bar after the words moved to `at`, of `length` that scroll. `room`: how high the bar is.
+/// `feed`: read from its end.
 #[uniffi::export]
-pub fn bar_moved(bar: BarState, at: f64, length: f64, feed: bool) -> BarState {
+pub fn bar_moved(bar: BarState, at: f64, length: f64, room: f64, feed: bool) -> BarState {
     let hoomate_core::bar::BarState { away, from } = hoomate_core::bar::BarState {
         away: bar.away,
         from: bar.from,
     }
-    .moved(at, length, feed);
+    .moved(at, length, room, feed);
     BarState { away, from }
 }
 

@@ -81,6 +81,22 @@ final class HoomateWalkTests: XCTestCase {
         expect(app.buttons["context.fresh"], "Start fresh")
         shot(app, "16-context-light")
 
+        // A longer chat: the bar and the box make room for older words, and come back at the newest.
+        let more = String(repeating: "Tell me more about herbs that grow well in a small shady bed. ", count: 5)
+        for _ in 1...3 {
+            type(app, more)
+            app.buttons["box.send"].tap()
+            hideKeyboard(app)
+        }
+        app.swipeDown()
+        expectGone(app.buttons["bar.back"], "the bar while older words are read")
+        shot(app, "17-chat-older-light")
+        app.swipeUp()
+        app.swipeUp()
+        expect(app.buttons["bar.back"], "the bar at the newest words")
+        expect(any(app, "box.field"), "the box at the newest words")
+        shot(app, "18-chat-newest-light")
+
         // The bar leads to the top of Chat.
         app.buttons["bar.place"].tap()
         expect(rows(app, "chat").firstMatch, "the chats again")
@@ -151,6 +167,12 @@ final class HoomateWalkTests: XCTestCase {
         row(app, "artefact", "planting-calendar.md").tap()
         expect(any(app, "document.text"), "the document", timeout: 20)
         shot(app, "31-document-light")
+        // The bar makes room as the page is read; a tap, or a little way back, brings it.
+        app.swipeUp()
+        expectGone(app.buttons["bar.back"], "the bar while the document is read")
+        shot(app, "31b-document-room-light")
+        app.tap()
+        expect(app.buttons["bar.back"], "the bar after a tap")
         app.buttons["bar.ask"].tap()
         expect(any(app, "box.field"), "the document's box")
         shot(app, "32-document-ask-light")
@@ -165,7 +187,50 @@ final class HoomateWalkTests: XCTestCase {
         row(app, "artefact", "bed-plan.html").tap()
         expect(any(app, "document.page"), "the page", timeout: 20)
         expect(app.staticTexts["Bed plan"].firstMatch, "the page's own words", timeout: 20)
+        // Its script and its style came from the laptop, and it can be pressed.
+        expect(app.staticTexts["Tomatoes"].firstMatch, "what the page's script draws", timeout: 20)
         shot(app, "34-page-light")
+        app.webViews.buttons["Water the beds"].tap()
+        expect(app.staticTexts["Watered, 1 so far"].firstMatch, "the page's button at work")
+        // A link to another page of the folder, and Back.
+        app.webViews.links["Notes on the beds"].tap()
+        expect(app.staticTexts["The left bed has more sun."].firstMatch, "the second page", timeout: 20)
+        shot(app, "34b-page-second-light")
+        app.buttons["bar.back"].tap()
+        expect(app.webViews.buttons["Water the beds"], "the first page again", timeout: 20)
+        // The outside asks first.
+        app.webViews.links["More on raised beds"].tap()
+        expect(app.alerts.buttons["Cancel"], "the question before the browser opens")
+        shot(app, "34c-page-outside-light")
+        app.alerts.buttons["Cancel"].tap()
+        // The page fills the screen as it is read.
+        app.swipeUp()
+        expectGone(app.buttons["bar.back"], "the bar while the page is read")
+        shot(app, "34d-page-room-light")
+        app.swipeDown()
+        expect(app.buttons["bar.back"], "the bar on the way back up")
+        // Its options: Reload and Share.
+        app.buttons["bar.options"].tap()
+        expect(app.buttons["Share"], "Share in the page's options")
+        shot(app, "34e-page-options-light")
+        app.buttons["Reload"].tap()
+        expect(app.staticTexts["Watered, 1 so far"].firstMatch, "what the page kept, after Reload", timeout: 20)
+        // A file with a viewer of its own opens in it.
+        app.webViews.links["The planting calendar"].tap()
+        expect(any(app, "document.text"), "the linked document", timeout: 20)
+        app.buttons["bar.back"].tap()
+        expect(any(app, "document.page"), "the page again", timeout: 20)
+        app.buttons["bar.back"].tap()
+
+        // A picture: a tap puts the bar away, the next brings it back.
+        row(app, "artefact", "garden.png").tap()
+        let picture = any(app, "document.picture")
+        expect(picture, "the picture", timeout: 20)
+        picture.tap()
+        expectGone(app.buttons["bar.back"], "the bar over the picture")
+        shot(app, "34f-picture-light")
+        picture.tap()
+        expect(app.buttons["bar.back"], "the bar after a second tap")
         app.buttons["bar.back"].tap()
 
         // One box asks, finds and schedules.
@@ -259,6 +324,14 @@ final class HoomateWalkTests: XCTestCase {
             app.swipeUp()
             tries += 1
         }
+    }
+
+    private func expectGone(
+        _ element: XCUIElement, _ what: String, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let gone = NSPredicate(format: "exists == false")
+        let wait = XCTNSPredicateExpectation(predicate: gone, object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [wait], timeout: 10), .completed, "still there: \(what)", file: file, line: line)
     }
 
     private func expect(

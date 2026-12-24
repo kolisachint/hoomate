@@ -90,6 +90,8 @@ private struct PageFrame<Box: View>: ViewModifier {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Palette.bg.ignoresSafeArea())
             .safeAreaInset(edge: .bottom, spacing: 0) {
+                // The box stays alive while it makes room: it may hold words or files.
+                let away = nav.barAway && page != nil
                 VStack(spacing: 8) {
                     box
                     if !nav.typing { BottomBar(page: page) }
@@ -109,6 +111,18 @@ private struct PageFrame<Box: View>: ViewModifier {
                     .ignoresSafeArea(edges: .bottom)
                     .allowsHitTesting(false)
                 }
+                .background {
+                    GeometryReader { space in
+                        Color.clear
+                            .onAppear { nav.barRoom = space.size.height }
+                            .onChange(of: space.size.height) { _, high in nav.barRoom = high }
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: away)
+                .frame(height: away ? 0 : nil, alignment: .top)
+                .opacity(away ? 0 : 1)
+                .allowsHitTesting(!away)
+                .accessibilityHidden(away)
             }
             // Words that scroll away don't run behind the clock.
             .overlay(alignment: .top) {
@@ -139,6 +153,7 @@ struct PageScroll<Content: View>: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 14)
                 .id("page")
+                .makesRoom()
             }
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: nav.toTop) { _, _ in
@@ -401,6 +416,16 @@ struct BottomBar: View {
         Menu {
             NodeLines(node: node)
             Divider()
+            if case .artefact(let id) = node, let doc = store.document, doc.isFile(store.artefact(id)) {
+                if documentIsHtml(path: doc.path) {
+                    Button { nav.web?.reload() } label: {
+                        Label("Reload", systemImage: "arrow.clockwise")
+                    }
+                }
+                if let copy = doc.copy {
+                    ShareLink(item: copy) { Label("Share", systemImage: "square.and.arrow.up") }
+                }
+            }
             Button { nav.focus = true } label: {
                 Label("Focus", systemImage: "arrow.up.left.and.arrow.down.right")
             }

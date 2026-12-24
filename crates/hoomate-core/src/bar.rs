@@ -4,11 +4,10 @@
 
 /// How far a finger has to take the words before the bar moves.
 const FAR: f64 = 24.;
-/// Closer to the end than this the bar stays: it is about to be wanted.
-const NEAR_END: f64 = 160.;
+/// Closer to the end than the bar's own room and this, the bar stays. Its room goes to the words
+/// when it goes, so nearer than that the words would already be at their end, and bring it back.
+const NEAR_END: f64 = 40.;
 const AT_END: f64 = 8.;
-/// Something that scrolls less than this keeps its bar.
-const SHORT: f64 = 240.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct BarState {
@@ -19,18 +18,19 @@ pub struct BarState {
 }
 
 impl BarState {
-    /// The words moved to `at`, of `length` that scroll. `feed`: its end is where it starts.
-    pub fn moved(self, at: f64, length: f64, feed: bool) -> BarState {
+    /// The words moved to `at`, of `length` that scroll. `room`: how high the bar is. `feed`: it is
+    /// read from its end.
+    pub fn moved(self, at: f64, length: f64, room: f64, feed: bool) -> BarState {
         let at = at.clamp(0., length.max(0.));
         let left = length - at;
         let here = |away| BarState { away, from: at };
-        if length < SHORT || left <= AT_END || (!feed && at <= AT_END) {
+        if left <= AT_END || (!feed && at <= AT_END) {
             return here(false);
         }
         // How far it was read on since the turn: down a page, or back up a feed.
         let read = if feed { self.from - at } else { at - self.from };
         match self.away {
-            false if read > FAR && left > NEAR_END => here(true),
+            false if read > FAR && left > room + NEAR_END => here(true),
             true if read < -FAR && !feed => here(false),
             // The turn follows the finger while it goes the way that changes nothing.
             away if (read < 0.) != away => here(away),
@@ -52,7 +52,7 @@ mod tests {
         stops
             .iter()
             .map(|at| {
-                s = s.moved(*at, length, feed);
+                s = s.moved(*at, length, 90., feed);
                 if s.away { '-' } else { 'B' }
             })
             .collect()
@@ -74,12 +74,12 @@ mod tests {
     fn the_end_of_a_page_does_not_flicker() {
         // The bar comes back at the end, which makes the page longer; reading on to its new end
         // keeps the bar.
-        let mut s = BarState::default().moved(700., 1000., false);
+        let mut s = BarState::default().moved(700., 1000., 90., false);
         assert!(s.away);
-        s = s.moved(1000., 1000., false);
+        s = s.moved(1000., 1000., 90., false);
         assert!(!s.away);
         for at in [1030., 1060., 1100.] {
-            s = s.moved(at, 1100., false);
+            s = s.moved(at, 1100., 90., false);
             assert!(!s.away, "{at}");
         }
     }
@@ -94,19 +94,24 @@ mod tests {
             away: false,
             from: 500.,
         };
-        assert!(!tapped.moved(490., 1000., true).away);
-        assert!(!tapped.moved(600., 1000., true).away);
+        assert!(!tapped.moved(490., 1000., 90., true).away);
+        assert!(!tapped.moved(600., 1000., 90., true).away);
         assert!(
             tapped
-                .moved(600., 1000., true)
-                .moved(570., 1000., true)
+                .moved(600., 1000., 90., true)
+                .moved(570., 1000., 90., true)
                 .away
         );
     }
 
     #[test]
-    fn a_short_page_keeps_its_bar() {
-        assert_eq!(walk(&[50., 100., 150.], 200., false), "BBB");
+    fn a_short_page_does_not_flicker() {
+        // Too short for the bar's room: it stays.
+        assert_eq!(walk(&[30., 60., 100.], 150., false), "BBB");
         assert_eq!(walk(&[0., -40.], -300., false), "BB");
+        // Just long enough: the bar goes, its 90 go to the words, and it is still away.
+        let s = BarState::default().moved(30., 200., 90., false);
+        assert!(s.away);
+        assert!(s.moved(30., 110., 90., false).away);
     }
 }

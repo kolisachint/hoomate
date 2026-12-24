@@ -56,6 +56,7 @@ struct ChannelView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 6)
+                .makesRoom(feed: true)
             }
             .scrollDismissesKeyboard(.interactively)
             .onAppear { reader.scrollTo("end", anchor: .bottom) }

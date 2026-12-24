@@ -1,7 +1,6 @@
 import HoomateCore
 import InkunoMarkdown
 import SwiftUI
-import WebKit
 
 // A task, an artefact, and a context: each fills the screen.
 
@@ -251,13 +250,15 @@ struct FileView: View {
 /// A file's words, page, table or picture. The laptop reads it.
 ///
 /// Markdown and tables are drawn by Inkuno's reader and a picture by Inkuno's viewer (its Swift
-/// package InkunoMarkdown). An HTML page draws as itself in a web view with its scripts off.
+/// package InkunoMarkdown). An HTML page draws as itself (`WebPage`).
 struct DocumentBody: View {
     @Environment(Store.self) private var store
+    @Environment(Nav.self) private var nav
     let channelId: String
     let path: String
     let version: UInt32
     @State private var reader = MarkdownReaderController()
+    @State private var watch = ScrollWatch()
 
     var body: some View {
         let doc = store.document.flatMap { $0.channel == channelId && $0.path == path ? $0 : nil }
@@ -276,13 +277,16 @@ struct DocumentBody: View {
         switch state {
         case .ready(let text):
             if documentIsHtml(path: path) {
-                HTMLPage(html: text)
+                WebPage(channelId: channelId, path: path, text: text)
                     .accessibilityIdentifier("document.page")
             } else if documentReadsAsPage(path: path) {
                 MarkdownReaderView(
                     controller: reader, text: documentTextToShow(path: path, text: text), mode: .read)
                     .padding(.horizontal, 16)
-                    .onAppear { reader.textView.backgroundColor = .clear }
+                    .onAppear {
+                        reader.textView.backgroundColor = .clear
+                        watch.follow(reader.textView, nav: nav)
+                    }
                     .accessibilityIdentifier("document.text")
             } else {
                 ScrollView {
@@ -291,6 +295,7 @@ struct DocumentBody: View {
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(16)
+                        .makesRoom()
                 }
                 .accessibilityIdentifier("document.text")
             }
@@ -298,6 +303,8 @@ struct DocumentBody: View {
             if let image = UIImage(data: data) {
                 PictureViewer(image: image, name: documentName(path: path))
                     .id(path)
+                    // A picture doesn't scroll: a tap puts the bar away and brings it back.
+                    .onTapGesture { nav.putBar(away: !nav.barAway) }
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel(documentName(path: path))
                     .accessibilityIdentifier("document.picture")
@@ -315,46 +322,6 @@ struct DocumentBody: View {
         QuietLine(text)
             .padding(16)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-}
-
-/// An HTML page as it is, with its scripts off. A link opens in the browser.
-private struct HTMLPage: UIViewRepresentable {
-    let html: String
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> WKWebView {
-        let configuration = WKWebViewConfiguration()
-        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
-        configuration.websiteDataStore = .nonPersistent()
-        let view = WKWebView(frame: .zero, configuration: configuration)
-        view.navigationDelegate = context.coordinator
-        return view
-    }
-
-    func updateUIView(_ view: WKWebView, context: Context) {
-        guard context.coordinator.shown != html else { return }
-        context.coordinator.shown = html
-        view.loadHTMLString(documentPage(html: html), baseURL: nil)
-    }
-
-    final class Coordinator: NSObject, WKNavigationDelegate {
-        var shown: String?
-
-        func webView(
-            _ webView: WKWebView, decidePolicyFor action: WKNavigationAction
-        ) async -> WKNavigationActionPolicy {
-            guard action.navigationType == .linkActivated, let url = action.request.url else {
-                return .allow
-            }
-            // A place on the page itself.
-            if url.scheme == "about" { return .allow }
-            if ["http", "https", "mailto"].contains(url.scheme ?? "") {
-                await UIApplication.shared.open(url)
-            }
-            return .cancel
-        }
     }
 }
 
