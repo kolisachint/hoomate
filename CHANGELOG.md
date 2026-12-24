@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rows of their own. When code is all that you asked for, it is the result.
 - **Documents**: the pictures in a Markdown document show, its links open the web page or the file,
   and a drawing (SVG) draws. Before, both apps showed neither, and an SVG as its source.
+  On the desktop a scrolled document no longer covers its title and buttons, a link to a heading
+  goes there, and Back from a linked document returns to the one with the link.
 - **Chat approvals**: a chat's approvals (the Image tool's among them) reach you as buttons, with
   what it is making named. They count on Home and in Now, and they notify you like a task's.
 - **Two questions at once**: the second waits until you have answered the first. Before, it was

@@ -517,7 +517,16 @@ impl Render for DocumentView {
                 .size_full()
                 .min_h_0()
                 .when(self.shows_outline(cx), |d| d.child(self.render_outline(cx)))
-                .child(div().flex_1().min_w_0().h_full().child(self.reader.clone()))
+                // Cut off at its edges: the reader paints lines and pictures that are half scrolled
+                // away whole, which covered the bar over it.
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .overflow_hidden()
+                        .child(self.reader.clone()),
+                )
                 .into_any_element(),
             DocState::Picture { .. } => match self.picture.clone() {
                 Some(picture) => div()
