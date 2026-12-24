@@ -90,11 +90,11 @@ final class HoomateWalkTests: XCTestCase {
             hideKeyboard(app)
         }
         app.swipeDown(velocity: .slow)
-        expectGone(app.buttons["bar.back"], "the bar while older words are read")
+        expectBar(app, away: true, "the bar while older words are read")
         shot(app, "17-chat-older-light")
         app.swipeUp()
         app.swipeUp()
-        expect(app.buttons["bar.back"], "the bar at the newest words")
+        expectBar(app, away: false, "the bar at the newest words")
         expect(any(app, "box.field"), "the box at the newest words")
         shot(app, "18-chat-newest-light")
 
@@ -161,7 +161,7 @@ final class HoomateWalkTests: XCTestCase {
         app.buttons["form.cancel"].tap()
     }
 
-    func test4Artefacts() {
+    func test4Document() {
         let app = launch(theme: "light")
         go(app, "Artefacts")
         expect(row(app, "artefact", "planting-calendar.md"), "the planting calendar")
@@ -174,16 +174,19 @@ final class HoomateWalkTests: XCTestCase {
         // The bar makes room as the page is read; a tap, or a little way back, brings it.
         // (A quick swipe runs on to the end, where the bar comes back by itself.)
         app.swipeUp(velocity: .slow)
-        expectGone(app.buttons["bar.back"], "the bar while the document is read")
+        expectBar(app, away: true, "the bar while the document is read")
         shot(app, "31b-document-room-light")
         app.tap()
-        expect(app.buttons["bar.back"], "the bar after a tap")
+        expectBar(app, away: false, "the bar after a tap")
         app.buttons["bar.ask"].tap()
         expect(any(app, "box.field"), "the document's box")
         shot(app, "32-document-ask-light")
         hideKeyboard(app)
-        app.buttons["bar.back"].tap()
+    }
 
+    func test5Page() {
+        let app = launch(theme: "light")
+        go(app, "Artefacts")
         // A table and a page.
         row(app, "artefact", "seed-costs.csv").tap()
         expect(any(app, "document.text"), "the table", timeout: 20)
@@ -221,10 +224,10 @@ final class HoomateWalkTests: XCTestCase {
         app.alerts.buttons["Cancel"].tap()
         // The page fills the screen as it is read.
         app.swipeUp(velocity: .slow)
-        expectGone(app.buttons["bar.back"], "the bar while the page is read")
+        expectBar(app, away: true, "the bar while the page is read")
         shot(app, "34d-page-room-light")
         app.swipeDown()
-        expect(app.buttons["bar.back"], "the bar on the way back up")
+        expectBar(app, away: false, "the bar on the way back up")
         // Its options: Reload and Share.
         app.buttons["bar.options"].tap()
         expect(app.buttons["Share"], "Share in the page's options")
@@ -236,17 +239,20 @@ final class HoomateWalkTests: XCTestCase {
         expect(any(app, "document.text"), "the linked document", timeout: 20)
         app.buttons["bar.back"].tap()
         expect(any(app, "document.page"), "the page again", timeout: 20)
-        app.buttons["bar.back"].tap()
+    }
 
+    func test6Picture() {
+        let app = launch(theme: "light")
+        go(app, "Artefacts")
         // A picture: a tap puts the bar away, the next brings it back.
         row(app, "artefact", "garden.png").tap()
         let picture = any(app, "document.picture")
         expect(picture, "the picture", timeout: 20)
         picture.tap()
-        expectGone(app.buttons["bar.back"], "the bar over the picture")
+        expectBar(app, away: true, "the bar over the picture")
         shot(app, "34f-picture-light")
         picture.tap()
-        expect(app.buttons["bar.back"], "the bar after a second tap")
+        expectBar(app, away: false, "the bar after a second tap")
         app.buttons["bar.back"].tap()
 
         // One box asks, finds and schedules.
@@ -264,7 +270,7 @@ final class HoomateWalkTests: XCTestCase {
         expect(app.buttons["channel.context"], "the channel", timeout: 30)
     }
 
-    func test5Settings() {
+    func test7Settings() {
         let app = launch(theme: "light")
         expect(app.buttons["home.settings"], "Settings on Home")
         app.buttons["home.settings"].tap()
@@ -340,6 +346,18 @@ final class HoomateWalkTests: XCTestCase {
             app.swipeUp()
             tries += 1
         }
+    }
+
+    /// The bar has made room, or is back. (It slides out below the screen, and stays in the tree.)
+    private func expectBar(
+        _ app: XCUIApplication, away: Bool, _ what: String, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let end = Date(timeIntervalSinceNow: 10)
+        let back = app.buttons["bar.back"]
+        while back.isHittable == away, Date() < end { usleep(200_000) }
+        let right = back.isHittable != away
+        if !right { shot(app, "failed: \(what)") }
+        XCTAssertTrue(right, "\(away ? "still there" : "missing"): \(what)", file: file, line: line)
     }
 
     private func expectGone(
