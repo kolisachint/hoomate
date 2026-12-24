@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added: working pages, and more room on the iPhone (2026-12-24)
 - **Pages work** on the Mac and the iPhone, as in Inkuno: scripts run, pictures, styles and links to
-  other pages of the folder load, and the options have Reload. The iPhone can Share any document.
+  other pages of the folder load, and the options have Reload. The iPhone can Share any document,
+  and a page there can ask with `confirm` and `prompt`; the Mac's web view leaves those out.
   A page never loads from the internet, and a link to the outside asks before the browser opens. On
   Linux a page still reads as text, with Open in the browser.
 - **More room on the iPhone**: the bar at the bottom goes away while you read a page, a document or

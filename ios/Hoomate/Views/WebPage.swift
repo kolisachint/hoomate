@@ -76,6 +76,7 @@ private struct WebPageView: UIViewRepresentable {
         configuration.allowsInlineMediaPlayback = true
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
+        view.uiDelegate = context.coordinator
         context.coordinator.watch.follow(view.scrollView, nav: nav)
         if let url = files.address { view.load(URLRequest(url: url)) }
         nav.web = OpenWebPage(view: view, address: files.address)
@@ -92,7 +93,7 @@ private struct WebPageView: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         var parent: WebPageView
         let watch = ScrollWatch()
 
@@ -123,6 +124,52 @@ private struct WebPageView: UIViewRepresentable {
 
         /// iOS stopped the page to save memory.
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { webView.reload() }
+
+        // `alert`, `confirm` and `prompt`: without these the page would hear Cancel at once.
+
+        func webView(
+            _ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+            initiatedByFrame frame: WKFrameInfo
+        ) async {
+            _ = await asked(message, over: webView, cancel: false)
+        }
+
+        func webView(
+            _ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+            initiatedByFrame frame: WKFrameInfo
+        ) async -> Bool {
+            await asked(message, over: webView) != nil
+        }
+
+        func webView(
+            _ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String,
+            defaultText: String?, initiatedByFrame frame: WKFrameInfo
+        ) async -> String? {
+            await asked(prompt, over: webView, words: defaultText ?? "")
+        }
+
+        /// The page's question. Nil for Cancel, else the words, which are empty without a field.
+        private func asked(
+            _ message: String, over webView: WKWebView, cancel: Bool = true, words: String? = nil
+        ) async -> String? {
+            var top = webView.window?.rootViewController
+            while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
+            guard let top, top.presentedViewController == nil else { return nil }
+            return await withCheckedContinuation { answer in
+                let name = documentName(path: parent.files.page)
+                let panel = UIAlertController(title: name, message: message, preferredStyle: .alert)
+                if let words { panel.addTextField { $0.text = words } }
+                if cancel {
+                    panel.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in
+                        answer.resume(returning: nil)
+                    })
+                }
+                panel.addAction(UIAlertAction(title: "OK", style: .default) { [weak panel] _ in
+                    answer.resume(returning: panel?.textFields?.first?.text ?? "")
+                })
+                top.present(panel, animated: true)
+            }
+        }
     }
 }
 
@@ -153,7 +200,9 @@ final class PageFiles: NSObject, WKURLSchemeHandler {
     private let channel: String
     /// An HTML page itself is here before it is asked for the first time.
     private var first: Data?
-    private var tasks: [ObjectIdentifier: any WKURLSchemeTask] = [:]
+    /// The requests that wait, each with a number: a new one can stand where a stopped one stood.
+    private var tasks: [Int: any WKURLSchemeTask] = [:]
+    private var last = 0
     /// A request waits for its answer on a thread of its own.
     private let queue: OperationQueue = {
         let queue = OperationQueue()
@@ -186,7 +235,8 @@ final class PageFiles: NSObject, WKURLSchemeHandler {
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         guard let url = task.request.url else { return }
-        let id = ObjectIdentifier(task)
+        last += 1
+        let id = last
         tasks[id] = task
         if let first, url == address {
             self.first = nil
@@ -201,11 +251,11 @@ final class PageFiles: NSObject, WKURLSchemeHandler {
     }
 
     func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
-        tasks[ObjectIdentifier(task)] = nil
+        tasks = tasks.filter { $0.value !== task }
     }
 
     /// Answers a request that still waits. A task that was stopped may not be touched.
-    private func answer(_ id: ObjectIdentifier, _ url: URL, _ file: PageFile?) {
+    private func answer(_ id: Int, _ url: URL, _ file: PageFile?) {
         guard let task = tasks.removeValue(forKey: id) else { return }
         var status = 200
         var data = file?.data ?? Data()

@@ -69,7 +69,7 @@ cat >"$files/bed-plan.html" <<'EOF'
 <link rel="stylesheet" href="bed-plan.css"></head>
 <body><h1>Bed plan</h1><p>Two beds, each 1 m by 2 m.</p>
 <p id="beds">The script did not run.</p>
-<p><button id="water">Water the beds</button> <span id="watered">Not watered yet</span></p>
+<p><button id="water">Water the beds</button> <button id="clear">Clear</button> <span id="watered">Not watered yet</span></p>
 <p><img src="beds.svg" alt="The two beds from above" width="240" height="120"></p>
 <p><a href="bed-notes.html">Notes on the beds</a></p>
 <p><a href="planting-calendar.md">The planting calendar</a></p>
@@ -92,6 +92,7 @@ let times = Number(localStorage.getItem("watered") || 0);
 const say = () => { document.getElementById("watered").textContent = times ? `Watered, ${times} so far` : "Not watered yet"; };
 document.getElementById("water").onclick = () => { times += 1; localStorage.setItem("watered", times); say(); };
 say();
+document.getElementById("clear").onclick = () => { if (confirm("Start counting again?")) { times = 0; localStorage.setItem("watered", 0); say(); } };
 for (let week = 1; week <= 20; week++) {
   const li = document.createElement("li");
   li.textContent = `Week ${week}: look at the beds, pull the weeds and water them if it was dry.`;

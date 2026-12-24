@@ -913,8 +913,8 @@ a file rather than repeat what is in it.";
 pub const PAGES: &str = "An HTML page you make for the person opens inside hoomate, on a phone \
 too, with no internet: its scripts run, but anything it loads from the web stays blank. So put \
 its styles and scripts in the page, or in files beside it that it names with relative paths, use \
-no CDN and no web fonts, draw charts with your own script or as SVG, and make it fit a narrow \
-screen.";
+no CDN and no web fonts, draw charts with your own script or as SVG, ask and tell on the page \
+itself and not with alert, confirm or prompt, and make it fit a narrow screen.";
 
 /// The line of a worker's instructions while the person sees only final answers. A change to
 /// Show reaches a session when it next opens.

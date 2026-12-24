@@ -197,6 +197,17 @@ final class HoomateWalkTests: XCTestCase {
         shot(app, "34-page-light")
         app.webViews.buttons["Water the beds"].tap()
         expect(app.staticTexts["Watered, 1 so far"].firstMatch, "the page's button at work")
+        // It can ask, and hears the answer.
+        app.webViews.buttons["Clear"].tap()
+        expect(app.alerts.staticTexts["Start counting again?"], "the page's question")
+        app.alerts.buttons["Cancel"].tap()
+        expect(app.staticTexts["Watered, 1 so far"].firstMatch, "the count after Cancel")
+        app.webViews.buttons["Clear"].tap()
+        expect(app.alerts.buttons["OK"], "the page's question again")
+        app.alerts.buttons["OK"].tap()
+        expect(app.staticTexts["Not watered yet"].firstMatch, "the count after OK")
+        app.webViews.buttons["Water the beds"].tap()
+        expect(app.staticTexts["Watered, 1 so far"].firstMatch, "the count from the start")
         // A link to another page of the folder, and Back.
         app.webViews.links["Notes on the beds"].tap()
         expect(app.staticTexts["The left bed has more sun."].firstMatch, "the second page", timeout: 20)
