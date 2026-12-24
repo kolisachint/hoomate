@@ -10,9 +10,10 @@ struct PairingView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             Spacer()
-            Image(systemName: "laptopcomputer.and.iphone")
-                .font(.system(size: 44))
-                .foregroundStyle(Palette.accent)
+            Image("BrandTile")
+                .resizable()
+                .frame(width: 72, height: 72)
+                .accessibilityHidden(true)
             Text("Pair with your laptop")
                 .font(.largeTitle.bold())
             Text("On the laptop, run `hoomate pair` and paste the line it prints. It starts with hoomate://.")

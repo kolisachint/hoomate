@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=hoomate
+Comment=One person and a swarm of agents, on your own laptop
+Exec=hoomate-desktop
+Icon=dev.hoomate.Hoomate
+StartupWMClass=dev.hoomate.Hoomate
+Categories=Utility;Development;
+Terminal=false
