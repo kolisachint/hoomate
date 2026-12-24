@@ -133,7 +133,9 @@ impl Default for Origin<'_> {
 
 #[derive(Default)]
 struct Made {
+    /// hoocode's list at the end of the turn, with titles.
     chosen: Vec<Document>,
+    /// What each step said it wrote: the Image tool's pictures and the shell's copies too.
     wrote: Vec<Document>,
 }
 
@@ -1649,12 +1651,8 @@ impl Host {
     fn chat_made(&mut self, channel: &Channel) {
         let key = channel_key(&channel.id);
         let made = self.written.remove(&key).unwrap_or_default();
-        let (docs, chosen) = if made.chosen.is_empty() {
-            (self.with_found(&key, &channel.folder, made.wrote), false)
-        } else {
-            (made.chosen, true)
-        };
-        let docs = self.made(&channel.id, None, docs, chosen);
+        let docs = self.results(&key, Some(&channel.folder), made);
+        let docs = self.made(&channel.id, None, docs);
         if docs.is_empty() {
             return;
         }
@@ -1697,17 +1695,9 @@ impl Host {
         match result {
             Ok(()) => {
                 let made = self.written.remove(task_id).unwrap_or_default();
-                // In a project of the person's own, the files it changed are not results: only
-                // what the agent names is.
-                let (docs, chosen) = match made.chosen.is_empty() {
-                    true if t.folder.is_empty() => {
-                        let folder = self.folder_of(&t.channel_id);
-                        (self.with_found(task_id, &folder, made.wrote), false)
-                    }
-                    true => (Vec::new(), false),
-                    false => (made.chosen, true),
-                };
-                let docs = self.made(&t.channel_id, Some(task_id), docs, chosen);
+                let own = t.folder.is_empty().then(|| self.folder_of(&t.channel_id));
+                let docs = self.results(task_id, own.as_deref(), made);
+                let docs = self.made(&t.channel_id, Some(task_id), docs);
                 t.state = TaskState::Done;
                 t.closed = false;
                 t.seen = false;

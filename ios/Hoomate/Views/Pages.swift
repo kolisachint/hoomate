@@ -250,7 +250,7 @@ struct FileView: View {
 /// A file's words, page, table or picture. The laptop reads it.
 ///
 /// Markdown and tables are drawn by Inkuno's reader and a picture by Inkuno's viewer (its Swift
-/// package InkunoMarkdown). An HTML page draws as itself (`WebPage`).
+/// package InkunoMarkdown). An HTML page and a drawing (SVG) draw as themselves (`WebPage`).
 struct DocumentBody: View {
     @Environment(Store.self) private var store
     @Environment(Nav.self) private var nav
@@ -264,6 +264,12 @@ struct DocumentBody: View {
         let doc = store.document.flatMap { $0.channel == channelId && $0.path == path ? $0 : nil }
         content(doc?.state)
             .task(id: "\(channelId)/\(path)#\(version)") {
+                store.lendPictures(to: reader, channel: channelId, page: path)
+                reader.onOpenLink = { [nav, store, channelId, path] link, _ in
+                    guard link.kind == .note else { return }
+                    nav.openFile(
+                        documentLinked(page: path, link: link.target), channel: channelId, store: store)
+                }
                 store.openDocument(channel: channelId, path: path)
             }
             .onDisappear {
@@ -276,7 +282,7 @@ struct DocumentBody: View {
     @ViewBuilder private func content(_ state: OpenedDocument.State?) -> some View {
         switch state {
         case .ready(let text):
-            if documentIsHtml(path: path) {
+            if documentIsHtml(path: path) || documentIsSvg(path: path) {
                 WebPage(channelId: channelId, path: path, text: text)
                     .accessibilityIdentifier("document.page")
             } else if documentReadsAsPage(path: path) {

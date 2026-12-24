@@ -27,7 +27,7 @@ struct WebPage: View {
             if let rules, let files {
                 WebPageView(
                     files: files, rules: rules, nav: nav,
-                    open: { open($0) }, ask: { outside = $0 },
+                    open: { nav.openFile($0, channel: channelId, store: store) }, ask: { outside = $0 },
                     cantSave: { store.say("A page can't save files on the iPhone. Open it on the laptop for that.") })
                     .id(ObjectIdentifier(files))
             } else if unsafe {
@@ -54,15 +54,6 @@ struct WebPage: View {
             Button("Open") { UIApplication.shared.open(url) }
         } message: { url in
             Text(url.absoluteString)
-        }
-    }
-
-    /// A Markdown file, a table or a picture that the page links to opens as it always does.
-    private func open(_ path: String) {
-        if let id = store.read(nil, { $0.artefactAt(channelId: channelId, path: path) }) {
-            nav.open(.artefact(id))
-        } else {
-            nav.open(.file(channel: channelId, path: path))
         }
     }
 }
@@ -160,7 +151,7 @@ final class PageFiles: NSObject, WKURLSchemeHandler {
     let memory: WKWebsiteDataStore
     private let client: HoomateClient
     private let channel: String
-    /// The page itself is here before it is asked for the first time.
+    /// An HTML page itself is here before it is asked for the first time.
     private var first: Data?
     private var tasks: [ObjectIdentifier: any WKURLSchemeTask] = [:]
     /// A request waits for its answer on a thread of its own.
@@ -176,7 +167,7 @@ final class PageFiles: NSObject, WKURLSchemeHandler {
         self.channel = channel
         self.page = page
         address = URL(string: pageUrl(path: page))
-        first = Data(pageForPhone(html: text).utf8)
+        first = documentIsHtml(path: page) ? Data(pageForPhone(html: text).utf8) : nil
         memory = WKWebsiteDataStore(forIdentifier: PageFiles.memoryId(channel))
     }
 

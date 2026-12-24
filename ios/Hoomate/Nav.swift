@@ -120,6 +120,15 @@ final class Nav {
         asking = nil
     }
 
+    /// Opens a file that a page or a document links to: the artefact it is, or the file.
+    func openFile(_ path: String, channel: String, store: Store) {
+        if let id = store.read(nil, { $0.artefactAt(channelId: channel, path: path) }) {
+            open(.artefact(id))
+        } else {
+            open(.file(channel: channel, path: path))
+        }
+    }
+
     /// Puts the bar away or brings it back. It stays on the four places, over an artefact's open
     /// box, and for who moves with VoiceOver or a switch.
     func putBar(away: Bool) {

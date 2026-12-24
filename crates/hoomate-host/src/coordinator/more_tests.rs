@@ -909,3 +909,36 @@ fn state_from_before_artefacts_is_brought_up_to_date() {
     assert_eq!(d.remembers(&c), ["What is on?", "Plan it", "Plan it again"]);
     assert!(d.task("Plan it").seen, "old results are not news");
 }
+
+#[test]
+fn code_behind_a_result_is_no_result() {
+    let mut r = Desk::new("code-behind");
+    let made = |r: &mut Desk, id: &str| -> Vec<String> {
+        let list = r.h.store.ws.artefacts.iter();
+        let mut paths: Vec<String> = list
+            .filter(|a| a.channel_id == id)
+            .map(|a| a.path.clone())
+            .collect();
+        paths.sort();
+        paths
+    };
+    // hoocode lists every file that Write made. A script then drew the chart, and the Image tool
+    // made a picture that only its own step names.
+    r.chat("qa", "Draw a chart");
+    let key = channel_key("qa");
+    r.writes("qa", &key, "kite.png", "\u{89}PNG", false);
+    for name in ["chart.py", "chart.css", "page.html"] {
+        r.writes("qa", &key, name, "x", true);
+    }
+    // The disk's clock ticks more slowly than the one that notes when a turn began.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(r.path("qa", "chart.svg"), "<svg/>").unwrap();
+    r.answer("qa", "Here is the chart.");
+    assert_eq!(made(&mut r, "qa"), ["chart.svg", "kite.png", "page.html"]);
+
+    // Code alone is what was asked for.
+    r.chat("qb", "Write a script");
+    r.writes("qb", &channel_key("qb"), "tidy.py", "x", true);
+    r.answer("qb", "Here is the script.");
+    assert_eq!(made(&mut r, "qb"), ["tidy.py"]);
+}

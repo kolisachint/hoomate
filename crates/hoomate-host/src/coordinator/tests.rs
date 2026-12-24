@@ -614,6 +614,8 @@ fn files_a_script_made_are_kept_too() {
         }
     };
     write("before.html", Some(old));
+    // The disk's clock ticks more slowly than the one that notes when a turn began.
+    std::thread::sleep(std::time::Duration::from_millis(20));
     for made in [
         "charts/beds.png",
         "beds.html",
@@ -1721,7 +1723,6 @@ fn a_picture_made_outside_the_folder_is_copied_in_and_kept() {
             doc("kite.png"),
             doc(outside.join("fake.png").to_str().unwrap()),
         ],
-        false,
     );
     let paths: Vec<&str> = made.iter().map(|d| d.path.as_str()).collect();
     assert_eq!(paths, ["attachments/img-3.png", "kite.png"]);
@@ -1736,7 +1737,6 @@ fn a_picture_made_outside_the_folder_is_copied_in_and_kept() {
         &c,
         None,
         vec![doc(outside.join("img-3.png").to_str().unwrap())],
-        false,
     );
     assert_eq!(made[0].path, "attachments/img-3 2.png");
     let _ = std::fs::remove_dir_all(&dir);

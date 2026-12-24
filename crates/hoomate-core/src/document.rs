@@ -197,6 +197,30 @@ pub fn reads_as_page(path: &str) -> bool {
     is_markdown(path) || is_html(path) || is_table(path)
 }
 
+/// The file that the document at `page` links to as `link`, by its own path.
+pub fn linked(page: &str, link: &str) -> String {
+    if link.starts_with('/') {
+        return link.to_string();
+    }
+    let mut parts: Vec<&str> = page.split('/').collect();
+    parts.pop();
+    for part in link.split('/') {
+        match part {
+            "." | "" => {}
+            ".." if parts.last().is_some_and(|p| !p.is_empty() && *p != "..") => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    parts.join("/")
+}
+
+/// True for `.svg`: a drawing in words. A web view or the reader draws it from its file.
+pub fn is_svg(path: &str) -> bool {
+    file_name(path).to_ascii_lowercase().ends_with(".svg")
+}
+
 /// The most rows of a table the reader draws.
 const TABLE_ROWS: usize = 500;
 
@@ -496,6 +520,22 @@ fn attr(tag: &str, name: &str) -> Option<String> {
 #[cfg(test)]
 mod html_tests {
     use super::*;
+
+    #[test]
+    fn a_link_names_a_file_from_its_document() {
+        for (page, link, file) in [
+            ("plan.md", "beds.md", "beds.md"),
+            ("notes/plan.md", "./beds.md", "notes/beds.md"),
+            ("notes/may/plan.md", "../beds.md", "notes/beds.md"),
+            ("notes/plan.md", "/w/beds.md", "/w/beds.md"),
+            ("/w/notes/plan.md", "../beds.md", "/w/beds.md"),
+            // The host refuses what leaves the folder.
+            ("plan.md", "../beds.md", "../beds.md"),
+            ("/plan.md", "../beds.md", "/../beds.md"),
+        ] {
+            assert_eq!(linked(page, link), file, "{page} {link}");
+        }
+    }
 
     #[test]
     fn a_page_reads_as_markdown() {

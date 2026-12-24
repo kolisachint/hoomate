@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Pictures**: a picture an agent makes while working is kept in the channel folder and listed with
   the artefacts: from the Image tool, copied in the shell, or drawn by a script. So are the pages,
   documents and tables that a script writes. Before, they never appeared.
+- **Artefacts show results, not the code behind them**: a page's styles and scripts no longer have
+  rows of their own. When code is all that you asked for, it is the result.
+- **Documents**: the pictures in a Markdown document show, its links open the web page or the file,
+  and a drawing (SVG) draws. Before, both apps showed neither, and an SVG as its source.
 - **Chat approvals**: a chat's approvals (the Image tool's among them) reach you as buttons, with
   what it is making named. They count on Home and in Now, and they notify you like a task's.
 - **Two questions at once**: the second waits until you have answered the first. Before, it was

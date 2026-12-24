@@ -13,7 +13,7 @@ use hoomate_protocol::{
     Artefact, AskMode, Author, Change, ClientMessage, Document, Message, Millis, Note, Place,
 };
 
-use super::Host;
+use super::{Host, Made};
 
 type Done = Result<(), String>;
 
@@ -97,12 +97,10 @@ impl Host {
         channel_id: &str,
         task_id: Option<&str>,
         docs: Vec<Document>,
-        chosen: bool,
     ) -> Vec<Document> {
         let at = self.now();
         let docs: Vec<Document> = docs
             .into_iter()
-            .filter(|d| chosen || artefacts::worth_keeping(&d.path))
             .filter_map(|d| self.copy_picture(channel_id, d))
             .collect();
         for d in &docs {
@@ -111,16 +109,39 @@ impl Host {
         docs
     }
 
+    /// The files of a turn that are results: what there is to read or look at, not the code and
+    /// styles behind it. When code is all that a turn made, the code is the result. `own`: the
+    /// channel's folder. In a project of the person's own (`None`) changed code is no result.
+    pub(super) fn results(&self, key: &str, own: Option<&str>, made: Made) -> Vec<Document> {
+        let mut docs = made.chosen;
+        if let Some(folder) = own {
+            // What a step wrote may be gone by now: hoocode's list has only what is still there.
+            let listed = !docs.is_empty();
+            for d in made.wrote {
+                let there = !listed || Path::new(folder).join(&d.path).exists();
+                if there && !docs.iter().any(|o| o.path == d.path) {
+                    docs.push(d);
+                }
+            }
+            docs = self.with_found(key, folder, docs);
+        }
+        let (keep, code): (Vec<_>, Vec<_>) = docs
+            .into_iter()
+            .partition(|d| artefacts::worth_keeping(&d.path));
+        if keep.is_empty() && own.is_some() {
+            return code
+                .into_iter()
+                .filter(|d| artefacts::worth_naming(&d.path))
+                .collect();
+        }
+        keep
+    }
+
     /// `docs`, the files a turn said it wrote, and the ones it made without saying so: a script's
     /// picture, a page printed into a file. They are the ones in the folder that are newer than
     /// the turn. A folder under git changes for many reasons, and another turn in the same folder
     /// makes files too: then only what the turn said counts.
-    pub(super) fn with_found(
-        &self,
-        key: &str,
-        folder: &str,
-        mut docs: Vec<Document>,
-    ) -> Vec<Document> {
+    fn with_found(&self, key: &str, folder: &str, mut docs: Vec<Document>) -> Vec<Document> {
         let Some(&began) = self.began.get(key) else {
             return docs;
         };

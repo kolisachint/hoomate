@@ -29,7 +29,7 @@ permissions:
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: always
-  HOOCODE_VERSION: "1.0.16"
+  HOOCODE_VERSION: "1.0.26"
 
 jobs:
   e2e:

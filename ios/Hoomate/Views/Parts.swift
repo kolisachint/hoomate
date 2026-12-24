@@ -788,11 +788,7 @@ extension View {
         environment(\.openURL, OpenURLAction { url in
             guard url.scheme == "hoomate-file" else { return .systemAction }
             let path = String(url.path.dropFirst())
-            if let id = store.read(nil, { $0.artefactAt(channelId: channelId, path: path) }) {
-                nav.open(.artefact(id))
-            } else {
-                nav.open(.file(channel: channelId, path: path))
-            }
+            nav.openFile(path, channel: channelId, store: store)
             return .handled
         })
     }

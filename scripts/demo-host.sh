@@ -37,6 +37,8 @@ cat >"$files/planting-calendar.md" <<EOF
 
 Sow **indoors** first, then plant out after the last frost.
 
+![The beds from above](garden.png)
+
 ## March
 
 - Tomatoes and peppers, indoors

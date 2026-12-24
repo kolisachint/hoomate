@@ -1081,6 +1081,11 @@ impl Hoomate {
                     |this, _, e: &DocumentEvent, window, cx| match e {
                         DocumentEvent::Close => this.escape(window, cx),
                         DocumentEvent::PageKey(key) => this.page_key(key, window, cx),
+                        DocumentEvent::Follow(to) => {
+                            if let Some(channel) = this.viewer.as_ref().map(|v| v.channel.clone()) {
+                                this.follow(&channel, to, window, cx);
+                            }
+                        }
                     },
                 )
                 .detach();

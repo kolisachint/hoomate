@@ -179,6 +179,18 @@ pub fn document_is_html(path: String) -> bool {
     document::is_html(&path)
 }
 
+/// The file that the document at `page` links to as `link`.
+#[uniffi::export]
+pub fn document_linked(page: String, link: String) -> String {
+    document::linked(&page, &link)
+}
+
+/// A drawing: a web view draws it from its file.
+#[uniffi::export]
+pub fn document_is_svg(path: String) -> bool {
+    document::is_svg(&path)
+}
+
 /// Whether the bottom bar has made room, and where the finger last turned round.
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
 pub struct BarState {

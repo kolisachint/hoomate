@@ -13,8 +13,9 @@ use gpui::{
     div, prelude::*,
 };
 use hoomate_core::document::{DocState, OpenDocument};
+use inkuno_logic::markdown::Link;
 use inkuno_markdown::picture::{Picture, PictureSource};
-use inkuno_markdown::reader::{Mode, Reader};
+use inkuno_markdown::reader::{Mode, Reader, ReaderEvent};
 
 use crate::html_page::{HtmlPage, HtmlPageEvent, PageKey};
 use crate::theme::Theme;
@@ -86,6 +87,8 @@ pub enum DocumentEvent {
     Close,
     /// The open page handed a key to the app.
     PageKey(PageKey),
+    /// A link in the text: an address of the web, or a file by its path.
+    Follow(String),
 }
 
 pub struct DocumentView {
@@ -127,6 +130,19 @@ impl DocumentView {
     pub fn new(doc: OpenDocument, theme: Theme, root: String, cx: &mut Context<Self>) -> Self {
         let zoom = zoom_of(cx);
         let reader = cx.new(|cx| Reader::new(inkuno_theme(theme, zoom), cx));
+        cx.subscribe(&reader, |this, _, e: &ReaderEvent, cx| {
+            let (ReaderEvent::Open(link) | ReaderEvent::OpenAside(link)) = e else {
+                return;
+            };
+            match link {
+                Link::Url(url) => cx.emit(DocumentEvent::Follow(url.clone())),
+                Link::Note { path, .. } => cx.emit(DocumentEvent::Follow(
+                    hoomate_core::document::linked(&this.doc.path, path),
+                )),
+                _ => {}
+            }
+        })
+        .detach();
         let mut this = DocumentView {
             doc: OpenDocument::new("", ""),
             reader,
@@ -192,12 +208,20 @@ impl DocumentView {
         self.settle_page(&state, cx);
         if let DocState::Ready { text } = &state {
             // Markdown, or an HTML page turned into Markdown, reads as a page.
-            let markdown = hoomate_core::document::reads_as_page(&self.doc.path);
-            let text = hoomate_core::document::text_to_show(&self.doc.path, text);
+            // Its pictures come from its own folder, or from the channel's, when the file is on this
+            // machine. A drawing (SVG) is one such picture.
+            let file = self.file();
+            let drawing = file.is_some() && hoomate_core::document::is_svg(&self.doc.path);
+            let dirs = file.as_deref().map(|f| self.picture_dirs(f));
+            let markdown = drawing || hoomate_core::document::reads_as_page(&self.doc.path);
+            let text = if drawing {
+                format!("![](<{}>)", self.doc.name())
+            } else {
+                hoomate_core::document::text_to_show(&self.doc.path, text)
+            };
             let forced = self.forced_source;
             self.reader.update(cx, |r, cx| {
-                // Local pictures are not sent by the host yet: no folder to look them up in.
-                r.show(text, Vec::new(), cx);
+                r.show(text, dirs.unwrap_or_default(), cx);
                 // Other text has only its source; Markdown keeps the mode last chosen.
                 if !markdown {
                     r.set_mode(Mode::Source, cx);
@@ -222,6 +246,17 @@ impl DocumentView {
             Path::new(&self.root).join(path)
         };
         file.is_file().then_some(file)
+    }
+
+    /// Where a document's pictures are looked up: nearest first, and never outside the last.
+    fn picture_dirs(&self, file: &Path) -> Vec<PathBuf> {
+        let root = Path::new(&self.root);
+        let mut dirs: Vec<PathBuf> = file.parent().map(Path::to_path_buf).into_iter().collect();
+        if !self.root.is_empty() && file.starts_with(root) && dirs.first().is_none_or(|d| d != root)
+        {
+            dirs.push(root.to_path_buf());
+        }
+        dirs
     }
 
     /// Shows an HTML page as it is when there is a webview for it. A page that cannot be built (no
@@ -540,6 +575,49 @@ mod tests {
         view.update(cx, |v, cx| v.toggle_outline(cx));
         view.update(cx, |v, cx| v.set_mode(Mode::Read, cx));
         view.read_with(cx, |v, cx| assert!(!v.shows_outline(cx)));
+    }
+
+    #[gpui::test]
+    fn links_are_followed_and_pictures_are_beside(cx: &mut TestAppContext) {
+        let folder = std::env::temp_dir().join(format!("hoomate-links-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("notes")).unwrap();
+        std::fs::write(folder.join("notes/beds.svg"), "<svg/>").unwrap();
+        let (view, cx) = view(cx, "notes/plan.md");
+        let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let h = heard.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, e: &DocumentEvent, _| {
+                if let DocumentEvent::Follow(to) = e {
+                    h.borrow_mut().push(to.clone());
+                }
+            })
+        });
+        let reader = view.read_with(cx, |v, _| v.reader.clone());
+        for link in [
+            Link::Url("https://a.org".into()),
+            Link::Note {
+                path: "beds.svg".into(),
+                anchor: None,
+            },
+        ] {
+            reader.update(cx, |_, cx| cx.emit(ReaderEvent::Open(link)));
+        }
+        cx.run_until_parked();
+        assert_eq!(*heard.borrow(), ["https://a.org", "notes/beds.svg"]);
+
+        // A drawing on this machine is drawn; its words are for when it is not.
+        let root = folder.to_string_lossy().into_owned();
+        let text = "<svg/>".to_string();
+        for (root, dirs, shown) in [(root, 2, "![](<beds.svg>)"), (String::new(), 0, "<svg/>")] {
+            view.update(cx, |v, cx| {
+                v.open(OpenDocument::new("c", "notes/beds.svg"), root, cx);
+                let found = v.file().map(|f| v.picture_dirs(&f).len());
+                assert_eq!(found.unwrap_or_default(), dirs);
+                v.answer(DocState::Ready { text: text.clone() }, cx);
+                assert_eq!(v.reader.read(cx).text(cx), shown);
+            });
+        }
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[gpui::test]

@@ -1,5 +1,6 @@
 import Foundation
 import HoomateCore
+import InkunoMarkdown
 import Observation
 import SwiftUI
 import UIKit
@@ -326,6 +327,25 @@ final class Store {
     /// What an HTML page gets its files with.
     func pageFiles(channel: String, page: String, text: String) -> PageFiles? {
         client.map { PageFiles(client: $0, channel: channel, page: page, text: text) }
+    }
+
+    /// The pictures that a Markdown document names come from its folder on the laptop.
+    func lendPictures(to reader: MarkdownReaderController, channel: String, page: String) {
+        guard let client else { return }
+        // Inkuno's reader looks for them on a disk: this folder stands for the laptop's.
+        let laptop = URL(fileURLWithPath: "/laptop")
+        reader.root = laptop
+        reader.noteDirectory = laptop.appending(path: page).deletingLastPathComponent()
+        reader.imageCache.reset()
+        reader.imageCache.load = { request in
+            let path = String(request.url.path.dropFirst(laptop.path.count + 1))
+            guard let file = client.pageFile(channelId: channel, page: page, url: pageUrl(path: path))
+            else { return nil }
+            let copy = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: copy) }
+            guard (try? file.data.write(to: copy)) != nil else { return nil }
+            return ImageCache.decode(ImageCache.Request(url: copy, maxPixel: request.maxPixel))
+        }
     }
 
     /// The open document as a file of this phone, for Share. Each takes the place of the last.
