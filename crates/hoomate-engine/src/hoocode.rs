@@ -2786,7 +2786,7 @@ mod tests {
         let p = session_params(&brief, true);
         assert!(p.get("approvalPolicy").is_none() && p.get("sandbox").is_none());
         assert!(!instructions(&brief).contains("Always ask"));
-        assert!(instructions(&brief).contains(PAGES));
+        assert!(!instructions(&brief).contains(PAGES));
     }
 
     #[test]
@@ -2797,6 +2797,7 @@ mod tests {
             ..Default::default()
         };
         assert!(instructions(&brief).contains(FINAL_ANSWER));
+        assert!(instructions(&brief).contains(PAGES));
         brief.role = Role::Coordinator;
         assert!(instructions(&brief).contains(FINAL_ANSWER_CHANNEL));
         assert!(!instructions(&brief).contains(FINAL_ANSWER));

@@ -179,6 +179,24 @@ pub fn document_is_html(path: String) -> bool {
     document::is_html(&path)
 }
 
+/// Whether the bottom bar has made room, and where the finger last turned round.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct BarState {
+    pub away: bool,
+    pub from: f64,
+}
+
+/// The bar after the words moved to `at`, of `length` that scroll. `feed`: read from its end.
+#[uniffi::export]
+pub fn bar_moved(bar: BarState, at: f64, length: f64, feed: bool) -> BarState {
+    let hoomate_core::bar::BarState { away, from } = hoomate_core::bar::BarState {
+        away: bar.away,
+        from: bar.from,
+    }
+    .moved(at, length, feed);
+    BarState { away, from }
+}
+
 /// The scheme of a page's address in the web view. The app answers it with
 /// [`HoomateClient::page_file`].
 #[uniffi::export]
@@ -219,6 +237,12 @@ pub fn page_route(url: String, page: String, tapped: bool) -> PageRoute {
         web_page::Route::Ask => PageRoute::Ask,
         web_page::Route::Stop => PageRoute::Stop,
     }
+}
+
+/// An opened page as the web view gets it.
+#[uniffi::export]
+pub fn page_for_phone(html: String) -> String {
+    web_page::for_phone(&html)
 }
 
 /// A file for the web view.

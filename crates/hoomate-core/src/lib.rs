@@ -4,6 +4,7 @@
 //! - [`Workspace`]: what a client knows, built from the host's snapshot and kept current by
 //!   applying its changes in order.
 //! - [`places`]: Home, Chat, Channels, Artefacts and Scheduled: their order, names and keys.
+//! - [`bar`]: when the phone's bottom bar makes room for what is read.
 //! - [`board`]: what waits on the person, what is new, what works now, and the schedules.
 //! - [`feed`]: a channel's or chat's lines, and a task's page.
 //! - [`artefacts`]: the files agents made and the person added: lists, names, links, tables.
@@ -27,6 +28,7 @@
 pub mod artefacts;
 pub mod ask;
 pub mod attach;
+pub mod bar;
 pub mod board;
 pub mod choices;
 pub mod context;
