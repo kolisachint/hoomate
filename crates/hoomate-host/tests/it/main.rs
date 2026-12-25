@@ -8,7 +8,7 @@ use hoomate_core::Workspace;
 use hoomate_engine::scripted::ScriptedEngine;
 use hoomate_host::alert::Silent;
 use hoomate_host::store::Store;
-use hoomate_host::{Host, Listen, Workers, now_ms, run};
+use hoomate_host::{Host, Listen, MakeEngine, Workers, now_ms, run};
 use hoomate_protocol::{AskKind, AskMode, ClientMessage, ItemKind, Place, TaskState};
 
 fn wait_for(client: &Client, what: &str, f: impl Fn(&Workspace) -> bool) -> Workspace {
@@ -37,7 +37,8 @@ fn start_host(token: &str) -> std::net::SocketAddr {
         Box::new(now_ms),
     );
     host.boot("test laptop");
-    let engine = Box::new(ScriptedEngine::new(ev_tx, Duration::from_millis(5)));
+    let engine: MakeEngine =
+        Box::new(move || Box::new(ScriptedEngine::new(ev_tx.clone(), Duration::from_millis(5))));
     let (addr_tx, addr_rx) = mpsc::channel();
     let token = token.to_string();
     std::thread::spawn(move || {
@@ -377,4 +378,128 @@ fn a_page_gets_its_files_one_by_one() {
     });
     client.stop();
     let _ = std::fs::remove_dir_all(folder);
+}
+
+/// A way to a host that can be cut, like a laptop that is closed.
+fn a_way_to(host: std::net::SocketAddr) -> (std::net::SocketAddr, impl Fn()) {
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::sync::{Arc, Mutex};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    // `None` once it is cut.
+    let open: Arc<Mutex<Option<Vec<TcpStream>>>> = Arc::new(Mutex::new(Some(Vec::new())));
+    let all = open.clone();
+    std::thread::spawn(move || {
+        for client in listener.incoming().flatten() {
+            let mut all = all.lock().unwrap();
+            let Some(all) = all.as_mut() else { return };
+            let host = TcpStream::connect(host).unwrap();
+            for (from, to) in [(&client, &host), (&host, &client)] {
+                let (mut from, mut to) = (from.try_clone().unwrap(), to.try_clone().unwrap());
+                std::thread::spawn(move || std::io::copy(&mut from, &mut to));
+            }
+            all.extend([client, host]);
+        }
+    });
+    let cut = move || {
+        for s in open.lock().unwrap().take().into_iter().flatten() {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+    };
+    (addr, cut)
+}
+
+#[test]
+fn artefacts_are_there_without_the_laptop() {
+    use hoomate_client::Event;
+    use hoomate_protocol::Attachment;
+
+    let dir = std::env::temp_dir().join(format!("hoomate-it-keep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (work, kept) = (dir.join("work"), dir.join("kept"));
+    std::fs::create_dir_all(&work).unwrap();
+    let (addr, cut) = a_way_to(start_host("secret"));
+    let pairing = Pairing::parse(&format!("hoomate://{addr}?token=secret")).unwrap();
+    let start = |tx: mpsc::Sender<Event>| {
+        let tx = std::sync::Mutex::new(tx);
+        Client::start_in(
+            pairing.clone(),
+            "phone",
+            Some(&kept),
+            Box::new(move |e| {
+                if matches!(e, Event::Document { .. } | Event::DocumentRefused { .. }) {
+                    let _ = tx.lock().unwrap().send(e);
+                }
+            }),
+        )
+    };
+    let (tx, rx) = mpsc::channel();
+    let client = start(tx);
+    wait_for(&client, "the welcome", |ws| ws.home().is_some());
+    client
+        .send(&ClientMessage::AddChannel {
+            group: "Personal".into(),
+            name: "Garden".into(),
+            folder: Some(work.to_string_lossy().into_owned()),
+            emoji: String::new(),
+            description: String::new(),
+            group_emoji: String::new(),
+            group_id: None,
+        })
+        .unwrap();
+    let garden = |ws: &Workspace| {
+        let c = ws.channels.iter().find(|c| c.name == "Garden");
+        c.map(|c| c.id.clone())
+    };
+    let ws = wait_for(&client, "the channel", |ws| garden(ws).is_some());
+    let channel = garden(&ws).unwrap();
+    // Over the part size, so it comes in more than one; under what is copied quietly.
+    let clip: Vec<u8> = (0..2_500_000u32).map(|i| (i % 251) as u8).collect();
+    let file = |name: &str, bytes: &[u8]| Attachment {
+        name: name.into(),
+        data: hoomate_core::attach::base64_encode(bytes),
+    };
+    client
+        .send(&ClientMessage::AddArtefacts {
+            channel_id: channel.clone(),
+            files: vec![file("plan.md", b"# Plan\n"), file("clip.mp4", &clip)],
+        })
+        .unwrap();
+    let ws = wait_for(&client, "the artefacts", |ws| ws.artefacts.len() == 2);
+    let id = |end: &str| {
+        let a = ws.artefacts.iter().find(|a| a.path.ends_with(end)).unwrap();
+        (a.id.clone(), hoomate_core::artefacts::open_path(a))
+    };
+    let ((plan, plan_path), (video, _)) = (id("plan.md"), id("clip.mp4"));
+
+    // Asked for: here at once. The rest comes by itself, with what the phone last saw.
+    let got = client.artefact_file(&video).unwrap();
+    assert_eq!(got.file_name().unwrap(), "clip.mp4");
+    assert!(std::fs::read(&got).unwrap() == clip);
+    wait_for(&client, "the copies", |_| client.has_copy(&plan));
+
+    client.stop();
+    cut();
+    std::thread::sleep(Duration::from_millis(300));
+
+    // The laptop is away, and the app starts again.
+    let (tx, rx2) = mpsc::channel();
+    let client = start(tx);
+    assert_eq!(client.workspace().artefacts.len(), 2);
+    let got = client.artefact_file(&plan).unwrap();
+    assert_eq!(std::fs::read(&got).unwrap(), b"# Plan\n");
+    client.open_document(&channel, &plan_path).unwrap();
+    assert!(matches!(
+        rx2.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Event::Document { text, .. } if text == "# Plan\n"
+    ));
+    assert!(client.open_document(&channel, "never/seen.md").is_err());
+    client.forget();
+    let (tx, _rx) = mpsc::channel();
+    let client = start(tx);
+    assert!(client.workspace().artefacts.is_empty());
+    assert!(client.artefact_file(&plan).is_err());
+    client.stop();
+    drop(rx);
+    let _ = std::fs::remove_dir_all(&dir);
 }

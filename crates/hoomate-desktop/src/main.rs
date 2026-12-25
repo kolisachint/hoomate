@@ -13,6 +13,8 @@ mod line;
 mod notify;
 mod pairing;
 mod settings;
+#[cfg(target_os = "macos")]
+mod share;
 mod theme;
 
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};

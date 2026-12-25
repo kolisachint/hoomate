@@ -25,7 +25,7 @@ pub mod token;
 
 pub use config::{Config, Paths};
 pub use coordinator::{EngineCmd, Host};
-pub use server::{Input, Listen, Workers, run};
+pub use server::{Input, Listen, MakeEngine, Workers, run};
 
 /// Milliseconds since the Unix epoch.
 pub fn now_ms() -> i64 {

@@ -923,6 +923,10 @@ impl Hoomate {
             Self::tip(el, tip)
         };
         let outline_view = v.view.clone();
+        let id = match &v.what {
+            Full::Artefact(id) => Some(id.clone()),
+            Full::File { .. } => None,
+        };
         let band = self
             .band("artefact-band", Pane::Side)
             .children(self.sidebar_button(Pane::Side, cx))
@@ -999,12 +1003,21 @@ impl Hoomate {
                         }),
                 )
             })
+            .when_some(id.clone(), |d, id| {
+                let share = id.clone();
+                d.child(
+                    chrome::icon_button("artefact-save", "save.svg", false, "Save a copy", t)
+                        .on_click(cx.listener(move |this, _, _, cx| this.save_copy(&id, cx))),
+                )
+                .when(cfg!(target_os = "macos"), |d| {
+                    d.child(
+                        chrome::icon_button("artefact-share", "share.svg", false, "Share", t)
+                            .on_click(cx.listener(move |this, _, _, cx| this.share(&share, cx))),
+                    )
+                })
+            })
             .when_some(node, |d, n| d.child(self.options_button(n, cx)))
             .child(self.alone_button(Alone::Side, cx));
-        let id = match &v.what {
-            Full::Artefact(id) => Some(id.clone()),
-            Full::File { .. } => None,
-        };
         pane.child(band)
             .child(v.view.clone())
             .when_some(id, |d, id| {

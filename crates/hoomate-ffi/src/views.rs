@@ -116,6 +116,7 @@ pub enum FileKind {
     Document,
     Table,
     Picture,
+    Video,
     Other,
 }
 
@@ -425,6 +426,8 @@ pub enum MenuAction {
     PutBack,
     OpenTask,
     CopyText,
+    SaveCopy,
+    Share,
     RemoveArtefact,
     GoBack,
     Branch,

@@ -127,6 +127,10 @@ pub enum Action {
     /// Open the task that made an artefact.
     OpenTask,
     CopyText,
+    /// Save an artefact as a file where the person picks.
+    SaveCopy,
+    /// Hand an artefact to another app or person, the device's own way.
+    Share,
     RemoveArtefact,
     GoBack,
     /// Start a chat from a checkpoint.
@@ -308,9 +312,11 @@ pub fn menu(ws: &Workspace, node: &Node) -> Vec<MenuItem> {
                     item(Action::Pin, &format!("Pin in {name}"), None)
                 });
             }
-            if FileKind::of(&a.path) != FileKind::Picture {
+            if !matches!(FileKind::of(&a.path), FileKind::Picture | FileKind::Video) {
                 m.push(item(Action::CopyText, "Copy the text", None));
             }
+            m.push(above(item(Action::SaveCopy, "Save a copy…", None)));
+            m.push(item(Action::Share, "Share…", None));
             m.push(above(item(Action::RemoveArtefact, "Remove", None)));
             m
         }

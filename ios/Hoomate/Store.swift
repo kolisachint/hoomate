@@ -93,7 +93,7 @@ final class Store {
     }
 
     func unpair() {
-        client?.disconnect()
+        client?.forgetLaptop()
         client = nil
         Keychain.delete()
         PageFiles.forgetAll()
@@ -109,7 +109,7 @@ final class Store {
         do {
             let client = try HoomateClient(
                 pairingLine: line, clientName: name, zone: TimeZone.current.identifier,
-                listener: Bridge(store: self))
+                folder: Store.keptFolder(), listener: Bridge(store: self))
             self.client = client
             paired = true
             conn = client.state()
@@ -130,7 +130,6 @@ final class Store {
         case .document(let channel, let path, let text, let picture):
             if document?.channel == channel, document?.path == path {
                 document?.state = picture.isEmpty ? .ready(text) : .picture(picture)
-                document?.copy = Store.copy(path, picture.isEmpty ? Data(text.utf8) : picture)
             }
         case .documentRefused(let channel, let path, let reason):
             if document?.channel == channel, document?.path == path {
@@ -309,15 +308,74 @@ final class Store {
         run { try $0.writeInstructions(channelId: channel, text: text) }
     }
 
-    /// Opens a document of a channel's folder in the viewer: asks the host for its text.
-    func openDocument(channel: String, path: String) {
+    /// Opens a document of a channel's folder in the viewer: asks the host for its text. A video plays
+    /// from the phone's copy, which may have to come first.
+    func openDocument(channel: String, path: String, artefact: String?) {
         document = OpenedDocument(channel: channel, path: path, state: .loading)
         guard let client else { return }
+        if documentIsVideo(path: path), let artefact {
+            Task {
+                let state: OpenedDocument.State
+                do {
+                    state = .video(try await file(of: artefact))
+                } catch {
+                    state = .refused(Store.describe(error))
+                }
+                if document?.channel == channel, document?.path == path { document?.state = state }
+            }
+            return
+        }
         do {
             try client.openDocument(channelId: channel, path: path)
         } catch {
             document?.state = .refused(Store.describe(error))
         }
+    }
+
+    /// An artefact as a file of this phone. It is there without the laptop once it was copied.
+    private func file(of artefact: String) async throws -> URL {
+        guard let client else { throw HoomateError.Send(reason: offlineLine()) }
+        // It waits for the laptop, so not on this thread.
+        let path = try await Task.detached { try client.artefactFile(artefactId: artefact) }.value
+        return URL(fileURLWithPath: path)
+    }
+
+    /// Where an artefact goes: the Files app, or the share sheet.
+    enum Taking { case files, share }
+
+    /// Saves or shares an artefact.
+    func take(_ artefact: String, to place: Taking) {
+        Task {
+            do {
+                let file = try await file(of: artefact)
+                let sheet: UIViewController = switch place {
+                case .files: UIDocumentPickerViewController(forExporting: [file], asCopy: true)
+                case .share: UIActivityViewController(activityItems: [file], applicationActivities: nil)
+                }
+                Store.present(sheet)
+            } catch {
+                say(Store.describe(error))
+            }
+        }
+    }
+
+    private static func present(_ sheet: UIViewController) {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        var top = scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController
+        while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
+        top?.present(sheet, animated: true)
+    }
+
+    /// What the phone keeps for when the laptop is away: out of the backups, since the laptop has it.
+    private static func keptFolder() -> String? {
+        guard var folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?.appending(path: "kept")
+        else { return nil }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? folder.setResourceValues(values)
+        return folder.path
     }
 
     func closeDocument() {
@@ -345,21 +403,6 @@ final class Store {
             defer { try? FileManager.default.removeItem(at: copy) }
             guard (try? file.data.write(to: copy)) != nil else { return nil }
             return ImageCache.decode(ImageCache.Request(url: copy, maxPixel: request.maxPixel))
-        }
-    }
-
-    /// The open document as a file of this phone, for Share. Each takes the place of the last.
-    private static func copy(_ path: String, _ data: Data) -> URL? {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "share")
-        let name = path.split(separator: "/").last.map(String.init) ?? "document"
-        let file = folder.appending(path: name)
-        do {
-            try? FileManager.default.removeItem(at: folder)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try data.write(to: file)
-            return file
-        } catch {
-            return nil
         }
     }
 
@@ -409,6 +452,8 @@ struct OpenedDocument: Equatable {
         case ready(String)
         /// A picture's bytes (a photo the person sent, say).
         case picture(Data)
+        /// A video's file on this phone.
+        case video(URL)
         case refused(String)
     }
 
@@ -416,8 +461,6 @@ struct OpenedDocument: Equatable {
     /// Relative to the channel folder.
     let path: String
     var state: State
-    /// The same file on this phone, for Share.
-    var copy: URL?
 
     func isFile(_ info: ArtefactInfo?) -> Bool { channel == info?.channelId && path == info?.path }
 

@@ -66,6 +66,8 @@ mod parts;
 mod place_view;
 #[path = "side_view.rs"]
 mod side_view;
+#[path = "take_view.rs"]
+mod take_view;
 #[path = "tree_view.rs"]
 mod tree_view;
 use ask_view::AskState;
@@ -289,6 +291,8 @@ pub struct Hoomate {
     client: Option<Client>,
     ws: Workspace,
     status: Status,
+    /// The host was heard on this run: what changes from then on is news.
+    heard_live: bool,
     zone: Zone,
     tree: SidebarState,
     view: View,
@@ -453,6 +457,7 @@ impl Hoomate {
             client: None,
             ws: Workspace::default(),
             status: Status::Connecting,
+            heard_live: false,
             zone: Zone::system(),
             tree: SidebarState {
                 hide_tasks: !cx.global::<DeviceSettings>().show_tasks_in_sidebar,
@@ -562,9 +567,12 @@ impl Hoomate {
         };
         let inbox = self.inbox.clone();
         let settings = crate::settings::listener();
-        self.client = Some(Client::start(
+        // What this machine keeps for when the host is away, next to the pairing line.
+        let kept = crate::pairing::file().map(|f| f.with_file_name("kept"));
+        self.client = Some(Client::start_in(
             p,
             format!("hoomate-desktop {} ({os})", env!("CARGO_PKG_VERSION")),
+            kept.as_deref(),
             Box::new(move |e| {
                 // Answers to a document this window opened, and every workspace change, wait
                 // here for `poll`: a `Changed` makes the next poll repaint all open views even
@@ -624,13 +632,16 @@ impl Hoomate {
             let ws = client.workspace();
             if ws.rev != self.ws.rev || ws.workstation.is_some() != self.ws.workstation.is_some() {
                 let follow = self.follows_feed(&ws);
-                let notify = &cx.global::<DeviceSettings>().notify;
-                crate::notify::show(crate::notify::notices(
-                    &self.ws,
-                    &ws,
-                    notify,
-                    crate::notify::local_minute(),
-                ));
+                // What was kept from last time is old, so what the host says first is no news.
+                if self.heard_live {
+                    let notify = &cx.global::<DeviceSettings>().notify;
+                    crate::notify::show(crate::notify::notices(
+                        &self.ws,
+                        &ws,
+                        notify,
+                        crate::notify::local_minute(),
+                    ));
+                }
                 self.org.set_shape(&ws);
                 self.ws = ws;
                 self.open_coming();
@@ -641,6 +652,7 @@ impl Hoomate {
                 changed = true;
             }
         }
+        self.heard_live |= self.status.is_connected();
         changed |= self.org.take_refusals();
         if changed {
             cx.notify();
@@ -1059,14 +1071,16 @@ impl Hoomate {
     ) {
         self.close_layers();
         let mut doc = OpenDocument::new(&channel, &path);
-        let sent = self
-            .client
-            .as_ref()
-            .map(|c| c.open_document(&channel, &path));
-        if !matches!(sent, Some(Ok(()))) {
-            doc.state = DocState::Refused {
-                reason: "hoomate is not connected to the host right now".into(),
-            };
+        if doc.state == DocState::Loading {
+            let sent = self
+                .client
+                .as_ref()
+                .map(|c| c.open_document(&channel, &path));
+            if !matches!(sent, Some(Ok(()))) {
+                doc.state = DocState::Refused {
+                    reason: "It is not on this machine, and the host can't be reached.".into(),
+                };
+            }
         }
         let root = self.page_root(&what, &channel);
         let view = match &self.viewer {
@@ -1083,6 +1097,12 @@ impl Hoomate {
                     |this, _, e: &DocumentEvent, window, cx| match e {
                         DocumentEvent::Close => this.escape(window, cx),
                         DocumentEvent::PageKey(key) => this.page_key(key, window, cx),
+                        DocumentEvent::Play => {
+                            if let Some(Full::Artefact(id)) = this.viewer.as_ref().map(|v| &v.what)
+                            {
+                                this.play(&id.clone(), cx);
+                            }
+                        }
                         DocumentEvent::Follow(to) => {
                             let Some(v) = &this.viewer else { return };
                             let (channel, here) = (v.channel.clone(), v.what.clone());

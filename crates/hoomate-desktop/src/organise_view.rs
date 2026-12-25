@@ -415,6 +415,8 @@ impl Hoomate {
     pub(super) fn open_menu(&mut self, node: Node, at: Point<Pixels>, cx: &mut Context<Self>) {
         let mut lines: Vec<MenuLine> = rules::menu(&self.ws, &node)
             .into_iter()
+            // Only the Mac has a Share menu to open.
+            .filter(|m| cfg!(target_os = "macos") || m.action != Action::Share)
             .map(|m| MenuLine::of(&node, m))
             .collect();
         if lines.is_empty() {
@@ -422,12 +424,12 @@ impl Hoomate {
         }
         if let (Node::Artefact(a), Some(v)) = (&node, &self.viewer)
             && v.what == Full::Artefact(a.clone())
-            && is_html(&v.path)
         {
-            let mut own = vec![
-                MenuLine::cmd("Reload", Cmd::Reload),
-                MenuLine::cmd("Open in the browser", Cmd::Browser),
-            ];
+            let mut own = Vec::new();
+            if is_html(&v.path) {
+                own.push(MenuLine::cmd("Reload", Cmd::Reload));
+                own.push(MenuLine::cmd("Open in the browser", Cmd::Browser));
+            }
             if v.view.read(cx).file().is_some() {
                 own.push(MenuLine::cmd("Show in its folder", Cmd::InFolder));
             }
@@ -662,6 +664,8 @@ impl Hoomate {
                 }
             }
             (Action::CopyText, Node::Artefact(a)) => self.copy_artefact(&a.clone(), cx),
+            (Action::SaveCopy, Node::Artefact(a)) => self.save_copy(&a.clone(), cx),
+            (Action::Share, Node::Artefact(a)) => self.share(&a.clone(), cx),
             (Action::OpenTask, Node::Artefact(a)) => {
                 if let Some(t) = self.ws.artefact(a).and_then(|a| a.task_id.clone()) {
                     self.open_task(t, false, cx);

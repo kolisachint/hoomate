@@ -228,9 +228,10 @@ final class HoomateWalkTests: XCTestCase {
         shot(app, "34d-page-room-light")
         app.swipeDown()
         expectBar(app, away: false, "the bar on the way back up")
-        // Its options: Reload and Share.
+        // Its options: Reload, Save a copy and Share.
         app.buttons["bar.options"].tap()
-        expect(app.buttons["Share"], "Share in the page's options")
+        expect(app.buttons["Save a copy…"], "Save a copy in the page's options")
+        expect(app.buttons["Share…"], "Share in the page's options")
         shot(app, "34e-page-options-light")
         app.buttons["Reload"].tap()
         expect(app.staticTexts["Watered, 1 so far"].firstMatch, "what the page kept, after Reload", timeout: 20)
@@ -253,6 +254,17 @@ final class HoomateWalkTests: XCTestCase {
         shot(app, "34f-picture-light")
         picture.tap()
         expectBar(app, away: false, "the bar after a second tap")
+        app.buttons["bar.back"].tap()
+
+        // A video plays from the phone's own copy, and it can be shared and saved.
+        row(app, "artefact", "spring-walk.mp4").tap()
+        expect(any(app, "document.video"), "the video", timeout: 30)
+        shot(app, "34g-video-light")
+        app.buttons["bar.share"].tap()
+        let sheet = app.otherElements["ActivityListView"]
+        expect(sheet, "the share sheet", timeout: 30)
+        shot(app, "34h-share-light")
+        dismiss(app, sheet, "the share sheet")
         app.buttons["bar.back"].tap()
 
         // One box asks, finds and schedules.
@@ -346,6 +358,36 @@ final class HoomateWalkTests: XCTestCase {
             app.swipeUp()
             tries += 1
         }
+        // Half under the box at the bottom it counts as hittable, and the tap goes to the box.
+        let box = app.buttons["ask.open"]
+        settle(element)
+        if box.exists, element.exists, element.frame.intersects(box.frame) {
+            func at(_ y: CGFloat) -> XCUICoordinate { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y)) }
+            at(0.6).press(forDuration: 0.1, thenDragTo: at(0.45))
+            settle(element)
+        }
+    }
+
+    /// Waits until an element stays where it is: a tap goes to where it was a moment ago.
+    private func settle(_ element: XCUIElement) {
+        var last = CGRect.null
+        for _ in 0..<20 {
+            let now = element.frame
+            if now == last { return }
+            last = now
+            usleep(500_000)
+        }
+    }
+
+    /// Closes one of the system's sheets, whose buttons change with each iOS: a tap beside it, else a
+    /// pull down.
+    private func dismiss(_ app: XCUIApplication, _ sheet: XCUIElement, _ what: String) {
+        func at(_ y: CGFloat) -> XCUICoordinate { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y)) }
+        at(0.12).tap()
+        for start in [0.55, 0.65, 0.45] where !sheet.waitForNonExistence(timeout: 3) {
+            at(start).press(forDuration: 0.1, thenDragTo: at(0.98))
+        }
+        expectGone(sheet, what)
     }
 
     /// The bar has made room, or is back. (It slides out below the screen, and stays in the tree.)

@@ -15,6 +15,8 @@ pub enum DocState {
     Picture {
         bytes: Vec<u8>,
     },
+    /// A video: it plays from the device's own copy.
+    Video,
     /// The host could not read it; the reason is in plain words.
     Refused {
         reason: String,
@@ -35,7 +37,11 @@ impl OpenDocument {
         OpenDocument {
             channel_id: channel_id.into(),
             path: path.into(),
-            state: DocState::Loading,
+            // Nobody reads a video as words.
+            state: match crate::artefacts::FileKind::of(path) {
+                crate::artefacts::FileKind::Video => DocState::Video,
+                _ => DocState::Loading,
+            },
         }
     }
 

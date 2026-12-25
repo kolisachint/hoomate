@@ -384,6 +384,9 @@ pub struct Task {
     /// The schedule that started it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule_id: Option<String>,
+    /// Tasks of its channel whose work this one needs: it stays in line until they are done.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
 }
 
 /// Who started a task: the person, or the channel's agent on its own.

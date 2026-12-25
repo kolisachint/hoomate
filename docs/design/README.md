@@ -142,6 +142,7 @@ Everything both apps say and allow, worked out once and tested here. The apps on
 | `reorganise` | every menu and what its lines may do; rename, move, drag, remove |
 | `rich` | an agent's Markdown as lines to draw |
 | `choices`, `words` | the settings' choices and the shared words |
+| `told` | what a channel's agent hears about its tasks |
 
 `hoomate-client` keeps one connection, reconnects with back-off (at once, without showing Offline,
 after a revision gap), pings, and tells the app when to draw again.
@@ -152,7 +153,8 @@ GPUI 0.3.0 (Zed's official `gpui`, the same pin as Inkuno), one window: the plac
 the left, the open page in the middle with its box at the bottom, and a task or a context on the
 right. An artefact takes the whole page. `place_view.rs` draws the places, `feed_view.rs` a channel
 and the boxes, `side_view.rs` a task, a context and an artefact, `ask_view.rs` the one box and Now,
-`organise_view.rs` menus, forms and notices, `parts.rs` what they share. Window tests
+`organise_view.rs` menus, forms and notices, `take_view.rs` Save a copy, Share and Play, `parts.rs`
+what they share. Window tests
 (`app_tests.rs`) open every page, menu and form. Settings is a window of its own.
 
 ### iPhone app (`ios/`, `hoomate-ffi`)
@@ -248,6 +250,14 @@ the box, `Sheets.swift` Ask, Now and the forms.
 | 2026-12-24 | The desktop repaints on the host's change, not on the next key: the client listener queues every `Changed` for the window's poll, and a poll that found something new also refreshes the window (both windows) | The feed and the Artefacts list kept yesterday's words until the person typed or clicked, though the workspace was already current |
 | 2026-12-24 | A chat's approvals go to the person (Approve / Approve for this task / Decline, like a task's); only a channel coordinator's approvals are declined for it. Words typed in a chat while its approval waits are refused and stay in the box; starting fresh still clears the ask. The Image tool's approval reads "OK to make an image?" (or "OK to edit an image?") with a shortened prompt in the question, since the detail sits behind Show details | The coordinator only reads, so declining its approvals is right; a chat's agent may write in its folder, so silently declining (its Image tool, among others, always asks) left the person never seeing the request. The prompt must be visible to decide without opening Show details |
 | 2026-12-24 | The icon is a lowercase h that is also an owl, on indigo, with an amber beak. `assets/brand/build.py` holds the shapes and builds every size, colour and format; the packages take built files from `assets/brand`, and the Mac icon has Apple's tile shape. 16 and 32 px are a drawing of their own | The two circles said nothing about hoomate. An image model gave the idea; the shapes are drawn by hand, because generated pictures have uneven edges and colours and cannot be one-colour or 16 px |
+| 2026-12-25 | One engine thread, with an engine of its own, per folder (`server::spawn_engine`) | One thread called hoocode for all of them, so a slow start in one folder held the tasks of every channel at "Starting" |
+| 2026-12-25 | A task may come `after` others of its channel (`Task::after`, set by the agent in `task_start`). It stands in line until they are done. A stopped one keeps it waiting, and the line says so; resuming the waiting task by hand lets it go | Work that does not depend runs side by side; work that does should say what it waits for |
+| 2026-12-25 | The agent's context has a full line per task, and `task_look` gives more on one (core `told`) | A title and a summary left the channel blind to its own tasks |
+| 2026-12-25 | An activity line is read from the most telling command of a chain (core `shown::did`). One that would say only "Ran a command" is left out, and without any line there is no Show activity. Still never a command | Agents' commands start with `cd … &&`, so nearly every line said "Ran a command" |
+| 2026-12-25 | The Mac names itself (`notify_rust::set_application`) before its first notification | The library otherwise looks for an app called "use_default", and macOS asked where that is |
+| 2026-12-25 | A device keeps the last snapshot and copies of the artefacts (`hoomate-client::keep`): the newest 200 of 5 MB or less and 100 MB in all by themselves, a larger one when it is opened, saved or shared, 1 GB at most. `ReadPageFile` gives a large file in parts (`part`, `total`; an older host sends what it can). On the iPhone it is out of the backups, and unpairing removes it | Artefacts should be there without the laptop. Only what is on the device already can be, so small ones come before they are asked for |
+| 2026-12-25 | Save a copy and Share are the systems' own: the save panel and `NSSharingServicePicker` on the Mac (`share.rs`, the one place with `unsafe`: AppKit's initializer), the Files picker and the share sheet on the iPhone. A file goes out as it is; a page goes without the files beside it | People know these sheets, and they reach every app on the device |
+| 2026-12-25 | A video is an artefact. The iPhone plays the device's copy with AVKit; the desktop opens it in the computer's own player. The Video tool works like the Image tool: in the background, copied into `attachments/`, asked for each time with its cost | Inkuno's web view on the Mac does not serve parts of a file, which video needs, and Linux has no web view |
 
 ## Deferred
 

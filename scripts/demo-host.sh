@@ -120,7 +120,7 @@ open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(
     + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 EOF
 "$bin" add --channel "Garden plan" "$files"/planting-calendar.md "$files"/seed-costs.csv \
-    "$files"/bed-plan.html "$files"/garden.png >/dev/null
+    "$files"/bed-plan.html "$files"/garden.png scripts/demo/spring-walk.mp4 >/dev/null
 # The rest of the page goes beside it, as an agent would leave it.
 kept="$(dirname "$(find "$HOOMATE_HOME/channels" -name bed-plan.html | head -1)")"
 cp "$files"/bed-plan.css "$files"/bed-plan.js "$files"/beds.svg "$files"/bed-notes.html "$kept/"

@@ -13,7 +13,7 @@ use hoomate_engine::hoocode::HoocodeEngine;
 use hoomate_engine::scripted::ScriptedEngine;
 use hoomate_host::alert::{Alerts, NtfyAlerts};
 use hoomate_host::store::Store;
-use hoomate_host::{Host, Listen, Paths, Workers, config, now_ms, token};
+use hoomate_host::{Host, Listen, MakeEngine, Paths, Workers, config, now_ms, token};
 use hoomate_protocol::ClientMessage;
 
 const HELP: &str = "\
@@ -144,11 +144,18 @@ fn host(args: &[String]) -> Result<(), String> {
 
     let (cmd_tx, cmd_rx) = mpsc::channel();
     let (ev_tx, ev_rx) = mpsc::channel();
-    let engine: Box<dyn Engine> = if a.has("--demo") {
-        Box::new(ScriptedEngine::new(ev_tx, Duration::from_millis(1500)))
-    } else {
-        Box::new(HoocodeEngine::new(&cfg.hoocode, ev_tx))
-    };
+    let demo = a.has("--demo");
+    let hoocode = cfg.hoocode.clone();
+    let engine: MakeEngine = Box::new(move || -> Box<dyn Engine> {
+        if demo {
+            Box::new(ScriptedEngine::new(
+                ev_tx.clone(),
+                Duration::from_millis(1500),
+            ))
+        } else {
+            Box::new(HoocodeEngine::new(&hoocode, ev_tx.clone()))
+        }
+    });
     // The ntfy server and topic are in Settings (config.json's old `ntfy` moves there once).
     let alerts: Box<dyn Alerts> = Box::new(NtfyAlerts);
     let mut host = Host::new(store, cmd_tx, alerts, Box::new(now_ms))
@@ -156,7 +163,6 @@ fn host(args: &[String]) -> Result<(), String> {
         .with_settings_file(paths.settings(), cfg.ntfy.clone());
     host.boot(&name);
 
-    let demo = a.has("--demo");
     hoomate_host::run(
         host,
         Listen {

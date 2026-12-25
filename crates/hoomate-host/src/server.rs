@@ -1,6 +1,7 @@
 //! The host's threads: the listener, one reader and one writer per client, the core thread
-//! that owns the [`Host`], and the engine thread.
+//! that owns the [`Host`], and one engine thread per folder.
 
+use std::collections::HashMap;
 use std::io::{self, BufReader};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -36,6 +37,7 @@ pub enum Input {
         channel_id: String,
         page: String,
         file: String,
+        part: Option<u64>,
         out: Sender<HostMessage>,
     },
     Engine(EngineEvent),
@@ -60,9 +62,13 @@ pub struct Listen {
     pub name: String,
 }
 
-/// The worker side: the engine, the commands the [`Host`] sends it, and the events it reports.
+/// Makes the engine of one folder. All of them report into the same [`Workers::events`].
+pub type MakeEngine = Box<dyn FnMut() -> Box<dyn Engine> + Send>;
+
+/// The worker side: the engines, the commands the [`Host`] sends them, and the events they
+/// report.
 pub struct Workers {
-    pub engine: Box<dyn Engine>,
+    pub engine: MakeEngine,
     pub cmds: Receiver<EngineCmd>,
     pub events: Receiver<EngineEvent>,
 }
@@ -122,11 +128,66 @@ pub fn log(line: &str) {
 /// How often the core looks at the clock: schedules that are due, chats to archive.
 const TICK: Duration = Duration::from_secs(20);
 
-/// How often the engine thread looks for idle sessions to close when no command comes.
+/// How often an engine thread looks for idle sessions to close when no command comes.
 const IDLE_CHECK: Duration = Duration::from_secs(60);
 
-/// The engine thread: engine calls can block on hoocode, so they never run on the core thread.
+/// Hands each engine command to the thread of its folder. Engine calls block: hoocode can take a
+/// minute to start in a folder, or wait there for a permission that macOS asks for. A thread per
+/// folder keeps that wait to the tasks of that folder, and one task's commands stay in order.
 fn spawn_engine(
+    mut make: MakeEngine,
+    cmds: Receiver<EngineCmd>,
+    out: Sender<Input>,
+) -> io::Result<()> {
+    thread::Builder::new()
+        .name("hoomate-engines".into())
+        .spawn(move || {
+            let mut lanes: HashMap<String, Sender<EngineCmd>> = HashMap::new();
+            // The folder that holds each conversation's session.
+            let mut folders: HashMap<String, String> = HashMap::new();
+            let mut idle = None;
+            for cmd in cmds {
+                let folder = match &cmd {
+                    EngineCmd::IdleAfter(d) => {
+                        idle = Some(*d);
+                        lanes.retain(|_, l| l.send(EngineCmd::IdleAfter(*d)).is_ok());
+                        continue;
+                    }
+                    EngineCmd::ListModels { folder } => folder.clone(),
+                    EngineCmd::Turn(brief) => folders
+                        .entry(brief.task_id.clone())
+                        .or_insert_with(|| brief.folder.clone())
+                        .clone(),
+                    // Its next session may be in another folder.
+                    EngineCmd::Forget { task_id } => folders.remove(task_id).unwrap_or_default(),
+                    EngineCmd::Answer { task_id, .. }
+                    | EngineCmd::AnswerText { task_id, .. }
+                    | EngineCmd::ToolResult { task_id, .. }
+                    | EngineCmd::Stop { task_id } => {
+                        folders.get(task_id).cloned().unwrap_or_default()
+                    }
+                };
+                if !lanes.contains_key(&folder) {
+                    let (tx, rx) = mpsc::channel();
+                    let mut engine = make();
+                    if let Some(d) = idle {
+                        engine.set_idle_after(d);
+                    }
+                    if let Err(e) = spawn_lane(engine, rx, out.clone()) {
+                        log(&format!("could not start a thread for {folder}: {e}"));
+                    }
+                    lanes.insert(folder.clone(), tx);
+                }
+                if let Some(lane) = lanes.get(&folder) {
+                    let _ = lane.send(cmd);
+                }
+            }
+        })
+        .map(|_| ())
+}
+
+/// One folder's engine thread.
+fn spawn_lane(
     mut engine: Box<dyn Engine>,
     cmds: Receiver<EngineCmd>,
     out: Sender<Input>,
@@ -280,8 +341,9 @@ fn core(mut host: Host, rx: Receiver<Input>, name: String) {
                 channel_id,
                 page,
                 file,
+                part,
                 out,
-            } => page_file(&host, request, &channel_id, page, file, out),
+            } => page_file(&host, request, &channel_id, (page, file, part), out),
             Input::Engine(e) => host.engine_event(e),
             Input::EngineFailed {
                 task_id,
@@ -386,8 +448,7 @@ fn page_file(
     host: &Host,
     request: u64,
     channel_id: &str,
-    page: String,
-    file: String,
+    (page, file, part): (String, String, Option<u64>),
     out: Sender<HostMessage>,
 ) {
     let there = locate(host, channel_id, &page);
@@ -395,18 +456,31 @@ fn page_file(
     let spawned = thread::Builder::new()
         .name("hoomate-page-file".into())
         .spawn(move || {
-            let data = there
-                .and_then(|(folder, rel)| {
-                    crate::documents::page_file(std::path::Path::new(&folder), &page, &rel, &file)
-                        .ok()
-                })
-                .map(|bytes| hoomate_core::attach::base64_encode(&bytes));
-            let _ = out.send(HostMessage::PageFile { request, data });
+            use crate::documents::{page_file, page_file_part};
+            let read = there.and_then(|(folder, rel)| {
+                let folder = std::path::Path::new(&folder);
+                match part {
+                    None => page_file(folder, &page, &rel, &file).map(|b| (b, None)),
+                    Some(from) => page_file_part(folder, &page, &rel, &file, from)
+                        .map(|(b, total)| (b, Some(total))),
+                }
+                .ok()
+            });
+            let (data, total) = match read {
+                Some((b, total)) => (Some(hoomate_core::attach::base64_encode(&b)), total),
+                None => (None, None),
+            };
+            let _ = out.send(HostMessage::PageFile {
+                request,
+                data,
+                total,
+            });
         });
     if spawned.is_err() {
         let _ = refused.send(HostMessage::PageFile {
             request,
             data: None,
+            total: None,
         });
     }
 }
@@ -490,12 +564,14 @@ fn serve(stream: TcpStream, token: &str, core: &Sender<Input>) -> io::Result<()>
                 channel_id,
                 page,
                 file,
+                part,
             })) => {
                 let input = Input::PageFile {
                     request,
                     channel_id,
                     page,
                     file,
+                    part,
                     out: pong_tx.clone(),
                 };
                 if core.send(input).is_err() {
@@ -529,4 +605,68 @@ fn serve(stream: TcpStream, token: &str, core: &Sender<Input>) -> io::Result<()>
     }
     let _ = stream.shutdown(std::net::Shutdown::Both);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hoomate_engine::{EngineError, TaskBrief};
+
+    /// An engine whose folder "slow" takes a while to start.
+    struct Slow(Sender<EngineEvent>);
+
+    impl Engine for Slow {
+        fn send(&mut self, b: TaskBrief) -> Result<(), EngineError> {
+            if b.folder == "slow" {
+                thread::sleep(Duration::from_millis(600));
+            }
+            let _ = self.0.send(EngineEvent::Said {
+                task_id: b.task_id,
+                text: b.prompt,
+            });
+            Ok(())
+        }
+        fn answer(&mut self, _: &str, _: &str, _: &str) -> Result<(), EngineError> {
+            Ok(())
+        }
+        fn tool_result(&mut self, _: &str, _: &str, _: &str, _: bool) -> Result<(), EngineError> {
+            Ok(())
+        }
+        fn stop(&mut self, _: &str) -> Result<(), EngineError> {
+            Ok(())
+        }
+        fn forget(&mut self, _: &str) {}
+    }
+
+    #[test]
+    fn a_slow_folder_holds_nobody_else() {
+        let (cmds, rx) = mpsc::channel();
+        let (events, heard) = mpsc::channel();
+        let (out, _core) = mpsc::channel();
+        let make = Box::new(move || Box::new(Slow(events.clone())) as Box<dyn Engine>);
+        spawn_engine(make, rx, out).unwrap();
+        for (task, folder, prompt) in [
+            ("a", "slow", "a1"),
+            ("a", "slow", "a2"),
+            ("b", "fast", "b1"),
+        ] {
+            let brief = TaskBrief {
+                task_id: task.into(),
+                folder: folder.into(),
+                prompt: prompt.into(),
+                ..Default::default()
+            };
+            cmds.send(EngineCmd::Turn(brief)).unwrap();
+        }
+        let said: Vec<String> = heard
+            .iter()
+            .take(3)
+            .map(|e| match e {
+                EngineEvent::Said { text, .. } => text,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        // The other folder goes first, and one task's turns stay in order.
+        assert_eq!(said, ["b1", "a1", "a2"]);
+    }
 }

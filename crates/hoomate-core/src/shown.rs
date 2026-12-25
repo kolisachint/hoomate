@@ -41,72 +41,248 @@ pub fn text<'a>(ws: &Workspace, m: &'a Message) -> Cow<'a, str> {
     }
 }
 
-/// An activity line in plain words. The engine writes "Ran <command>", "Ran <command> (exit N)"
-/// and "Declined: <command>"; the person sees what kind of work it was, never the command:
-/// "Ran the tests", "Built the project (it failed)", "Declined a command". A line whose rest is
-/// already plain words ("Ran the tests") stays as it is.
+/// An activity line in plain words ([`did`]), or the line as it is when it needs none.
 pub fn plain_step(text: &str) -> Cow<'_, str> {
+    did(text).unwrap_or(Cow::Borrowed("Worked on it"))
+}
+
+/// What an activity line tells the person; `None` when that is nothing. The engine writes
+/// `Ran <command>`, `Ran <command> (exit N)` and `Declined: <command>`; the person sees what kind of
+/// work it was, never the command: "Ran the tests", "Built the project (it failed)", "Declined a
+/// command". A line that is in plain words already ("Ran the tests") stays as it is.
+pub fn did(text: &str) -> Option<Cow<'_, str>> {
     if text.starts_with("Declined: ") {
-        return Cow::Borrowed("Declined a command");
+        return Some(Cow::Borrowed("Declined a command"));
     }
     let Some(rest) = text.strip_prefix("Ran ") else {
-        return Cow::Borrowed(text);
+        return Some(Cow::Borrowed(text));
     };
+    if ["the", "a", "an", "all", "some"].contains(&rest.split(' ').next().unwrap_or("")) {
+        return Some(Cow::Borrowed(text));
+    }
     let (cmd, failed) = match rest.rfind(" (exit ") {
         Some(i) if rest.ends_with(')') => (&rest[..i], true),
         _ => (rest, false),
     };
-    let Some(what) = command_words(cmd) else {
-        return Cow::Borrowed(text);
-    };
-    Cow::Owned(if failed {
-        format!("{what} (it failed)")
+    // Of a chain of commands, the most telling one: "cd app && cargo test | tail" ran the tests.
+    let mut best: Option<(u8, String)> = None;
+    for part in parts(cmd) {
+        if let Some((weight, words)) = command_words(part)
+            && best.as_ref().is_none_or(|(w, _)| weight > *w)
+        {
+            best = Some((weight, words));
+        }
+    }
+    let (weight, words) = best?;
+    // A search that finds nothing "fails" too: that is no news.
+    Some(Cow::Owned(if failed && weight > LOOK {
+        format!("{words} (it failed)")
     } else {
-        what.to_string()
-    })
+        words
+    }))
 }
 
-/// What a command does, in words; `None` when `cmd` reads as plain words already.
-fn command_words(cmd: &str) -> Option<&'static str> {
+/// The simple commands of a shell line: split at `&&`, `||`, `;`, `|` and new lines outside
+/// quotes. The text of a here-document is not commands, so it ends there.
+fn parts(cmd: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut start, mut quote) = (0, None);
+    let mut end = cmd.len();
+    for (i, c) in cmd.char_indices() {
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                }
+            }
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if cmd[i..].starts_with("<<") => {
+                end = i;
+                break;
+            }
+            None if matches!(c, ';' | '|' | '&' | '\n') => {
+                // `2>&1` and `&>` are no ends.
+                if c == '&' && (cmd[..i].ends_with('>') || cmd[i..].starts_with("&>")) {
+                    continue;
+                }
+                out.push(&cmd[start..i]);
+                start = i + 1;
+            }
+            None => {}
+        }
+    }
+    if start < end {
+        out.push(&cmd[start..end]);
+    }
+    out
+}
+
+/// The weight of a command that only looks.
+const LOOK: u8 = 2;
+
+/// What one command does, in words, and how much that says. `None` for one that says nothing.
+fn command_words(cmd: &str) -> Option<(u8, String)> {
     let mut words = cmd
         .split_whitespace()
-        .filter(|w| !w.contains('=') && *w != "sudo" && *w != "env");
+        .skip_while(|w| {
+            // What stands before the command itself: FOO=1, sudo, do, timeout 60.
+            let set = w.split_once('=').is_some_and(|(name, _)| {
+                name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            });
+            set || w.chars().all(|c| c.is_ascii_digit() || ".smh".contains(c))
+                || [
+                    "sudo", "env", "do", "then", "else", "time", "nohup", "exec", "command",
+                    "timeout", "(", "{", "!",
+                ]
+                .contains(w)
+        })
+        .map(|w| w.trim_matches(['"', '\'', '(', ')']));
     let first = words.next()?;
     let tool = first.rsplit('/').next().unwrap_or(first);
     let rest: Vec<&str> = words.collect();
-    let next = rest.first().copied().unwrap_or("");
+    let next = rest
+        .iter()
+        .copied()
+        .find(|w| !w.starts_with('-') && !w.starts_with('+'))
+        .unwrap_or("");
     let has = |w: &[&str]| rest.iter().any(|r| w.contains(r));
-    const RUNNERS: [&str; 16] = [
-        "cargo", "npm", "pnpm", "yarn", "npx", "go", "swift", "python", "python3", "node", "bash",
-        "sh", "zsh", "docker", "deno", "bun",
+    let is = |weight: u8, words: &str| Some((weight, words.to_string()));
+    const RUNNERS: [&str; 15] = [
+        "cargo", "npm", "pnpm", "yarn", "npx", "go", "swift", "python", "python3", "node", "make",
+        "uv", "deno", "bun", "poetry",
     ];
-    let known = match (tool, next) {
-        ("pytest" | "jest" | "vitest" | "rspec" | "ctest", _) => Some("Ran the tests"),
-        ("make" | "ninja" | "xcodebuild" | "gradle" | "tsc", _) => Some("Built the project"),
-        ("git" | "gh", _) => Some("Used git"),
-        (
-            "ls" | "find" | "cat" | "head" | "tail" | "rg" | "grep" | "sed" | "awk" | "wc" | "tree"
-            | "pwd" | "stat" | "file" | "less",
-            _,
-        ) => Some("Looked through the files"),
-        ("mkdir" | "cp" | "mv" | "rm" | "touch" | "chmod" | "ln", _) => Some("Changed files"),
-        (
-            "npm" | "pnpm" | "yarn" | "pip" | "pip3" | "brew" | "apt" | "apt-get" | "uv",
-            "install" | "add" | "i",
-        ) => Some("Installed packages"),
-        ("curl" | "wget", _) => Some("Fetched a page"),
-        _ if RUNNERS.contains(&tool) && has(&["test", "tests", "check"]) => Some("Ran the tests"),
-        _ if RUNNERS.contains(&tool) && has(&["build"]) => Some("Built the project"),
-        _ if RUNNERS.contains(&tool) => Some("Ran a command"),
-        _ => None,
-    };
-    if known.is_some() {
-        return known;
+    const SHELLS: [&str; 3] = ["bash", "sh", "zsh"];
+    if SHELLS.contains(&tool)
+        && let Some((_, inner)) = cmd.split_once("c ")
+        && rest
+            .first()
+            .is_some_and(|f| f.starts_with('-') && f.ends_with('c'))
+    {
+        let inner = inner.trim().trim_matches(['"', '\'']);
+        return parts(inner)
+            .into_iter()
+            .filter_map(command_words)
+            .max_by_key(|(w, _)| *w);
     }
-    // Anything with a path, a flag, a pipe or a quote is a command, whatever it runs.
-    let looks_like_code = cmd.chars().any(|c| "/-.=|&<>$\"'`;_*~".contains(c))
-        || tool.chars().any(|c| c.is_ascii_digit());
-    looks_like_code.then_some("Ran a command")
+    match (tool, next) {
+        ("pytest" | "jest" | "vitest" | "rspec" | "ctest", _) => is(9, "Ran the tests"),
+        ("git", "commit") => is(8, "Committed the changes"),
+        ("git", "push") => is(8, "Pushed the changes"),
+        ("git", "clone") => is(6, "Got a copy of the project"),
+        ("git", "pull" | "fetch") => is(6, "Got the latest changes"),
+        ("git", "merge" | "rebase" | "cherry-pick") => is(6, "Joined the changes"),
+        ("git", "checkout" | "switch" | "branch" | "worktree" | "stash") => {
+            is(3, "Switched to other work")
+        }
+        ("git", "add") => is(LOOK, "Checked what changed"),
+        ("git", _) => is(LOOK, "Checked what changed"),
+        ("gh", "pr") if has(&["create"]) => is(8, "Opened a pull request"),
+        ("gh", _) => is(5, "Used GitHub"),
+        (
+            "npm" | "pnpm" | "yarn" | "pip" | "pip3" | "brew" | "apt" | "apt-get" | "uv" | "bun"
+            | "poetry",
+            "install" | "add" | "i" | "ci" | "sync" | "update" | "pip",
+        ) => is(7, "Installed packages"),
+        ("cargo", "fmt") | ("prettier" | "black" | "rustfmt" | "gofmt", _) => {
+            is(4, "Tidied the code")
+        }
+        ("cargo", "clippy" | "check") | ("eslint" | "ruff" | "mypy", _) => {
+            is(6, "Checked the code")
+        }
+        _ if RUNNERS.contains(&tool) && has(&["test", "tests", "pytest", "nextest", "vitest"]) => {
+            is(9, "Ran the tests")
+        }
+        ("make" | "ninja" | "xcodebuild" | "gradle" | "tsc" | "cmake", _) => {
+            is(8, "Built the project")
+        }
+        _ if (RUNNERS.contains(&tool) || tool == "docker") && has(&["build"]) => {
+            is(8, "Built the project")
+        }
+        _ if RUNNERS.contains(&tool) && has(&["lint", "check", "typecheck"]) => {
+            is(6, "Checked the code")
+        }
+        ("cargo" | "npm" | "pnpm" | "yarn" | "go" | "swift" | "bun", "run" | "start" | "dev") => {
+            is(6, "Started the project")
+        }
+        ("sed" | "perl", _)
+            if rest
+                .iter()
+                .any(|r| r.starts_with("-i") || r.starts_with("-pi")) =>
+        {
+            is(4, "Changed files")
+        }
+        ("rm", _) => is(4, "Deleted files"),
+        ("mv", _) => is(4, "Moved files"),
+        ("cp" | "rsync", _) => is(4, "Copied files"),
+        ("curl" | "wget", _) => is(5, "Fetched a page"),
+        ("grep" | "rg" | "find" | "fd", _) => is(1, "Searched the files"),
+        (
+            "ls" | "cat" | "head" | "tail" | "sed" | "awk" | "wc" | "tree" | "stat" | "file"
+            | "less" | "sort" | "uniq" | "cut" | "jq" | "du" | "diff" | "xargs" | "tr" | "tee",
+            _,
+        ) => is(1, "Looked through the files"),
+        // Words of the shell that do no work of their own, and comments.
+        (
+            "cd" | "pwd" | "echo" | "printf" | "export" | "set" | "unset" | "source" | "." | "true"
+            | "false" | "sleep" | "test" | "[" | "[[" | "if" | "fi" | "for" | "while" | "done"
+            | "exit" | "wait" | "read" | "mkdir" | "touch" | "chmod" | "ln" | "which" | "type"
+            | "pushd" | "popd" | "date" | "ps" | "kill" | "pkill" | "lsof",
+            _,
+        ) => None,
+        _ if tool.starts_with('#') => None,
+        // A script has a name that says something: "Ran the script deploy.sh".
+        _ if is_script(tool) => Some((6, format!("Ran the script {tool}"))),
+        _ if RUNNERS.contains(&tool) || SHELLS.contains(&tool) => {
+            let name = next.rsplit('/').next().unwrap_or(next);
+            is_script(name).then(|| (6, format!("Ran the script {name}")))
+        }
+        // Another program: its name alone.
+        _ if tool.len() <= 20
+            && tool.starts_with(|c: char| c.is_ascii_alphabetic())
+            && tool
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) =>
+        {
+            Some((3, format!("Used {tool}")))
+        }
+        _ => None,
+    }
+}
+
+fn is_script(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(stem, end)| {
+        !stem.is_empty()
+            && stem
+                .chars()
+                .all(|c| c.is_alphanumeric() || "-_.".contains(c))
+            && ["sh", "py", "js", "ts", "mjs", "rb", "swift", "sql"].contains(&end)
+    })
+}
+
+/// The lines of a task about its agent's work, without the person's decisions.
+pub fn steps(list: &[Message]) -> impl Iterator<Item = &Message> {
+    list.iter().filter(|m| is_step(m, true))
+}
+
+/// What happened in a task: its newest lines, oldest first, each with its
+/// time. Lines that say nothing are left out, and the same thing done over and over is one line.
+pub fn activity<'a>(
+    list: impl IntoIterator<Item = &'a Message>,
+    most: usize,
+) -> Vec<(String, i64)> {
+    let mut out: Vec<(String, i64)> = Vec::new();
+    for m in list {
+        if m.author != Author::Activity {
+            continue;
+        }
+        let Some(words) = did(&m.text) else { continue };
+        match out.last_mut() {
+            Some((last, at)) if *last == words => *at = m.at,
+            _ => out.push((words.into_owned(), m.at)),
+        }
+    }
+    out.drain(..out.len().saturating_sub(most));
+    out
 }
 
 /// `text` without its code: each fenced block (``` or ~~~, closed or not) becomes one line of
@@ -216,7 +392,10 @@ fn is_step(m: &Message, in_task: bool) -> bool {
 ///   ask, a result, a task card and files end a run, and always show.
 pub fn visible(list: &[Message], every_step: bool, in_task: bool, working: bool) -> Vec<&Message> {
     if every_step {
-        return list.iter().collect();
+        return list
+            .iter()
+            .filter(|m| m.author != Author::Activity || did(&m.text).is_some())
+            .collect();
     }
     // In a task the worker answers; in a channel the channel agent does.
     let answers = if in_task {
@@ -478,13 +657,13 @@ mod tests {
         assert_eq!(plain_step("Ran ls"), "Looked through the files");
         assert_eq!(
             plain_step("Ran /bin/zsh -lc 'npm run build'"),
-            "Ran a command"
+            "Built the project"
         );
         assert_eq!(plain_step("Ran npm run build"), "Built the project");
-        assert_eq!(plain_step("Ran cargo fmt"), "Ran a command");
+        assert_eq!(plain_step("Ran cargo fmt"), "Tidied the code");
         assert_eq!(plain_step("Ran FOO=1 make"), "Built the project");
-        assert_eq!(plain_step("Ran git status"), "Used git");
-        assert_eq!(plain_step("Ran ./deploy.sh"), "Ran a command");
+        assert_eq!(plain_step("Ran git status"), "Checked what changed");
+        assert_eq!(plain_step("Ran ./deploy.sh"), "Ran the script deploy.sh");
         assert_eq!(plain_step("Declined: rm -rf build"), "Declined a command");
         assert_eq!(plain_step("Ran the tests"), "Ran the tests");
         assert_eq!(
@@ -494,6 +673,67 @@ mod tests {
         assert_eq!(
             plain_step("Read the channel's notes"),
             "Read the channel's notes"
+        );
+    }
+
+    #[test]
+    fn a_chain_reads_as_its_most_telling_command() {
+        let is = |cmd: &str, words: &str| {
+            assert_eq!(did(&format!("Ran {cmd}")).as_deref(), Some(words), "{cmd}");
+        };
+        is("cd /w/app && cargo test 2>&1 | tail -20", "Ran the tests");
+        is(
+            "cd /w/app && git add -A && git commit -m \"fix; it | now\"",
+            "Committed the changes",
+        );
+        is("cd app; timeout 60 npm run build", "Built the project");
+        is(
+            "cd /w && grep -rn \"cargo test\" src | head (exit 1)",
+            "Searched the files",
+        );
+        is("for f in a b; do cat $f; done", "Looked through the files");
+        is("python3 tools/report.py --all", "Ran the script report.py");
+        is("dbt run --select orders", "Used dbt");
+        is("gh pr create --fill", "Opened a pull request");
+        is("cargo clippy (exit 101)", "Checked the code (it failed)");
+        is("bash -lc \"cd x && pytest -q\"", "Ran the tests");
+    }
+
+    #[test]
+    fn a_line_that_says_nothing_is_left_out() {
+        for cmd in [
+            "cd /w",
+            "echo hi",
+            "sleep 5",
+            "python3 -c 'print(1)'",
+            "python3 - <<'E'\nimport os\ncargo build\nE\nls",
+            "X=1",
+            "mkdir -p a",
+        ] {
+            assert_eq!(did(&format!("Ran {cmd}")), None, "{cmd}");
+        }
+        let list = vec![
+            m("1", Author::Activity, "Ran ls"),
+            m("2", Author::Activity, "Ran cat a.md"),
+            m("3", Author::Activity, "Ran echo done"),
+            m("4", Author::Activity, "Changed a.md"),
+            m("5", Author::Worker, "Halfway."),
+            m("6", Author::Activity, "Ran cargo test"),
+        ];
+        let words = |n| {
+            activity(&list, n)
+                .into_iter()
+                .map(|(t, _)| t)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            words(9),
+            ["Looked through the files", "Changed a.md", "Ran the tests"]
+        );
+        assert_eq!(words(1), ["Ran the tests"]);
+        assert_eq!(
+            ids(visible(&list, true, true, true)),
+            ["1", "2", "4", "5", "6"]
         );
     }
 }

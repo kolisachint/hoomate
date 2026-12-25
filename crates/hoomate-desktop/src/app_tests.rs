@@ -348,6 +348,10 @@ fn a_changed_from_the_host_repaints_without_a_key(cx: &mut TestAppContext) {
     let (app, cx) = window(cx);
     // The client's thread queues every workspace change for the next poll.
     app.update(cx, |a, _| {
+        // No host answers in a test, and that news comes whenever it does: not in the middle of this.
+        if let Some(client) = a.client.take() {
+            client.stop();
+        }
         a.inbox.lock().unwrap().push(hoomate_client::Event::Changed);
     });
     // That poll reports the change (so its caller refreshes the window), with no key pressed.

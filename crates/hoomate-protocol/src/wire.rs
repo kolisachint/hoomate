@@ -156,8 +156,13 @@ pub enum ClientMessage {
         channel_id: String,
         /// The page, as it was opened with [`ClientMessage::OpenDocument`].
         page: String,
-        /// The file, by the path the page's address gives it.
+        /// The file, by the path the page's address gives it. The page itself: its bytes as they
+        /// are, for a copy on the device.
         file: String,
+        /// Only the part of a large file that starts at this byte (at most [`PART`] bytes); the
+        /// answer says how long the whole is. `None`: the whole file, if it is small enough.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<u64>,
     },
     /// Start a chat with its first message. The client makes the id (`q` and letters or digits),
     /// so it can open the chat at once.
@@ -366,9 +371,15 @@ pub enum HostMessage {
         /// The bytes, base64. `None`: there is no such file, or the page may not have it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         data: Option<String>,
+        /// How long the whole file is, when a part of it was asked for. An older host never says.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total: Option<u64>,
     },
     Pong,
 }
+
+/// The most bytes in one part of a file: small enough that other messages get through between.
+pub const PART: usize = 1024 * 1024;
 
 /// One change to the tree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

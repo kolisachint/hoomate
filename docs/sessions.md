@@ -40,17 +40,19 @@ channel's context does not touch it.
 ## The channel's coordinator
 
 - It gets a short `<context>` block before each ask: the channel's open tasks (up to 15, newest
-  first), with id, state and summary. So it knows what is already running, without a copy of the
-  chat.
+  first), with id, state, step, what each did last and when, its last words, what it waits for and
+  its files (core `told`). So it knows what is running, without a copy of the chat.
 - It runs in a read-only sandbox with approvals on request, and the host declines every
   approval it asks for, so it can read the channel's folder but never change it. Work that
   changes files goes to a task. A chat's agent is different: it runs workspace-write in the
   chat's folder, and its approvals go to the person like a task's. Words typed in the chat
   while an approval waits are refused (starting fresh still clears the ask).
-- It acts through five client tools that hoomate declares on `thread/start` and `thread/resume`
+- It acts through six client tools that hoomate declares on `thread/start` and `thread/resume`
   (hoocode keeps them in memory only, so a resume passes them again):
-  - `task_start {title, brief}` starts a task. With "Start tasks without asking" off, it first
-    asks you with its question tool: "Start a task" or "Just answer".
+  - `task_start {title, brief, folder?, after?}` starts a task. With "Start tasks without asking" off,
+    it first asks you with its question tool: "Start a task" or "Just answer". `after` names tasks of
+    the channel that have to be done first.
+  - `task_look {task_id}` gives more on one task: its plan, what happened, its last words.
   - `task_message {task_id, text}` adds your words to open work ("also check parking"): they go
     into that task's own session, or into its brief while it waits in line.
   - `task_stop {task_id}` and `task_rename {task_id, title}`.
@@ -70,9 +72,20 @@ artefacts it made. A reply to a finished task sends it back to work.
 
 ## The queue
 
-There is no limit per channel. At most 4 tasks run at once on the machine; the rest show as
-Working with "Queued" and start in order as slots free ("Starting" once their turn begins). Only running tasks take a slot:
-a task that needs you, a stopped task and the channel agents do not.
+There is no limit per channel: tasks run side by side. At most 4 run at once on the machine; the rest
+show "Waits for a free place" and start in order as slots free ("Starting" once their turn begins).
+Only running tasks take a slot: a task that needs you, a stopped task and the channel agents do not.
+
+A task that the channel's agent started `after` another one waits for it and says so ("Waits for “Read
+the prices”"). It starts by itself when that one is done, and is told what came of it. Stop it and
+resume it to let it go without the other one.
+
+A worker is told which tasks work in its folder already, so that it leaves their files alone and does
+other work while they hold a lock (two builds in one folder run one after the other, whatever hoomate
+does).
+
+The engine has one thread per folder. A call to hoocode can take a minute (it starts there, or macOS
+asks for a permission), and then only that folder's tasks wait.
 
 ## What we took from hoobot, and what we did not
 

@@ -418,6 +418,7 @@ pub(crate) mod tests {
             schedule_id: None,
             started_by: None,
             folder: String::new(),
+            after: Vec::new(),
         }
     }
 

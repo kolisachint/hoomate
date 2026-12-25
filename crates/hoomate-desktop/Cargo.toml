@@ -33,6 +33,10 @@ unicode-segmentation = "1.13.3"
 # elsewhere the reader falls back to the page's text as Markdown (see `html_page`).
 [target.'cfg(target_os = "macos")'.dependencies]
 inkuno-view.workspace = true
+# The Share menu (see `share`).
+objc2 = "0.6.3"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder", "NSSharingService", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSString", "NSURL"] }
 
 [dev-dependencies]
 gpui = { version = "=0.3.0", features = ["test-support"] }

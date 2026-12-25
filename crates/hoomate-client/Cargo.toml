@@ -10,6 +10,8 @@ repository.workspace = true
 [dependencies]
 hoomate-core.workspace = true
 hoomate-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true
