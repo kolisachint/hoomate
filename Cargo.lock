@@ -3084,7 +3084,7 @@ dependencies = [
 
 [[package]]
 name = "hoomate-cli"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "hoomate-client",
  "hoomate-core",
@@ -3096,7 +3096,7 @@ dependencies = [
 
 [[package]]
 name = "hoomate-client"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "hoomate-core",
  "hoomate-protocol",
@@ -3106,7 +3106,7 @@ dependencies = [
 
 [[package]]
 name = "hoomate-core"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "hoomate-protocol",
  "jiff",
@@ -3115,7 +3115,7 @@ dependencies = [
 
 [[package]]
 name = "hoomate-desktop"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "block2 0.6.2",
  "gpui",
@@ -3141,7 +3141,7 @@ dependencies = [
 
 [[package]]
 name = "hoomate-engine"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "hoomate-protocol",
  "serde_json",
@@ -3149,7 +3149,7 @@ dependencies = [
 
 [[package]]
 name = "hoomate-ffi"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "hoomate-client",
  "hoomate-core",
@@ -3160,7 +3160,7 @@ dependencies = [
 
 [[package]]
 name = "hoomate-host"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "hoomate-client",
  "hoomate-core",
@@ -3173,7 +3173,7 @@ dependencies = [
 
 [[package]]
 name = "hoomate-protocol"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "serde",
  "serde_json",
