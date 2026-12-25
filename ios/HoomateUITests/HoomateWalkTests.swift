@@ -152,7 +152,6 @@ final class HoomateWalkTests: XCTestCase {
         let busy = NSPredicate(format: "identifier == 'bar.now' AND label CONTAINS 'working'")
         expectGone(app.buttons.matching(busy).firstMatch, "the working agent", timeout: 30)
         scrollTo(app, app.buttons["home.scheduled"])
-        settle(app.buttons["home.scheduled"])
         app.buttons["home.scheduled"].tap()
         expect(rows(app, "", prefix: "schedule.").firstMatch, "the schedule in Scheduled")
         shot(app, "26-scheduled-light")
@@ -358,6 +357,14 @@ final class HoomateWalkTests: XCTestCase {
         while !(element.waitForExistence(timeout: 1) && element.isHittable), tries < 6 {
             app.swipeUp()
             tries += 1
+        }
+        // Half under the box at the bottom it counts as hittable, and the tap goes to the box.
+        let box = app.buttons["ask.open"]
+        settle(element)
+        if box.exists, element.exists, element.frame.intersects(box.frame) {
+            func at(_ y: CGFloat) -> XCUICoordinate { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y)) }
+            at(0.6).press(forDuration: 0.1, thenDragTo: at(0.45))
+            settle(element)
         }
     }
 
