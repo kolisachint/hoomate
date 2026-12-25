@@ -138,6 +138,7 @@ private struct PermissionsPage: View {
             if store.needs.isEmpty {
                 Text("hoomate needs nothing from this iPhone or your laptop now.")
                     .foregroundStyle(Palette.muted)
+                    .accessibilityIdentifier("settings.needs")
             }
             ForEach(store.needs, id: \.id) { need in
                 VStack(alignment: .leading, spacing: 4) {

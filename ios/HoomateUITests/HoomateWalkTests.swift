@@ -292,6 +292,15 @@ final class HoomateWalkTests: XCTestCase {
         expect(any(app, "settings.autostart"), "the Agents page")
         shot(app, "41-settings-agents-light")
         app.buttons["bar.back"].tap()
+        app.buttons["settings.workstation"].tap()
+        expect(any(app, "settings.pairagain"), "the Workstation page")
+        shot(app, "41b-settings-workstation-light")
+        app.buttons["bar.back"].tap()
+        // The demo's laptop is reached at this machine's own address, so the phone itself needs nothing.
+        app.buttons["settings.permissions"].tap()
+        expect(any(app, "settings.needs"), "the Permissions page")
+        shot(app, "41c-settings-permissions-light")
+        app.buttons["bar.back"].tap()
         app.buttons["settings.channels"].tap()
         let garden = app.buttons["settings.channel.Garden plan"]
         expect(garden, "Garden plan under Channels")
