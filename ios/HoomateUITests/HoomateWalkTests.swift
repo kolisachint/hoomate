@@ -152,6 +152,7 @@ final class HoomateWalkTests: XCTestCase {
         let busy = NSPredicate(format: "identifier == 'bar.now' AND label CONTAINS 'working'")
         expectGone(app.buttons.matching(busy).firstMatch, "the working agent", timeout: 30)
         scrollTo(app, app.buttons["home.scheduled"])
+        settle(app.buttons["home.scheduled"])
         app.buttons["home.scheduled"].tap()
         expect(rows(app, "", prefix: "schedule.").firstMatch, "the schedule in Scheduled")
         shot(app, "26-scheduled-light")
@@ -264,8 +265,7 @@ final class HoomateWalkTests: XCTestCase {
         let sheet = app.otherElements["ActivityListView"]
         expect(sheet, "the share sheet", timeout: 30)
         shot(app, "34h-share-light")
-        let close = app.buttons["header.closeButton"].exists ? app.buttons["header.closeButton"] : app.buttons["Close"]
-        close.tap()
+        dismiss(app, sheet, "the share sheet")
         app.buttons["bar.back"].tap()
 
         // One box asks, finds and schedules.
@@ -359,6 +359,28 @@ final class HoomateWalkTests: XCTestCase {
             app.swipeUp()
             tries += 1
         }
+    }
+
+    /// Waits until an element stays where it is: a tap goes to where it was a moment ago.
+    private func settle(_ element: XCUIElement) {
+        var last = CGRect.null
+        for _ in 0..<20 {
+            let now = element.frame
+            if now == last { return }
+            last = now
+            usleep(500_000)
+        }
+    }
+
+    /// Closes one of the system's sheets, whose buttons change with each iOS: a tap beside it, else a
+    /// pull down.
+    private func dismiss(_ app: XCUIApplication, _ sheet: XCUIElement, _ what: String) {
+        func at(_ y: CGFloat) -> XCUICoordinate { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y)) }
+        at(0.12).tap()
+        for start in [0.55, 0.65, 0.45] where !sheet.waitForNonExistence(timeout: 3) {
+            at(start).press(forDuration: 0.1, thenDragTo: at(0.98))
+        }
+        expectGone(sheet, what)
     }
 
     /// The bar has made room, or is back. (It slides out below the screen, and stays in the tree.)
