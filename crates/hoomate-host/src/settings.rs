@@ -547,6 +547,7 @@ mod tests {
                 named_by_you: false,
                 past_plans: Vec::new(),
                 seen: false,
+                after: vec![],
                 schedule_id: None,
                 state: TaskState::Working,
                 summary: String::new(),

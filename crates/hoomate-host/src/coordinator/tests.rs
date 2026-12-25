@@ -30,6 +30,15 @@ fn turn(eng: &mpsc::Receiver<EngineCmd>) -> TaskBrief {
     }
 }
 
+/// A worker's prompt without the note on who else works in its folder.
+fn words(b: &TaskBrief) -> String {
+    b.prompt
+        .split("\n\n<context>\nAlso at work")
+        .next()
+        .unwrap()
+        .to_string()
+}
+
 fn ask(h: &mut Host, channel: &str, text: &str) {
     ask_in(h, channel, text, AskMode::Auto);
 }
@@ -1225,7 +1234,7 @@ fn tasks_beyond_the_limit_wait_in_line() {
     let started: Vec<String> = eng
         .try_iter()
         .map(|cmd| match cmd {
-            EngineCmd::Turn(b) => b.prompt,
+            EngineCmd::Turn(b) => words(&b),
             other => panic!("{other:?}"),
         })
         .collect();
@@ -1249,7 +1258,7 @@ fn tasks_beyond_the_limit_wait_in_line() {
     });
     let b = turn(&eng);
     assert_eq!(
-        (b.task_id.as_str(), b.prompt.as_str()),
+        (b.task_id.as_str(), words(&b).as_str()),
         (ids[2].as_str(), "three\n\nquickly")
     );
     assert!(!h.store.ws.task(&ids[2]).unwrap().queued);
@@ -1272,7 +1281,7 @@ fn tasks_beyond_the_limit_wait_in_line() {
         task_id: ids[0].clone(),
         result: Ok(()),
     });
-    assert_eq!(turn(&eng).prompt, "four");
+    assert_eq!(words(&turn(&eng)), "four");
 
     // Stopping a task that waits takes it out of line.
     ask(&mut h, &c, "/task five");
@@ -1287,6 +1296,123 @@ fn tasks_beyond_the_limit_wait_in_line() {
         "a task in line has no worker to stop"
     );
     assert_eq!(h.store.ws.task(&six).unwrap().state, TaskState::Stopped);
+}
+
+#[test]
+fn only_a_task_that_needs_another_waits_for_it() {
+    let (mut h, eng) = host();
+    let c = home(&h);
+    let start = |h: &mut Host, title: &str, after: &[&str]| {
+        call(
+            h,
+            &eng,
+            &c,
+            "task_start",
+            json!({"title": title, "brief": title, "after": after}),
+        )
+    };
+    assert!(start(&mut h, "Read", &[]).1);
+    let read = ids_of(&h, &["Read"]).remove(0);
+    // Nothing to wait for: it starts at once, beside the first one.
+    assert!(start(&mut h, "Draw", &[]).0.ends_with(": Draw."));
+    let (said, ok) = start(&mut h, "Write", &[&read]);
+    assert!(ok && said.contains("Waits for “Read”"), "{said}");
+    assert!(!start(&mut h, "No", &["t99"]).1);
+    let ids = ids_of(&h, &["Draw", "Write"]);
+    let queued = |h: &Host, id: &str| h.store.ws.task(id).unwrap().queued;
+    assert!(!queued(&h, &ids[0]) && queued(&h, &ids[1]));
+
+    // Another end changes nothing; its own does, and hands over what was made.
+    let end = |h: &mut Host, id: &str| {
+        h.engine_event(EngineEvent::Finished {
+            task_id: id.into(),
+            result: Ok(()),
+        });
+    };
+    end(&mut h, &ids[0]);
+    assert!(queued(&h, &ids[1]));
+    h.engine_event(EngineEvent::Said {
+        task_id: read.clone(),
+        text: "There are 12 beds.".into(),
+    });
+    end(&mut h, &read);
+    assert!(!queued(&h, &ids[1]));
+    assert_eq!(
+        turn(&eng).prompt,
+        "Write\n\nThe task before this one, “Read”, is done: There are 12 beds."
+    );
+
+    // A task that is done already holds nobody.
+    assert!(start(&mut h, "More", &[&read]).0.ends_with(": More."));
+}
+
+#[test]
+fn a_waiting_task_can_go_without_the_other_one() {
+    let (mut h, eng) = host();
+    let c = home(&h);
+    call(
+        &mut h,
+        &eng,
+        &c,
+        "task_start",
+        json!({"title": "A", "brief": "Do A."}),
+    );
+    let a = ids_of(&h, &["A"]).remove(0);
+    call(
+        &mut h,
+        &eng,
+        &c,
+        "task_start",
+        json!({"title": "B", "brief": "Do B.", "after": [a]}),
+    );
+    let b = ids_of(&h, &["B"]).remove(0);
+    h.client(ClientMessage::Stop { task_id: b.clone() });
+    assert!(eng.try_recv().is_err());
+    h.client(ClientMessage::Resume { task_id: b.clone() });
+    // Its agent never heard the brief, so it gets it now, and who else is at work here.
+    let brief = turn(&eng);
+    assert_eq!(words(&brief), "Do B.\n\nGo on.");
+    assert!(
+        brief
+            .prompt
+            .contains("Also at work in this folder now: “A”.")
+    );
+    assert!(h.store.ws.task(&b).unwrap().after.is_empty());
+}
+
+#[test]
+fn the_agent_sees_what_its_tasks_do() {
+    let (mut h, eng) = host();
+    let c = home(&h);
+    call(
+        &mut h,
+        &eng,
+        &c,
+        "task_start",
+        json!({"title": "Login", "brief": "Fix it."}),
+    );
+    let id = ids_of(&h, &["Login"]).remove(0);
+    h.engine_event(EngineEvent::Started {
+        task_id: id.clone(),
+        session: session("s", "th"),
+    });
+    for text in ["Ran cd app && cargo test", "Ran cd app && cargo test"] {
+        h.engine_event(EngineEvent::Did {
+            task_id: id.clone(),
+            text: text.into(),
+        });
+    }
+    // Twice the same is one line.
+    assert_eq!(h.store.ws.messages(&Place::Task(id.clone())).len(), 2);
+    ask(&mut h, &c, "How far is it?");
+    let heard = turn(&eng).prompt;
+    assert!(
+        heard.contains("Login (Working): Ran the tests, just now."),
+        "{heard}"
+    );
+    let (look, ok) = call(&mut h, &eng, &c, "task_look", json!({"task_id": id}));
+    assert!(ok && look.contains("- Ran the tests, just now"), "{look}");
+    assert!(!call(&mut h, &eng, &c, "task_look", json!({"task_id": "t99"})).1);
 }
 
 #[test]
@@ -1743,6 +1869,34 @@ fn a_picture_made_outside_the_folder_is_copied_in_and_kept() {
 }
 
 #[test]
+fn a_made_video_is_copied_in_under_what_it_shows() {
+    let (mut h, _eng, dir) = host_on_disk("made-video");
+    let c = home(&h);
+    let folder = h.store.ws.channel(&c).unwrap().folder.clone();
+    let made = dir.join("vid-1.mp4");
+    // Larger than a picture may be.
+    let clip = vec![7u8; attach::MAX_BYTES + 1];
+    std::fs::write(&made, &clip).unwrap();
+    let docs = h.made(
+        &c,
+        None,
+        vec![Document {
+            path: made.to_string_lossy().into_owned(),
+            kind: "video".into(),
+            title: "A red kite over the hills".into(),
+        }],
+    );
+    let path = &docs[0].path;
+    assert!(
+        path.starts_with("attachments/") && path.contains("kite") && path.ends_with(".mp4"),
+        "{path}"
+    );
+    assert!(std::fs::read(format!("{folder}/{path}")).unwrap() == clip);
+    assert!(hoomate_core::artefacts::by_path(&h.store.ws, &c, path).is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn files_sent_in_a_channel_are_saved_and_named_to_the_agent() {
     let (mut h, eng, dir) = host_on_disk("attach-channel");
     let c = home(&h);
@@ -2148,6 +2302,7 @@ fn without_a_turn_a_plan_with_no_step_in_common_is_new() {
         past_plans: Vec::new(),
         seen: false,
         schedule_id: None,
+        after: Vec::new(),
     };
     assert!(super::keep_old_plan(
         &mut t,

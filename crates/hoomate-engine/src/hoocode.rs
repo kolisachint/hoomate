@@ -156,7 +156,7 @@ struct Book {
     /// Turns given up on without their end (they would not stop): task id -> turn ids. Their
     /// late end is not news, whatever runs by then.
     let_go: HashMap<String, HashSet<String>>,
-    /// Pictures that the Image tool still makes, by task id. hoocode makes them in the background
+    /// Pictures and videos that hoocode still makes, by task id. hoocode makes them in the background
     /// (1.0.26): the turn can end first, and hoocode starts another one when a picture is there.
     /// Until then the work is not finished.
     drawing: HashMap<String, Drawing>,
@@ -174,10 +174,28 @@ struct Drawing {
     since: Option<Instant>,
 }
 
-/// How long a picture may take after its turn: hoocode gives one up after 4 minutes.
+/// How long a picture may take after its turn: hoocode gives one up after 4 minutes, and a video
+/// after 10.
 const DRAWING: Duration = Duration::from_secs(270);
+const FILMING: Duration = Duration::from_secs(630);
 
-/// A picture's file, once it is there. The provider decides the ending.
+fn is_video_name(path: &str) -> bool {
+    let name = path.to_ascii_lowercase();
+    [".mp4", ".mov", ".m4v", ".webm"]
+        .iter()
+        .any(|e| name.ends_with(e))
+}
+
+/// The kind of a file that hoocode made.
+fn made_kind(path: &str) -> String {
+    if is_video_name(path) {
+        "video".into()
+    } else {
+        "image".into()
+    }
+}
+
+/// A picture's or video's file, once it is there. A picture's provider decides its ending.
 fn drawn(path: &str) -> Option<String> {
     let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
     let ends = ["png", "jpg", "jpeg", "webp", "gif"];
@@ -193,8 +211,8 @@ impl Book {
             d.to_come.retain(|(path, shows)| match drawn(path) {
                 Some(path) => {
                     found.push(Document {
+                        kind: made_kind(&path),
                         path,
-                        kind: "image".into(),
                         title: shows.clone(),
                     });
                     false
@@ -236,8 +254,10 @@ impl Book {
             .iter()
             .filter(|(t, _)| !self.turns.contains_key(*t))
             .filter(|(_, d)| {
+                let film = d.to_come.iter().any(|(path, _)| is_video_name(path));
+                let most = if film { FILMING } else { DRAWING };
                 d.since
-                    .is_some_and(|at| now.saturating_duration_since(at) >= DRAWING)
+                    .is_some_and(|at| now.saturating_duration_since(at) >= most)
             })
             .map(|(t, _)| t.clone())
             .collect();
@@ -996,8 +1016,10 @@ fn role_instructions(brief: &TaskBrief) -> String {
              in this folder, but you cannot change anything. When the person wants real work done \
              (changing files, research that takes many steps, anything that runs for a while), \
              start a task with the task_start tool and tell the person in one sentence. Each \
-             message carries a list of the channel's tasks and where they stand: use it to answer \
-             questions about them. When the person adds to a task that is already open, pass it on \
+             message carries a list of the channel's tasks: where each one stands, its step, what \
+             it did last, what it waits for and what it made. Use it to answer questions about \
+             them, and call task_look for more on one. Work that can be done apart goes in tasks \
+             of its own: they run side by side. When the person adds to a task that is already open, pass it on \
              with task_message instead of starting a new task; use task_stop and task_rename when \
              asked. A task's questions and results reach the person in the channel by themselves, \
              so don't repeat them. When the person has to choose, ask with your question tool, \
@@ -1459,6 +1481,10 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                 );
                 ask_id
             };
+            let mut options = approval_options();
+            if asks_for_video(&params) {
+                options.retain(|o| o.id != APPROVE_TASK);
+            }
             send(EngineEvent::Asks {
                 task_id,
                 ask: Ask {
@@ -1466,7 +1492,7 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                     kind: AskKind::Approval,
                     question,
                     detail,
-                    options: approval_options(),
+                    options,
                 },
             });
         }
@@ -1548,42 +1574,44 @@ fn written(item: &Value) -> Option<(Vec<Document>, bool)> {
                 .collect();
             (!files.is_empty()).then_some((files, false))
         }
-        // The Image tool's picture: hoocode saves it in the session's images folder and the
+        // The Image or Video tool's file: hoocode saves it in the session's own folder and the
         // finished call's text names where ("img-3 done. Saved to <path> (…)"). The host copies
-        // it into the channel folder and keeps it as a picture artefact.
-        "dynamicToolCall" if item.get("tool").and_then(Value::as_str) == Some("Image") => {
-            (item.get("status").and_then(Value::as_str) == Some("completed")
-                && item.get("success").and_then(Value::as_bool) != Some(false))
-            .then(|| {
-                let texts: Vec<&str> = item
-                    .get("contentItems")
-                    .and_then(Value::as_array)
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(|i| i.get("text").and_then(Value::as_str))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                texts
-                    .iter()
-                    .find_map(|t| saved_image_path(t))
-                    .map(|path| (vec![doc(path, "image".into(), String::new())], false))
+        // it into the channel folder and keeps it as an artefact.
+        "dynamicToolCall" if makes_media(item) => (item.get("status").and_then(Value::as_str)
+            == Some("completed")
+            && item.get("success").and_then(Value::as_bool) != Some(false))
+        .then(|| {
+            let texts: Vec<&str> = item
+                .get("contentItems")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|i| i.get("text").and_then(Value::as_str))
+                        .collect()
+                })
+                .unwrap_or_default();
+            texts.iter().find_map(|t| saved_path(t)).map(|path| {
+                let kind = made_kind(&path);
+                (vec![doc(path, kind, String::new())], false)
             })
-            .flatten()
-        }
+        })
+        .flatten(),
         "commandExecution" if item.get("status").and_then(Value::as_str) == Some("completed") => {
             let cmd = str_of(item, "command");
             let output = str_of(item, "aggregatedOutput");
             if cmd.trim_start().starts_with("Image ")
-                && let Some(path) = saved_image_path(&output)
+                && let Some(path) = saved_path(&output)
             {
                 return Some((vec![doc(path, "image".into(), String::new())], false));
             }
             let cwd = str_of(item, "cwd");
             let files: Vec<Document> = copied_pictures(&cmd, &cwd)
                 .into_iter()
-                .map(|p| doc(p, "image".into(), String::new()))
+                .map(|p| {
+                    let kind = made_kind(&p);
+                    doc(p, kind, String::new())
+                })
                 .collect();
             (!files.is_empty()).then_some((files, false))
         }
@@ -1591,33 +1619,52 @@ fn written(item: &Value) -> Option<(Vec<Document>, bool)> {
     }
 }
 
-/// A picture that the Image tool started ("img-1 started. … It will be saved to <path>. Do other
+/// A call of the tool that makes pictures or videos.
+fn makes_media(item: &Value) -> bool {
+    matches!(
+        item.get("tool").and_then(Value::as_str),
+        Some("Image" | "Video")
+    )
+}
+
+/// A picture or video that a tool started ("img-1 started. … It will be saved to <path>. Do other
 /// work …"): where it will be, and what it shows.
 fn drawing(item: &Value) -> Option<(String, String)> {
     let is = |k: &str, v: &str| item.get(k).and_then(Value::as_str) == Some(v);
-    if !is("type", "dynamicToolCall") || !is("tool", "Image") || !is("status", "completed") {
+    if !is("type", "dynamicToolCall") || !makes_media(item) || !is("status", "completed") {
         return None;
     }
     let texts = item.get("contentItems").and_then(Value::as_array)?;
     let path = texts.iter().find_map(|t| {
         let text = t.get("text").and_then(Value::as_str)?;
-        let rest = text.split_once("It will be saved to ")?.1;
-        let path = rest.split(". Do ").next()?.trim().trim_end_matches('.');
-        (path.starts_with('/') && is_picture_name(path)).then(|| path.to_string())
+        // "It will be saved to <path>. Do other …", and for a video that is fetched again "when it
+        // is saved to <path>, even after …".
+        let (_, rest) = text
+            .split_once("It will be saved to ")
+            .or_else(|| text.split_once("when it is saved to "))?;
+        let ends = [". Do ", ". Never ", ", even "];
+        let end = ends.iter().filter_map(|e| rest.find(e)).min();
+        let path = rest[..end.unwrap_or(rest.len())]
+            .trim()
+            .trim_end_matches('.');
+        (path.starts_with('/') && is_made_name(path)).then(|| path.to_string())
     })?;
     let prompt = item.pointer("/arguments/prompt").and_then(Value::as_str);
     Some((path, prompt.unwrap_or_default().to_string()))
 }
 
-/// The path in an Image tool result's "Saved to <path> (…)", when it names a picture.
-fn saved_image_path(text: &str) -> Option<String> {
+/// The path in an Image or Video tool result's "Saved to <path> (…)", when it names such a file.
+fn saved_path(text: &str) -> Option<String> {
     let rest = text.split("Saved to ").nth(1)?;
     let path = rest.split(" (").next()?.trim();
-    (path.starts_with('/') && is_picture_name(path)).then(|| path.to_string())
+    (path.starts_with('/') && is_made_name(path)).then(|| path.to_string())
 }
 
-/// Whether a file name ends like a picture the Image tool saves.
-fn is_picture_name(path: &str) -> bool {
+/// Whether a file name ends like a picture or video that hoocode's tools save.
+fn is_made_name(path: &str) -> bool {
+    if is_video_name(path) {
+        return true;
+    }
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
     [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif"]
         .iter()
@@ -1672,7 +1719,7 @@ fn copied_pictures(cmd: &str, cwd: &str) -> Vec<String> {
             }
         };
         if let Some(folder) = folder {
-            for src in operands.iter().filter(|s| is_picture_name(s)) {
+            for src in operands.iter().filter(|s| is_made_name(s)) {
                 let base = src.rsplit('/').next().unwrap_or(src);
                 out.push(join(&format!("{}/{}", folder.trim_end_matches('/'), base)));
             }
@@ -1681,16 +1728,16 @@ fn copied_pictures(cmd: &str, cwd: &str) -> Vec<String> {
         let (sources, dest) = operands.split_at(operands.len() - 1);
         let dest = dest[0];
         for src in sources {
-            if !is_picture_name(src) {
+            if !is_made_name(src) {
                 continue;
             }
-            let placed = if is_picture_name(dest) && sources.len() == 1 {
+            let placed = if is_made_name(dest) && sources.len() == 1 {
                 join(dest)
             } else {
                 let base = src.rsplit('/').next().unwrap_or(src);
                 join(&format!("{}/{}", dest.trim_end_matches('/'), base))
             };
-            if is_picture_name(&placed) {
+            if is_made_name(&placed) {
                 out.push(placed);
             }
         }
@@ -1739,8 +1786,14 @@ fn without_effort(mut params: Value) -> Value {
     params
 }
 
-/// hoocode's reason for its Image tool, exactly as it sends it.
+/// hoocode's reason for its Image and Video tools, exactly as it sends it.
 const IMAGE_REASON: &str = "hoocode tool `Image`";
+const VIDEO_REASON: &str = "hoocode tool `Video`";
+
+/// Whether an approval is for a video. hoocode asks for every one, so "for this task" is no answer.
+fn asks_for_video(params: &Value) -> bool {
+    params.get("reason").and_then(Value::as_str) == Some(VIDEO_REASON)
+}
 
 /// How long a prompt, shortened for an approval's question, may be.
 const PROMPT_IN_QUESTION: usize = 120;
@@ -1752,6 +1805,9 @@ const PROMPT_IN_QUESTION: usize = 120;
 fn command_approval(params: &Value, cmd: &str) -> (String, String) {
     if params.get("reason").and_then(Value::as_str) == Some(IMAGE_REASON) {
         return image_approval(cmd);
+    }
+    if asks_for_video(params) {
+        return video_approval(cmd);
     }
     let mut detail = format!("$ {cmd}");
     if let Some(cwd) = params.get("cwd").and_then(Value::as_str) {
@@ -1828,6 +1884,31 @@ fn image_approval(cmd: &str) -> (String, String) {
     (question, cmd.to_string())
 }
 
+/// The Video tool's approval, as [`image_approval`], with what the provider says it costs.
+fn video_approval(cmd: &str) -> (String, String) {
+    if cmd.starts_with("Video resume") {
+        let question = "OK to fetch the video that was started before?";
+        return (question.into(), cmd.to_string());
+    }
+    let mut question = "OK to make a video?".to_string();
+    if let Some((source, provider)) = image_source(cmd) {
+        question = format!("OK to make a video from {}?", base_name(&source));
+        if let Some(provider) = provider {
+            question.push_str(&format!(" It is uploaded to {provider}."));
+        }
+    }
+    let cost = cmd.lines().find_map(|l| l.strip_prefix("Cost "));
+    match cost.map(|c| c.split(" (").next().unwrap_or(c).trim()) {
+        Some("unknown") => question.push_str(" The cost is unknown."),
+        Some(cost) => question.push_str(&format!(" It costs {cost}.")),
+        None => {}
+    }
+    if let Some(prompt) = image_prompt(cmd).filter(|p| !p.is_empty()) {
+        question.push_str(&format!(" \"{prompt}\""));
+    }
+    (question, cmd.to_string())
+}
+
 /// The source of an Image edit ("Source  <path>  (uploaded to <provider>)"), as the file
 /// and, when the line names one, the provider it is uploaded to.
 fn image_source(cmd: &str) -> Option<(String, Option<String>)> {
@@ -1868,7 +1949,7 @@ fn image_prompt(cmd: &str) -> Option<String> {
         let mut prompt = rest.trim().trim_start_matches(':').trim().to_string();
         for next in &lines[i + 1..] {
             let next = next.trim();
-            if ["Model", "Shape", "Source"]
+            if ["Model", "Shape", "Source", "Length", "Cost"]
                 .iter()
                 .any(|field| is_field_line(next, field))
             {
@@ -1979,8 +2060,45 @@ fn describe_item(task_id: &str, item: &Value) -> Option<EngineEvent> {
             };
             Some(EngineEvent::Did { task_id, text })
         }
+        "dynamicToolCall" if item.get("success").and_then(Value::as_bool) != Some(false) => {
+            tool_words(item).map(|text| EngineEvent::Did { task_id, text })
+        }
         _ => None,
     }
+}
+
+/// What a call of another tool than the shell and the editors did; `None` when it is no news
+/// (the plan, a question, waiting for a helper).
+fn tool_words(item: &Value) -> Option<String> {
+    let arg = |k: &str| {
+        item.get("arguments")
+            .and_then(|a| a.get(k))
+            .and_then(Value::as_str)
+            .map(|s| short_one_line(s, 60))
+            .filter(|s| !s.is_empty())
+    };
+    let words = match item.get("tool").and_then(Value::as_str)? {
+        "Read" => {
+            let path = arg("path").or_else(|| arg("file_path"))?;
+            format!("Read {}", base_name(&path))
+        }
+        "Grep" | "Glob" | "CodeSearch" | "LS" => "Searched the files".into(),
+        "WebSearch" => format!("Searched the web for “{}”", arg("query")?),
+        "WebFetch" => {
+            let url = arg("url")?;
+            let host = url.split("//").last()?.split('/').next()?.to_string();
+            format!("Read a page on {host}")
+        }
+        "Agent" => format!("Gave a helper a part: {}", arg("description")?),
+        "Image" => "Started on a picture".into(),
+        "Video" => "Started on a video".into(),
+        _ => {
+            // A tool of a connected service: its name says who did it.
+            let server = item.pointer("/origin/server").and_then(Value::as_str)?;
+            format!("Used {server}")
+        }
+    };
+    Some(words)
 }
 
 #[cfg(test)]
@@ -2031,6 +2149,55 @@ mod tests {
         );
         assert_eq!(question, "OK to make an image?");
         assert_eq!(detail, "Image create");
+    }
+
+    #[test]
+    fn a_video_approval_says_what_it_makes_and_costs() {
+        let video = |cmd: &str| {
+            super::command_approval(&json!({"reason": "hoocode tool `Video`", "cwd": "/w"}), cmd)
+        };
+        let create = "Video create\nPrompt  a red kite\nModel   magichour/ltx\nLength  5 s, 480p, no sound\nShape   16:9\nCost    about 120 credits (the provider's estimate)";
+        let (question, detail) = video(create);
+        assert_eq!(
+            question,
+            "OK to make a video? It costs about 120 credits. \"a red kite\""
+        );
+        assert_eq!(detail, create);
+        let (question, _) = video(
+            "Video create\nPrompt  wind\nSource  /w/kite.png  (uploaded to magichour)\nModel   m\nCost    unknown (the provider gave no estimate)",
+        );
+        assert_eq!(
+            question,
+            "OK to make a video from kite.png? It is uploaded to magichour. The cost is unknown. \"wind\""
+        );
+        assert_eq!(
+            video("Video resume\nVideo   vid-1").0,
+            "OK to fetch the video that was started before?"
+        );
+    }
+
+    #[test]
+    fn a_video_on_its_way_and_a_video_that_is_there_are_found() {
+        let call = |text: &str| {
+            json!({"type": "dynamicToolCall", "id": "i", "tool": "Video", "status": "completed",
+                "success": true, "arguments": {"prompt": "a red kite"},
+                "contentItems": [{"type": "inputText", "text": text}]})
+        };
+        let path = "/s/videos/vid-1.mp4";
+        let started = "vid-1 started. A video takes a minute or more; the file does not exist yet. It will be saved to /s/videos/vid-1.mp4. Never create it again: if the run stops, use action \"resume\".";
+        assert_eq!(
+            super::drawing(&call(started)),
+            Some((path.into(), "a red kite".into()))
+        );
+        let again = "vid-1: fetching a video that is already paid for; nothing new is charged. A message comes to you by itself when it is saved to /s/videos/vid-1.mp4, even after you end your turn.";
+        assert_eq!(super::drawing(&call(again)).unwrap().0, path);
+        assert_eq!(super::written(&call(started)), None);
+        let done = "vid-1 done. Saved to /s/videos/vid-1.mp4 (5 s requested, 480p, 1.2 MB, magichour/ltx).";
+        let (files, _) = super::written(&call(done)).unwrap();
+        assert_eq!(
+            (files[0].path.as_str(), files[0].kind.as_str()),
+            (path, "video")
+        );
     }
 
     #[test]
@@ -2097,6 +2264,51 @@ mod tests {
             super::file_change_approval(&json!({"grantRoot": "/w"}), "/w/garden");
         assert_eq!(question, "OK to change files in this channel's folder?");
         assert_eq!(detail, "Files under /w");
+    }
+
+    #[test]
+    fn other_tools_say_what_they_did() {
+        let did = |tool: &str, arguments: Value, more: Value| {
+            let mut item = json!({"type": "dynamicToolCall", "id": "i", "tool": tool,
+                "arguments": arguments, "status": "completed", "success": true});
+            for (k, v) in more.as_object().unwrap() {
+                item[k] = v.clone();
+            }
+            match super::describe_item("t", &item) {
+                Some(EngineEvent::Did { text, .. }) => Some(text),
+                None => None,
+                other => panic!("{other:?}"),
+            }
+        };
+        let is = |tool: &str, args: Value, words: &str| {
+            assert_eq!(did(tool, args, json!({})).as_deref(), Some(words));
+        };
+        is("Read", json!({"path": "/w/notes/plan.md"}), "Read plan.md");
+        is("Grep", json!({"pattern": "x"}), "Searched the files");
+        is(
+            "WebFetch",
+            json!({"url": "https://example.com/a?b=c"}),
+            "Read a page on example.com",
+        );
+        is(
+            "Agent",
+            json!({"description": "Check the tests", "prompt": "…"}),
+            "Gave a helper a part: Check the tests",
+        );
+        assert_eq!(did("TodoWrite", json!({}), json!({})), None);
+        assert_eq!(
+            did("Read", json!({"path": "a"}), json!({"success": false})),
+            None
+        );
+        assert_eq!(
+            did(
+                "issue_list",
+                json!({}),
+                json!({"origin": {"kind": "mcp", "server": "linear"}})
+            )
+            .as_deref(),
+            Some("Used linear")
+        );
     }
 
     #[test]
@@ -2840,7 +3052,7 @@ mod tests {
         assert_eq!(start["method"], "thread/start");
         let said = start["params"]["developerInstructions"].as_str().unwrap();
         assert!(said.contains("task_start"), "{said}");
-        assert_eq!(start["params"]["dynamicTools"].as_array().unwrap().len(), 5);
+        assert_eq!(start["params"]["dynamicTools"].as_array().unwrap().len(), 6);
         assert_eq!(start["params"]["sandbox"], "read-only");
         s.send(json!({"jsonrpc":"2.0","id":start["id"],"result":{"thread":{"id":"th2"}}}));
         let turn = s.next();

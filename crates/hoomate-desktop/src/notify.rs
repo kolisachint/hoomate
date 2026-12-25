@@ -71,6 +71,19 @@ pub fn local_minute() -> u16 {
     (now.hour() as u16) * 60 + now.minute() as u16
 }
 
+/// Says which app the notifications are from. Without it, the notification library looks for
+/// an application called "use_default" with AppleScript, and macOS asks the person where that is.
+#[cfg(target_os = "macos")]
+fn name_the_app() {
+    // Only the first call counts. It fails where the app is not installed (a build run from a
+    // folder): the notifications then show without its icon, and nothing is asked either way.
+    let _ = notify_rust::set_application(APP_ID);
+}
+
+/// The bundle id in `packaging/macos/Info.plist`.
+#[cfg(any(target_os = "macos", test))]
+const APP_ID: &str = "dev.hoomate.desktop";
+
 /// Shows them, off the UI thread (the system call can block).
 pub fn show(notices: Vec<Notice>) {
     if notices.is_empty() {
@@ -79,6 +92,8 @@ pub fn show(notices: Vec<Notice>) {
     let _ = std::thread::Builder::new()
         .name("hoomate-notify".into())
         .spawn(move || {
+            #[cfg(target_os = "macos")]
+            name_the_app();
             for n in notices {
                 let mut notice = notify_rust::Notification::new();
                 notice.appname("hoomate").summary(&n.title).body(&n.body);
@@ -127,6 +142,7 @@ mod tests {
                     queued: false,
                     failure: None,
                     named_by_you: false,
+                    after: Vec::new(),
                     past_plans: Vec::new(),
                     seen: false,
                     schedule_id: None,
@@ -197,5 +213,11 @@ mod tests {
         assert_eq!(both[0].title, "🙋 Kites");
         assert!(both.iter().all(|n| n.body == "OK to copy?"));
         assert_eq!(heard(Some("draw"), None), []);
+    }
+
+    #[test]
+    fn the_notifications_name_the_installed_app() {
+        let plist = include_str!("../../../packaging/macos/Info.plist");
+        assert!(plist.contains(&format!("<string>{APP_ID}</string>")));
     }
 }

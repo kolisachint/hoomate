@@ -5,19 +5,26 @@
 //! the [`Workspace`] current from the host's changes, and reconnects (1 s, doubling to 15 s) when
 //! the connection drops or a change is missed. The listener is called on that thread for every
 //! [`Event`]; it should only note the event and wake its UI.
+//!
+//! With a folder ([`Client::start_in`]) the device keeps what it needs while the laptop is away: the
+//! workspace as last seen and copies of the artefacts (see `keep`).
 
+mod keep;
 mod pair;
 
 use std::collections::HashMap;
-use std::io;
+use std::io::{self, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use hoomate_core::artefacts::open_path;
 use hoomate_core::{Workspace, words::VERSION_WORDS};
-use hoomate_protocol::{ClientMessage, HostMessage, PROTOCOL_VERSION, frame};
+use hoomate_protocol::{Artefact, ClientMessage, HostMessage, PROTOCOL_VERSION, frame};
+use keep::Keep;
 
 pub use pair::{PairError, Pairing};
 
@@ -28,6 +35,21 @@ const PING_EVERY: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 /// How long a page waits for one of its files. An older host never answers.
 const PAGE_FILE_WAIT: Duration = Duration::from_secs(15);
+
+/// The artefacts a device copies by itself while it is connected: the newest ones, small ones only,
+/// and not too much in all. A larger one (a video) comes when the person opens, saves or shares it.
+const COPIES: usize = 200;
+const COPY_MOST: u64 = 5 * 1024 * 1024;
+const COPIES_MOST: u64 = 100 * 1024 * 1024;
+/// How often the device looks for something to keep, and how often it saves the workspace.
+const KEEP_EVERY: Duration = Duration::from_secs(2);
+const SAVE_EVERY: Duration = Duration::from_secs(20);
+
+/// How long an open document waits for the laptop before the device's copy shows.
+const ANSWER_WAIT: Duration = Duration::from_secs(3);
+
+/// Why a file can't be had without the laptop.
+const NOT_HERE: &str = "It isn't on this device yet, and your laptop can't be reached right now.";
 
 /// What the apps say when the host cannot be reached, whatever the network error was: one plain
 /// sentence the person can act on. The system's own words ("os error 61") stay out of it.
@@ -125,9 +147,26 @@ struct Shared {
     status: Mutex<Status>,
     writer: Mutex<Option<TcpStream>>,
     /// Who waits for a page's file, by the request's number. Emptied when the connection ends.
-    page_files: Mutex<HashMap<u64, mpsc::Sender<Option<Vec<u8>>>>>,
+    page_files: Mutex<HashMap<u64, mpsc::Sender<Option<Bytes>>>>,
+    /// Documents asked for on this connection and not answered yet: (channel, path).
+    opening: Mutex<Vec<(String, String)>>,
+    keep: Option<Keep>,
     requests: AtomicU64,
     stopped: AtomicBool,
+    /// What this device kept is to go.
+    forgotten: AtomicBool,
+}
+
+/// A file or a part of one, and how long the whole is when that was asked.
+type Bytes = (Vec<u8>, Option<u64>);
+
+/// The answer to a request for a file.
+enum Asked {
+    Got(Bytes),
+    /// The laptop has no such file, or won't give it.
+    No,
+    /// No answer: the laptop is away.
+    Away,
 }
 
 /// A running connection. Cheap to clone; [`Client::stop`] ends it for every clone.
@@ -139,16 +178,32 @@ pub struct Client {
 impl Client {
     /// Starts connecting in the background.
     pub fn start(pairing: Pairing, client_name: impl Into<String>, listener: Listener) -> Client {
+        Client::start_in(pairing, client_name, None, listener)
+    }
+
+    /// The same, and the device keeps the workspace and copies of the artefacts in `folder`. What it
+    /// kept shows at once, before the laptop answers.
+    pub fn start_in(
+        pairing: Pairing,
+        client_name: impl Into<String>,
+        folder: Option<&Path>,
+        listener: Listener,
+    ) -> Client {
+        let keep = folder.map(|f| Keep::new(f, &pairing));
+        let seen = keep.as_ref().and_then(Keep::workspace).unwrap_or_default();
         let shared = Arc::new(Shared {
             pairing,
             client_name: client_name.into(),
             listener,
-            workspace: Mutex::new(Workspace::default()),
+            workspace: Mutex::new(seen),
             status: Mutex::new(Status::Connecting),
             writer: Mutex::new(None),
             page_files: Mutex::default(),
+            opening: Mutex::default(),
+            keep,
             requests: AtomicU64::new(1),
             stopped: AtomicBool::new(false),
+            forgotten: AtomicBool::new(false),
         });
         let s = shared.clone();
         let spawned = thread::Builder::new()
@@ -159,7 +214,14 @@ impl Client {
                 reason: "hoomate could not start its connection on this device".into(),
             };
         }
-        Client { shared }
+        let client = Client { shared };
+        if client.shared.keep.is_some() {
+            let c = client.clone();
+            let _ = thread::Builder::new()
+                .name("hoomate-keep".into())
+                .spawn(move || c.keep_up());
+        }
+        client
     }
 
     /// A copy of the workspace as it is now.
@@ -181,17 +243,135 @@ impl Client {
     }
 
     /// Asks the host for a document in a channel's folder. The answer comes to the listener as
-    /// [`Event::Document`] or [`Event::DocumentRefused`].
+    /// [`Event::Document`] or [`Event::DocumentRefused`]. Without the laptop, the device's copy
+    /// opens, when there is one.
     pub fn open_document(&self, channel_id: &str, path: &str) -> Result<(), SendError> {
-        self.send(&ClientMessage::OpenDocument {
+        let asked = (channel_id.to_string(), path.to_string());
+        lock(&self.shared.opening).push(asked.clone());
+        let sent = self.send(&ClientMessage::OpenDocument {
             channel_id: channel_id.into(),
             path: path.into(),
-        })
+        });
+        let Err(e) = sent else {
+            // A laptop that fell asleep reads as connected for a while: don't wait for that.
+            if let Some(event) = open_copy(&self.shared, channel_id, path) {
+                let s = self.shared.clone();
+                let _ = thread::Builder::new()
+                    .name("hoomate-copy".into())
+                    .spawn(move || {
+                        thread::sleep(ANSWER_WAIT);
+                        if lock(&s.opening).contains(&asked) {
+                            (s.listener)(event);
+                        }
+                    });
+            }
+            return Ok(());
+        };
+        lock(&self.shared.opening).retain(|o| *o != asked);
+        let Some(event) = open_copy(&self.shared, channel_id, path) else {
+            return Err(e);
+        };
+        let s = self.shared.clone();
+        let _ = thread::Builder::new()
+            .name("hoomate-copy".into())
+            .spawn(move || (s.listener)(event));
+        Ok(())
     }
 
     /// A file that an open page names (`page`: the page's path, as it was opened), or `None` when
     /// the page can't have it. Waits for the host: never call it on an app's main thread.
     pub fn page_file(&self, channel_id: &str, page: &str, file: &str) -> Option<Vec<u8>> {
+        let asked = [channel_id, page, file];
+        let keep = self.shared.keep.as_ref();
+        match self.ask_file(asked, None) {
+            Asked::Got((bytes, _)) => {
+                if let Some(k) = keep {
+                    k.put_beside(&asked, &bytes);
+                }
+                Some(bytes)
+            }
+            Asked::No => None,
+            Asked::Away => keep?.beside(&asked),
+        }
+    }
+
+    /// An artefact as a file on this device, under its own name: to save, share or play. It is the
+    /// newest version when the laptop is there, else the copy that is here. Waits for the laptop:
+    /// never call it on an app's main thread. The error is in plain words.
+    pub fn artefact_file(&self, id: &str) -> Result<PathBuf, String> {
+        let gone = || "That artefact is not there any more.".to_string();
+        let keep = self.shared.keep.as_ref().ok_or(NOT_HERE)?;
+        let a = self
+            .with_workspace(|ws| ws.artefact(id).cloned())
+            .ok_or_else(gone)?;
+        let kept = keep.file(&a);
+        if let Some((file, version)) = &kept
+            && *version >= a.version
+        {
+            return Ok(file.clone());
+        }
+        match self.copy(keep, &a, None) {
+            Ok(file) => Ok(file),
+            Err(why) => kept.map(|(file, _)| file).ok_or(why),
+        }
+    }
+
+    /// Whether an artefact's newest version is on this device.
+    pub fn has_copy(&self, id: &str) -> bool {
+        let Some(a) = self.with_workspace(|ws| ws.artefact(id).cloned()) else {
+            return false;
+        };
+        let kept = self.shared.keep.as_ref().and_then(|k| k.file(&a));
+        kept.is_some_and(|(_, version)| version >= a.version)
+    }
+
+    /// Ends the connection and removes everything this device kept of the laptop.
+    pub fn forget(&self) {
+        self.shared.forgotten.store(true, Ordering::SeqCst);
+        self.stop();
+        if let Some(k) = &self.shared.keep {
+            k.forget();
+        }
+    }
+
+    /// Copies an artefact from the laptop, part by part. `most`: leave a larger one.
+    fn copy(&self, keep: &Keep, a: &Artefact, most: Option<u64>) -> Result<PathBuf, String> {
+        let io = |e: io::Error| format!("It could not be saved on this device: {e}");
+        let path = open_path(a);
+        let n = self.shared.requests.fetch_add(1, Ordering::Relaxed);
+        let (half, mut file) = keep.half(n).map_err(io)?;
+        let done = (|| {
+            let mut from = 0;
+            loop {
+                let (bytes, total) = match self.ask_file([&a.channel_id, &path, &path], Some(from))
+                {
+                    Asked::Got(got) => got,
+                    Asked::No => return Err("Your laptop could not read that file.".to_string()),
+                    Asked::Away => return Err(NOT_HERE.to_string()),
+                };
+                if total.is_some_and(|t| most.is_some_and(|m| t > m)) {
+                    return Err("It is large.".to_string());
+                }
+                file.write_all(&bytes).map_err(io)?;
+                from += bytes.len() as u64;
+                // An older host sends the whole of a small file at once.
+                if total.is_none_or(|t| from >= t) {
+                    return Ok(());
+                }
+                if bytes.is_empty() {
+                    return Err("The file changed on the way. Try again.".to_string());
+                }
+            }
+        })();
+        drop(file);
+        let put = done.and_then(|()| keep.put(a, &half).map_err(io));
+        if put.is_err() {
+            let _ = std::fs::remove_file(&half);
+        }
+        put
+    }
+
+    fn ask_file(&self, [channel_id, page, file]: [&str; 3], part: Option<u64>) -> Asked {
         let request = self.shared.requests.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
         lock(&self.shared.page_files).insert(request, tx);
@@ -200,13 +380,82 @@ impl Client {
             channel_id: channel_id.into(),
             page: page.into(),
             file: file.into(),
+            part,
         });
-        let answer = match sent {
-            Ok(()) => rx.recv_timeout(PAGE_FILE_WAIT).ok().flatten(),
-            Err(_) => None,
+        let answer = match sent.map(|()| rx.recv_timeout(PAGE_FILE_WAIT)) {
+            Ok(Ok(Some(got))) => Asked::Got(got),
+            Ok(Ok(None)) => Asked::No,
+            Ok(Err(_)) | Err(_) => Asked::Away,
         };
         lock(&self.shared.page_files).remove(&request);
         answer
+    }
+
+    /// Keeps the workspace and the newest small artefacts on this device, on a thread of its own.
+    fn keep_up(&self) {
+        let s = &self.shared;
+        let Some(keep) = &s.keep else { return };
+        let mut saved = (self.with_workspace(|ws| ws.rev), None::<Instant>);
+        // What did not come: not asked for again on this run, unless there is a new version.
+        let mut left: std::collections::HashSet<(String, u32)> = Default::default();
+        let mut looked: Option<Vec<Artefact>> = None;
+        loop {
+            sleep_unless_stopped(s, KEEP_EVERY);
+            let over = s.stopped.load(Ordering::SeqCst);
+            let away = over || !self.status().is_connected();
+            // Now and then while changes come, and at once when no more will.
+            let due = away || saved.1.is_none_or(|at| at.elapsed() > SAVE_EVERY);
+            let (ws, save) = self.with_workspace(|ws| {
+                let save = due && ws.rev != saved.0;
+                let new = save || (!away && looked.as_ref() != Some(&ws.artefacts));
+                (new.then(|| ws.clone()), save)
+            });
+            if s.forgotten.load(Ordering::SeqCst) {
+                return keep.forget();
+            }
+            if let Some(ws) = ws.as_ref().filter(|_| save) {
+                saved = (ws.rev, Some(Instant::now()));
+                let _ = keep.save_workspace(ws);
+            }
+            if over {
+                return;
+            }
+            let Some(ws) = ws.filter(|_| !away) else {
+                continue;
+            };
+            if looked.as_ref() == Some(&ws.artefacts) {
+                continue;
+            }
+            looked = Some(ws.artefacts.clone());
+            let mut room = COPIES_MOST.saturating_sub(keep.tidy(&ws, keep::MOST));
+            let mut newest: Vec<&Artefact> = ws
+                .artefacts
+                .iter()
+                .filter(|a| a.removed_at.is_none())
+                .collect();
+            newest.sort_by_key(|a| std::cmp::Reverse(a.at));
+            for a in newest.into_iter().take(COPIES) {
+                let id = (a.id.clone(), a.version);
+                if room == 0 || left.contains(&id) || self.has_copy(&a.id) {
+                    continue;
+                }
+                if s.stopped.load(Ordering::SeqCst) {
+                    break;
+                }
+                match self.copy(keep, a, Some(COPY_MOST.min(room))) {
+                    Ok(file) => {
+                        room = room.saturating_sub(std::fs::metadata(file).map_or(0, |m| m.len()));
+                    }
+                    Err(_) if !self.status().is_connected() => {
+                        looked = None;
+                        break;
+                    }
+                    Err(_) => {
+                        left.insert(id);
+                    }
+                }
+            }
+        }
     }
 
     /// Sends one request. Fails at once when offline: the apps keep the text in the box.
@@ -231,6 +480,55 @@ impl Client {
             let _ = s.shutdown(std::net::Shutdown::Both);
         }
     }
+}
+
+/// The device's copy of a document, as the answer to opening it.
+fn open_copy(s: &Shared, channel_id: &str, path: &str) -> Option<Event> {
+    let a = lock(&s.workspace)
+        .artefacts
+        .iter()
+        .find(|a| a.channel_id == channel_id && open_path(a) == path)
+        .cloned()?;
+    let (file, _) = s.keep.as_ref()?.file(&a)?;
+    let bytes = std::fs::read(file).ok()?;
+    let (channel_id, path) = (channel_id.to_string(), path.to_string());
+    if hoomate_core::attach::picture_kind(&bytes).is_some() {
+        return Some(Event::Document {
+            channel_id,
+            path,
+            text: String::new(),
+            picture: bytes,
+        });
+    }
+    Some(match String::from_utf8(bytes) {
+        Ok(text) => Event::Document {
+            channel_id,
+            path,
+            text,
+            picture: Vec::new(),
+        },
+        Err(_) => Event::DocumentRefused {
+            channel_id,
+            path,
+            reason: "This kind of file can't be shown here. Save or share it to open it.".into(),
+        },
+    })
+}
+
+/// The connection ended: what was asked on it is answered from the copies, or refused.
+fn answer_opening(s: &Shared) {
+    for (channel_id, path) in std::mem::take(&mut *lock(&s.opening)) {
+        let event = open_copy(s, &channel_id, &path).unwrap_or_else(|| Event::DocumentRefused {
+            channel_id,
+            path,
+            reason: CANT_REACH.into(),
+        });
+        (s.listener)(event);
+    }
+}
+
+fn answered(s: &Shared, channel_id: &str, path: &str) {
+    lock(&s.opening).retain(|(c, p)| c != channel_id || p != path);
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -261,6 +559,8 @@ fn run(s: Arc<Shared>) {
         let ended = session(&s);
         // Nobody answers what was asked on the old connection.
         lock(&s.page_files).clear();
+        *lock(&s.writer) = None;
+        answer_opening(&s);
         match ended {
             Ok(Ended::Refused(reason)) => {
                 set_status(&s, Status::Refused { reason });
@@ -428,25 +728,36 @@ fn session(s: &Shared) -> io::Result<Ended> {
                 path,
                 text,
                 picture,
-            } => (s.listener)(Event::Document {
-                channel_id,
-                path,
-                text,
-                // A picture that does not decode shows as an empty document, not a crash.
-                picture: hoomate_core::attach::base64_decode(&picture).unwrap_or_default(),
-            }),
+            } => {
+                answered(s, &channel_id, &path);
+                (s.listener)(Event::Document {
+                    channel_id,
+                    path,
+                    text,
+                    // A picture that does not decode shows as an empty document, not a crash.
+                    picture: hoomate_core::attach::base64_decode(&picture).unwrap_or_default(),
+                })
+            }
             HostMessage::DocumentRefused {
                 channel_id,
                 path,
                 reason,
-            } => (s.listener)(Event::DocumentRefused {
-                channel_id,
-                path,
-                reason,
-            }),
-            HostMessage::PageFile { request, data } => {
+            } => {
+                answered(s, &channel_id, &path);
+                (s.listener)(Event::DocumentRefused {
+                    channel_id,
+                    path,
+                    reason,
+                })
+            }
+            HostMessage::PageFile {
+                request,
+                data,
+                total,
+            } => {
                 if let Some(waits) = lock(&s.page_files).remove(&request) {
-                    let _ = waits.send(data.and_then(|d| hoomate_core::attach::base64_decode(&d)));
+                    let data = data.and_then(|d| hoomate_core::attach::base64_decode(&d));
+                    let _ = waits.send(data.map(|d| (d, total)));
                 }
             }
             HostMessage::Pong => {}

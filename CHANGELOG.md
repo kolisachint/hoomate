@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: take artefacts with you, and videos (2026-12-25)
+- **Save a copy** and **Share** for every artefact: buttons on the open one, and lines in its menu. The
+  Mac has its save panel and its own Share menu; the iPhone has the Files app and the share sheet.
+  On Linux there is Save a copy.
+- **Without the laptop**: a device keeps what it saw last and copies of the newest artefacts (up to 200
+  files of 5 MB or less, 100 MB in all), so they open, save and share while the host is away, also
+  after the app starts again. A larger file is kept once you open, save or share it. Unpairing the
+  iPhone removes all of it.
+- **Videos** (mp4, mov, m4v, webm) are artefacts, with those that hoocode's Video tool makes. The
+  iPhone plays them in the app, the Mac and Linux in the computer's own player. The approval for one
+  says what it costs.
+
+### Fixed: tasks side by side, and the channel sees them (2026-12-25)
+- **A task no longer holds up the others.** hoocode starting slowly in one folder (or waiting there for a
+  macOS permission) held every task of every channel. Each folder now has its own line.
+- **A task waits only for a task it needs**, and says for which one: "Waits for “Draw the plan”".
+- **The channel's agent knows its tasks**: the step, what each did last, what it waits for, its last
+  words and files. It can look at one more closely.
+- **Show activity** says what was done: "Ran the tests", "Committed the changes", "Read plan.md". Lines
+  that said only "Ran a command" are gone, and so is the link when there is nothing to tell.
+- A task that was stopped before its agent started gets its whole brief when you resume it.
+- **"Where is use_default?"** no longer shows on the Mac. It came from the first notification, not from
+  the approval.
+
 ### Changed: a new icon (2026-12-24)
 - hoomate's icon is an **h** that is also an owl. The iPhone has it in light, dark and tinted, the Mac
   icon has the system's tile shape, and the Linux archive has a launcher entry with icons (`share/`).

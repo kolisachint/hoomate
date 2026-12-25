@@ -20,14 +20,15 @@
 //!
 //! At most [`Settings::max_running`] tasks run at once on this machine; the rest wait in line,
 //! shown as Working with "Queued". A task that waits on the person, has stopped or is
-//! done frees its place. Channel agents don't count.
+//! done frees its place. Channel agents don't count. Tasks run side by side; only one that the
+//! agent started `after` another waits for it, and says so.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
 use hoomate_core::when::Zone;
-use hoomate_core::{attach, context};
+use hoomate_core::{attach, board, context, feed, told};
 use hoomate_engine::{
     ANSWER_ONLY, APPROVE_TASK, ASK_FIRST, DECLINE, EngineEvent, Role, TaskBrief, channel_key,
     channel_of, tools,
@@ -118,6 +119,8 @@ struct Origin<'a> {
     /// Another folder than its channel's.
     folder: Option<String>,
     schedule_id: Option<&'a str>,
+    /// Tasks that have to be done first.
+    after: Vec<String>,
 }
 
 impl Default for Origin<'_> {
@@ -127,6 +130,7 @@ impl Default for Origin<'_> {
             files: &[],
             folder: None,
             schedule_id: None,
+            after: Vec::new(),
         }
     }
 }
@@ -554,7 +558,23 @@ impl Host {
 
     /// A line about the agent's tool work ("Ran cargo test", "Changed plan.md"), or a plan step
     /// posted to the channel: shown only with Show › Every step.
+    /// The same line twice in a row stays one, with the newer time.
     fn step_line(&mut self, place: Place, text: &str, task_id: Option<&str>) {
+        if let Some(mut last) = self
+            .store
+            .ws
+            .messages(&place)
+            .last()
+            .filter(|m| m.step && m.text == text && m.task_id.as_deref() == task_id)
+            .cloned()
+        {
+            last.at = self.now();
+            self.store.commit(Change::Message {
+                place,
+                message: last,
+            });
+            return;
+        }
         self.commit_message(place, Author::Activity, text, task_id, None, true);
     }
 
@@ -755,26 +775,34 @@ impl Host {
             .count()
     }
 
-    /// Sends a worker turn now, or puts the task in line when the machine is full. The task
-    /// must already be Working.
-    fn worker_turn(&mut self, brief: TaskBrief) {
+    /// Sends a worker turn now, or puts the task in line when the machine is full or a task it
+    /// comes after is not done. The task must already be Working.
+    fn worker_turn(&mut self, mut brief: TaskBrief) {
         let Some(mut t) = self.task(&brief.task_id) else {
             return;
         };
-        if self.running() > self.settings.max_running {
+        if self.running() > self.settings.max_running
+            || board::waits_for(&self.store.ws, &t).is_some()
+        {
             t.queued = true;
             t.summary = WAITING_IN_LINE.into();
             self.put(t);
             self.queue.push_back(brief);
             return;
         }
+        self.tell_neighbours(&mut brief);
         self.engine(EngineCmd::Turn(brief));
     }
 
-    /// Starts tasks from the line while there is room.
+    /// Starts tasks from the line while there is room: the first one that waits for no other.
     pub(crate) fn pump(&mut self) {
         while self.running() < self.settings.max_running {
-            let Some(brief) = self.queue.pop_front() else {
+            let ws = &self.store.ws;
+            let next = self.queue.iter().position(|b| {
+                ws.task(&b.task_id)
+                    .is_none_or(|t| board::waits_for(ws, t).is_none())
+            });
+            let Some(mut brief) = next.and_then(|i| self.queue.remove(i)) else {
                 return;
             };
             let Some(mut t) = self.task(&brief.task_id) else {
@@ -783,6 +811,15 @@ impl Host {
             if !t.queued || t.state != TaskState::Working {
                 continue;
             }
+            for d in t.after.iter().filter_map(|id| self.store.ws.task(id)) {
+                let made = told::files(&self.store.ws, d);
+                brief.prompt.push_str(&format!(
+                    "\n\nThe task before this one, “{}”, is done: {}{made}",
+                    d.title,
+                    feed::result_words(&self.store.ws, d),
+                ));
+            }
+            self.tell_neighbours(&mut brief);
             t.queued = false;
             t.summary = if t.session.is_none() {
                 STARTING.into()
@@ -794,15 +831,40 @@ impl Host {
         }
     }
 
+    /// Tells a worker which tasks are at work in its folder already, so they keep out of each
+    /// other's way: two builds in one folder wait for the same lock, and look stuck.
+    fn tell_neighbours(&self, brief: &mut TaskBrief) {
+        let others: Vec<String> = self
+            .store
+            .ws
+            .tasks()
+            .iter()
+            .filter(|t| t.id != brief.task_id && t.state == TaskState::Working && !t.queued)
+            .filter(|t| {
+                self.task_folder(t).trim_end_matches('/') == brief.folder.trim_end_matches('/')
+            })
+            .map(|t| format!("“{}”", t.title))
+            .collect();
+        if !others.is_empty() {
+            brief.prompt.push_str(&format!(
+                "\n\n<context>\nAlso at work in this folder now: {}. Leave the files of that work \
+                 alone. A command that needs the same lock (a build, an install) waits until the \
+                 other one ends: do other work first, or build in a place of your own.\n</context>",
+                others.join(", ")
+            ));
+        }
+    }
+
     /// The turn that started a task: its first message, for a restart or a requeue.
     fn first_brief(&self, t: &Task) -> TaskBrief {
+        let base = self.folder_of(&t.channel_id);
         let prompt = self
             .store
             .ws
             .messages(&Place::Task(t.id.clone()))
             .iter()
             .find(|m| m.author != Author::Activity)
-            .map(|m| m.text.clone())
+            .map(|m| attach::with_note(&m.text, &files_for(&t.folder, &base, &m.attachments)))
             .unwrap_or_else(|| t.title.clone());
         TaskBrief {
             task_id: t.id.clone(),
@@ -1123,15 +1185,7 @@ impl Host {
                 r => format!("<context>\n{r}\n</context>"),
             };
         }
-        let channel_id = channel.id.as_str();
-        let mut tasks: Vec<&Task> = self
-            .store
-            .ws
-            .tasks()
-            .iter()
-            .filter(|t| t.channel_id == channel_id && t.is_open())
-            .collect();
-        tasks.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
+        let tasks = told::tasks(&self.store.ws, &channel.id, self.now());
         let mut out = String::from("<context>\n");
         if !remembered.is_empty() {
             out.push_str(remembered);
@@ -1140,15 +1194,9 @@ impl Host {
         if tasks.is_empty() {
             out.push_str("This channel has no open tasks.\n");
         } else {
-            out.push_str("Open tasks in this channel, newest first:\n");
-            for t in tasks.iter().take(15) {
-                let state = if t.queued { "Queued" } else { t.state.label() };
-                out.push_str(&format!("- [{}] {} ({state})", t.id, t.title));
-                if let Some(f) = &t.failure {
-                    out.push_str(&format!(": Failed: {f}"));
-                } else if !t.summary.is_empty() {
-                    out.push_str(&format!(": {}", t.summary));
-                }
+            out.push_str("Open tasks in this channel, as they stand now, newest first:\n");
+            for line in tasks {
+                out.push_str(&line);
                 out.push('\n');
             }
             out.push_str(REPLY_HINT);
@@ -1184,6 +1232,7 @@ impl Host {
             files,
             folder,
             schedule_id,
+            after,
         } = origin;
         let task_id = self.store.id("t");
         let folder = folder.unwrap_or_default();
@@ -1212,6 +1261,7 @@ impl Host {
                 StartedBy::Agent
             }),
             folder: folder.clone(),
+            after,
         };
         if files.is_empty() {
             self.say(Place::Task(task_id.clone()), author, prompt, None);
@@ -1288,7 +1338,17 @@ impl Host {
             self.ask_next(task_id);
             return;
         }
+        // Stopped before it had a session: its agent has not heard what the task is yet.
+        let words = if t.state == TaskState::Stopped && t.session.is_none() {
+            format!("{}\n\n{words}", self.first_brief(&t).prompt)
+        } else {
+            words
+        };
         let was = t.state;
+        if was == TaskState::Stopped {
+            // Picked up again by hand: it waits for no other task.
+            t.after.clear();
+        }
         match was {
             TaskState::Done => self.settle_task_item(&t, "You asked for a change."),
             TaskState::Stopped => self.settle_task_item(&t, "Going on."),
@@ -1457,6 +1517,9 @@ impl Host {
         });
         self.restarting.insert(task_id.to_string());
         t.session = None;
+        if t.state == TaskState::Stopped {
+            t.after.clear();
+        }
         let mut brief = self.first_brief(&t);
         brief.resume = None;
         t.state = TaskState::Working;
@@ -1901,6 +1964,22 @@ impl Host {
                         Err(why) => return (why, false),
                     },
                 };
+                let mut after = Vec::new();
+                for id in args
+                    .get("after")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    let id = id.as_str().unwrap_or_default().trim();
+                    match own(self, id) {
+                        Some(t) if t.state == TaskState::Done => {}
+                        Some(t) => after.push(t.id),
+                        None => {
+                            return (format!("There is no task {id} in this channel."), false);
+                        }
+                    }
+                }
                 let id = self.start_task(
                     channel,
                     &title,
@@ -1908,6 +1987,7 @@ impl Host {
                     Origin {
                         author: Author::Coordinator,
                         folder,
+                        after,
                         ..Default::default()
                     },
                 );
@@ -1917,13 +1997,18 @@ impl Host {
                     .entry(channel.id.clone())
                     .or_default()
                     .push((id.clone(), line));
-                let queued = self.task(&id).is_some_and(|t| t.queued);
-                let note = if queued {
-                    " It waits in line for a free place."
-                } else {
-                    ""
+                let note = match self.store.ws.task(&id).filter(|t| t.queued) {
+                    Some(t) => format!(" {}.", board::line(&self.store.ws, t)),
+                    None => String::new(),
                 };
                 (format!("Started task {id}: {title}.{note}"), true)
+            }
+            tools::TASK_LOOK => {
+                let id = arg("task_id");
+                match own(self, &id) {
+                    Some(t) => (told::look(&self.store.ws, &t, self.now()), true),
+                    None => (format!("There is no task {id} in this channel."), false),
+                }
             }
             tools::TASK_MESSAGE => {
                 let (id, text) = (arg("task_id"), arg("text"));

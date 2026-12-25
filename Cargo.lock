@@ -3099,6 +3099,8 @@ version = "0.1.21"
 dependencies = [
  "hoomate-core",
  "hoomate-protocol",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3124,6 +3126,9 @@ dependencies = [
  "inkuno-view",
  "jiff",
  "notify-rust",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "serde",
  "serde_json",
  "unicode-segmentation",

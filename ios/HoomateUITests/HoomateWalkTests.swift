@@ -228,9 +228,10 @@ final class HoomateWalkTests: XCTestCase {
         shot(app, "34d-page-room-light")
         app.swipeDown()
         expectBar(app, away: false, "the bar on the way back up")
-        // Its options: Reload and Share.
+        // Its options: Reload, Save a copy and Share.
         app.buttons["bar.options"].tap()
-        expect(app.buttons["Share"], "Share in the page's options")
+        expect(app.buttons["Save a copy…"], "Save a copy in the page's options")
+        expect(app.buttons["Share…"], "Share in the page's options")
         shot(app, "34e-page-options-light")
         app.buttons["Reload"].tap()
         expect(app.staticTexts["Watered, 1 so far"].firstMatch, "what the page kept, after Reload", timeout: 20)
@@ -253,6 +254,18 @@ final class HoomateWalkTests: XCTestCase {
         shot(app, "34f-picture-light")
         picture.tap()
         expectBar(app, away: false, "the bar after a second tap")
+        app.buttons["bar.back"].tap()
+
+        // A video plays from the phone's own copy, and it can be shared and saved.
+        row(app, "artefact", "spring-walk.mp4").tap()
+        expect(any(app, "document.video"), "the video", timeout: 30)
+        shot(app, "34g-video-light")
+        app.buttons["bar.share"].tap()
+        let sheet = app.otherElements["ActivityListView"]
+        expect(sheet, "the share sheet", timeout: 30)
+        shot(app, "34h-share-light")
+        let close = app.buttons["header.closeButton"].exists ? app.buttons["header.closeButton"] : app.buttons["Close"]
+        close.tap()
         app.buttons["bar.back"].tap()
 
         // One box asks, finds and schedules.

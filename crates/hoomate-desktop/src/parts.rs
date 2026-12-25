@@ -165,6 +165,7 @@ pub(super) fn tag(t: Theme, text: &str, kind: FileKind, small: bool) -> Div {
         FileKind::Page => hex(0xc2410c, 0xf59e6b),
         FileKind::Table => hex(0x0b6477, 0x66d9e8),
         FileKind::Picture => hex(0x2b8a3e, 0x7bd88f),
+        FileKind::Video => hex(0xa61e4d, 0xf783ac),
         FileKind::Other => t.muted,
     };
     div()

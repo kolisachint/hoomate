@@ -44,6 +44,7 @@ enum Palette {
         case .page: pair(0xC2410C, 0xF59E6B)
         case .table: pair(0x0B6477, 0x66D9E8)
         case .picture: pair(0x2B8A3E, 0x7BD88F)
+        case .video: pair(0xA61E4D, 0xF783AC)
         case .other: muted
         }
     }

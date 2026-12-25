@@ -9,13 +9,17 @@
 //! pages) a client asks for one by one ([`page_file`]), under the same rule.
 
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
 use hoomate_core::attach;
+use hoomate_protocol::PART;
 
 /// The largest document the host sends.
 pub const MAX_BYTES: u64 = 2 * 1024 * 1024;
+
+/// The largest file a device can take a copy of.
+pub const MAX_COPY: u64 = 500 * 1024 * 1024;
 
 /// Why a document could not be read, in words the app can show as is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +79,33 @@ pub fn open(folder: &Path, rel: &str) -> Result<Opened, DocError> {
 /// `folder`, and `file` the file as the page's address space names it: the page's own path with its
 /// last part changed. A folder means its `index.html`. Hidden files stay hidden.
 pub fn page_file(folder: &Path, page: &str, rel: &str, file: &str) -> Result<Vec<u8>, DocError> {
+    let file = beside(folder, page, rel, file)?;
+    read_up_to(&file, attach::MAX_BYTES as u64)
+}
+
+/// The part of such a file that starts at byte `from`, and how long the whole file is.
+pub fn page_file_part(
+    folder: &Path,
+    page: &str,
+    rel: &str,
+    file: &str,
+    from: u64,
+) -> Result<(Vec<u8>, u64), DocError> {
+    let file = beside(folder, page, rel, file)?;
+    let io = |e: std::io::Error| DocError::Io(e.to_string());
+    let mut f = fs::File::open(&file).map_err(io)?;
+    let total = f.metadata().map_err(io)?.len();
+    if total > MAX_COPY {
+        return Err(DocError::TooBig { bytes: total });
+    }
+    f.seek(SeekFrom::Start(from)).map_err(io)?;
+    let mut bytes = Vec::new();
+    f.take(PART as u64).read_to_end(&mut bytes).map_err(io)?;
+    Ok((bytes, total))
+}
+
+/// The file on the disk that `file` names for `page`.
+fn beside(folder: &Path, page: &str, rel: &str, file: &str) -> Result<PathBuf, DocError> {
     let before = page
         .trim_start_matches('/')
         .strip_suffix(rel)
@@ -90,7 +121,7 @@ pub fn page_file(folder: &Path, page: &str, rel: &str, file: &str) -> Result<Vec
     if file.split('/').any(|part| part.starts_with('.')) {
         return Err(DocError::Outside);
     }
-    read_up_to(&inside(folder, &file)?, attach::MAX_BYTES as u64)
+    inside(folder, &file)
 }
 
 /// Reads `rel` (relative to `folder`) as text.
@@ -266,6 +297,23 @@ mod tests {
         assert!(page_file(d.path(), &full, page, css.trim_start_matches('/')).is_ok());
         assert_eq!(
             page_file(d.path(), &full, page, "etc/hosts"),
+            Err(DocError::Outside)
+        );
+    }
+
+    #[test]
+    fn a_large_file_comes_in_parts() {
+        let d = folder("parts");
+        let bytes: Vec<u8> = (0..PART + 10).map(|i| i as u8).collect();
+        fs::write(d.path().join("clip.mp4"), &bytes).unwrap();
+        let get = |from| page_file_part(d.path(), "clip.mp4", "clip.mp4", "clip.mp4", from);
+        let (first, total) = get(0).unwrap();
+        assert_eq!((first.len(), total), (PART, bytes.len() as u64));
+        let (rest, _) = get(PART as u64).unwrap();
+        assert_eq!([first, rest].concat(), bytes);
+        assert_eq!(get(total).unwrap().0, b"");
+        assert_eq!(
+            page_file_part(d.path(), "clip.mp4", "clip.mp4", "../x", 0),
             Err(DocError::Outside)
         );
     }

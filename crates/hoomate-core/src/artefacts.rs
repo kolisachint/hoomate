@@ -17,6 +17,7 @@ pub enum FileKind {
     /// Comma or tab separated values.
     Table,
     Picture,
+    Video,
     Other,
 }
 
@@ -32,6 +33,8 @@ impl FileKind {
             FileKind::Page
         } else if ends(&[".csv", ".tsv"]) {
             FileKind::Table
+        } else if ends(&[".mp4", ".mov", ".m4v", ".webm"]) {
+            FileKind::Video
         } else {
             FileKind::Other
         }
@@ -44,6 +47,7 @@ impl FileKind {
             FileKind::Document => "Documents",
             FileKind::Table => "Tables",
             FileKind::Picture => "Pictures",
+            FileKind::Video => "Videos",
             FileKind::Other => "Other",
         }
     }
@@ -55,27 +59,30 @@ impl FileKind {
             FileKind::Document => "Document",
             FileKind::Table => "Table",
             FileKind::Picture => "Picture",
+            FileKind::Video => "Video",
             FileKind::Other => "File",
         }
     }
 }
 
 /// The filters in the order they show.
-pub const KINDS: [FileKind; 5] = [
+pub const KINDS: [FileKind; 6] = [
     FileKind::Page,
     FileKind::Document,
     FileKind::Table,
     FileKind::Picture,
+    FileKind::Video,
     FileKind::Other,
 ];
 
-/// The small tag on a row: HTML, MD, CSV, IMG, or the ending.
+/// The small tag on a row: HTML, MD, CSV, IMG, VID, or the ending.
 pub fn tag(path: &str) -> String {
     match FileKind::of(path) {
         FileKind::Page => "HTML".into(),
         FileKind::Document if is_markdown(path) => "MD".into(),
         FileKind::Table => "CSV".into(),
         FileKind::Picture => "IMG".into(),
+        FileKind::Video => "VID".into(),
         _ => {
             let name = file_name(path);
             match name.rsplit_once('.') {
@@ -582,6 +589,7 @@ pub(crate) mod tests {
             ("Index.HTML", FileKind::Page, "HTML"),
             ("beds.csv", FileKind::Table, "CSV"),
             ("p.jpeg", FileKind::Picture, "IMG"),
+            ("vid-1.MP4", FileKind::Video, "VID"),
             ("deck.pptx", FileKind::Other, "PPTX"),
             ("Makefile", FileKind::Other, "FILE"),
         ] {

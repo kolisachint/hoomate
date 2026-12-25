@@ -185,6 +185,12 @@ pub fn document_linked(page: String, link: String) -> String {
     document::linked(&page, &link)
 }
 
+/// A video: it plays from the phone's own copy ([`HoomateClient::artefact_file`]).
+#[uniffi::export]
+pub fn document_is_video(path: String) -> bool {
+    hoomate_core::artefacts::FileKind::of(&path) == hoomate_core::artefacts::FileKind::Video
+}
+
 /// A drawing: a web view draws it from its file.
 #[uniffi::export]
 pub fn document_is_svg(path: String) -> bool {
@@ -275,21 +281,24 @@ pub fn document_text_to_show(path: String, text: String) -> String {
 #[uniffi::export]
 impl HoomateClient {
     /// Starts connecting in the background. `client_name` is for the host's log; `zone` is the
-    /// phone's time zone ("Asia/Kolkata").
+    /// phone's time zone ("Asia/Kolkata"). `folder`: where the phone keeps what it saw last and
+    /// copies of the artefacts, for when the laptop is away.
     #[uniffi::constructor]
     pub fn new(
         pairing_line: String,
         client_name: String,
         zone: String,
+        folder: Option<String>,
         listener: Box<dyn ClientListener>,
     ) -> Result<Arc<Self>, HoomateError> {
         let pairing = Pairing::parse(&pairing_line).map_err(|e| HoomateError::Pairing {
             reason: e.to_string(),
         })?;
         let listener: Arc<dyn ClientListener> = Arc::from(listener);
-        let client = Client::start(
+        let client = Client::start_in(
             pairing,
             client_name,
+            folder.as_deref().map(std::path::Path::new),
             Box::new(move |event| match event {
                 Event::Status(s) => listener.on_state(s.into()),
                 Event::Changed => listener.on_changed(),
@@ -349,6 +358,16 @@ impl HoomateClient {
         })
     }
 
+    /// An artefact as a file of this phone, under its own name, to save, share or play: the newest
+    /// from the laptop, or the copy that is here while the laptop is away. Waits for the laptop: call
+    /// it off the main thread.
+    pub fn artefact_file(&self, artefact_id: String) -> Result<String, HoomateError> {
+        self.client
+            .artefact_file(&artefact_id)
+            .map(|file| file.to_string_lossy().into_owned())
+            .map_err(|reason| HoomateError::Refused { reason })
+    }
+
     pub fn host_name(&self) -> String {
         self.client.with_workspace(|ws| {
             ws.workstation
@@ -382,6 +401,11 @@ impl HoomateClient {
     /// Ends the connection for good (before pairing with another host).
     pub fn disconnect(&self) {
         self.client.stop();
+    }
+
+    /// Ends the connection and removes all that the phone kept of this laptop.
+    pub fn forget_laptop(&self) {
+        self.client.forget();
     }
 }
 
@@ -437,6 +461,7 @@ mod tests {
             "hoomate://127.0.0.1:9?token=0123456789abcdef0123456789abcdef".into(),
             "test".into(),
             "Asia/Kolkata".into(),
+            None,
             Box::new(Quiet),
         )
         .unwrap()

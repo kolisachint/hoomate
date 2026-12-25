@@ -609,6 +609,8 @@ struct NodeLines: View {
             } else {
                 nav.open(.artefact(id))
             }
+        case (.saveCopy, .artefact(let id)): store.take(id, to: .files)
+        case (.share, .artefact(let id)): store.take(id, to: .share)
         case (.branch, .checkpoint(let channel, let id)):
             var chat: String?
             store.run { chat = try $0.branch(channelId: channel, checkpointId: id) }
@@ -685,6 +687,8 @@ extension MenuAction {
         case .putBack, .goBack: "arrow.uturn.backward"
         case .openTask: "checklist"
         case .copyText: "doc.on.clipboard"
+        case .saveCopy: "folder.badge.plus"
+        case .share: "square.and.arrow.up"
         case .branch: "arrow.triangle.branch"
         }
     }

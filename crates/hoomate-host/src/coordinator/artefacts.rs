@@ -101,7 +101,7 @@ impl Host {
         let at = self.now();
         let docs: Vec<Document> = docs
             .into_iter()
-            .filter_map(|d| self.copy_picture(channel_id, d))
+            .filter_map(|d| self.copy_in(channel_id, d))
             .collect();
         for d in &docs {
             self.keep(channel_id, &d.path, task_id, false, at);
@@ -175,14 +175,16 @@ impl Host {
         docs
     }
 
-    /// A picture made outside the channel folder (the Image tool saves in the session's images
-    /// folder) is copied into the folder, under `attachments/`, and named there, so it can be
-    /// opened and kept like every other artefact. A picture already in the folder is left as it
+    /// A picture or video made outside the channel folder (the Image and Video tools save in the
+    /// session's own folders) is copied into the folder, under `attachments/`, and named there, so it can be
+    /// opened and kept like every other artefact. One already in the folder is left as it
     /// is; one that is no picture, or too big to keep, is left out altogether.
-    fn copy_picture(&self, channel_id: &str, doc: Document) -> Option<Document> {
-        if FileKind::of(&doc.path) != FileKind::Picture {
-            return Some(doc);
-        }
+    fn copy_in(&self, channel_id: &str, doc: Document) -> Option<Document> {
+        let most = match FileKind::of(&doc.path) {
+            FileKind::Picture => attach::MAX_BYTES as u64,
+            FileKind::Video => crate::documents::MAX_COPY,
+            _ => return Some(doc),
+        };
         let folder = self
             .store
             .ws
@@ -209,17 +211,18 @@ impl Host {
             return Some(doc);
         }
         let meta = std::fs::metadata(&src).ok()?;
-        if !meta.is_file() || meta.len() > attach::MAX_BYTES as u64 {
+        if !meta.is_file() || meta.len() > most {
             return None;
         }
-        let bytes = std::fs::read(&src).ok()?;
-        if attach::is_picture(&doc.path) && attach::picture_kind(&bytes).is_none() {
+        if attach::is_picture(&doc.path)
+            && attach::picture_kind(&std::fs::read(&src).ok()?).is_none()
+        {
             return None;
         }
         let rel = attach::place(&picture_name(&doc), |p| root.join(p).exists());
         let dir = root.join(attach::FOLDER);
         std::fs::create_dir_all(&dir).ok()?;
-        std::fs::write(root.join(&rel), &bytes).ok()?;
+        std::fs::copy(&src, root.join(&rel)).ok()?;
         Some(Document {
             path: rel.clone(),
             title: document::file_name(&rel),
@@ -517,11 +520,11 @@ fn picture_name(doc: &Document) -> String {
     }
 }
 
-/// Without the Image tool's pictures that the agent also put in the folder under a name of its own.
+/// Without the Image and Video tools' files that the agent also put in the folder under a name of its own.
 fn once_each(docs: Vec<Document>, own: Option<&str>) -> Vec<Document> {
     let pictures = |outside: bool| {
         docs.iter().filter(move |d| {
-            FileKind::of(&d.path) == FileKind::Picture
+            matches!(FileKind::of(&d.path), FileKind::Picture | FileKind::Video)
                 && Path::new(&d.path).is_absolute() == outside
         })
     };
@@ -540,7 +543,7 @@ fn once_each(docs: Vec<Document>, own: Option<&str>) -> Vec<Document> {
         .collect()
 }
 
-/// The pages, documents, tables and pictures under `root` written since `began`, oldest first, by
+/// The pages, documents, tables, pictures and videos under `root` written since `began`, oldest first, by
 /// their path in it. None when there are too many to be results.
 fn newer_files(root: &Path, began: std::time::SystemTime) -> Vec<String> {
     let mut found = Vec::new();
@@ -566,7 +569,7 @@ fn newer_files(root: &Path, began: std::time::SystemTime) -> Vec<String> {
                 continue;
             }
             let result = match FileKind::of(&name) {
-                FileKind::Page | FileKind::Table | FileKind::Picture => true,
+                FileKind::Page | FileKind::Table | FileKind::Picture | FileKind::Video => true,
                 FileKind::Document => document::is_markdown(&name),
                 FileKind::Other => false,
             };

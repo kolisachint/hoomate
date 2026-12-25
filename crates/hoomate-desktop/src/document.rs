@@ -87,6 +87,8 @@ pub enum DocumentEvent {
     Close,
     /// The open page handed a key to the app.
     PageKey(PageKey),
+    /// Play the open video.
+    Play,
     /// A link in the text: an address of the web, or a file by its path.
     Follow(String),
 }
@@ -526,6 +528,39 @@ impl Render for DocumentView {
                         .h_full()
                         .overflow_hidden()
                         .child(self.reader.clone()),
+                )
+                .into_any_element(),
+            DocState::Video => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(zpx(14.))
+                .child(
+                    div()
+                        .id("document-play")
+                        .debug_selector(|| "document-play".into())
+                        .size(zpx(72.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(t.accent)
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.9))
+                        .child(
+                            gpui::svg()
+                                .path("play.svg")
+                                .size(zpx(32.))
+                                .text_color(t.on_accent),
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(DocumentEvent::Play))),
+                )
+                .child(
+                    div()
+                        .text_color(t.muted)
+                        .child("Plays in this computer's own player"),
                 )
                 .into_any_element(),
             DocState::Picture { .. } => match self.picture.clone() {

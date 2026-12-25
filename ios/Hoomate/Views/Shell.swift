@@ -405,6 +405,7 @@ struct BottomBar: View {
                 ) {
                     nav.asking = nav.asking == id ? nil : id
                 }
+                round("square.and.arrow.up", "Share", id: "bar.share") { store.take(id, to: .share) }
                 options(.artefact(id))
             }
         default:
@@ -421,9 +422,6 @@ struct BottomBar: View {
                     Button { nav.web?.reload() } label: {
                         Label("Reload", systemImage: "arrow.clockwise")
                     }
-                }
-                if let copy = doc.copy {
-                    ShareLink(item: copy) { Label("Share", systemImage: "square.and.arrow.up") }
                 }
             }
             Button { nav.focus = true } label: {

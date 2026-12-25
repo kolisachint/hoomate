@@ -1,3 +1,4 @@
+import AVKit
 import HoomateCore
 import InkunoMarkdown
 import SwiftUI
@@ -201,7 +202,8 @@ struct ArtefactView: View {
     var body: some View {
         if let info = store.artefact(artefactId) {
             // A new version, or a move, reads the file again.
-            DocumentBody(channelId: info.channelId, path: info.path, version: info.version)
+            DocumentBody(
+                channelId: info.channelId, path: info.path, version: info.version, artefactId: artefactId)
                 .framed(.artefact(artefactId)) {
                     if nav.asking == artefactId {
                         VStack(spacing: 6) {
@@ -257,6 +259,7 @@ struct DocumentBody: View {
     let channelId: String
     let path: String
     let version: UInt32
+    var artefactId: String?
     @State private var reader = MarkdownReaderController()
     @State private var watch = ScrollWatch()
 
@@ -270,7 +273,7 @@ struct DocumentBody: View {
                     nav.openFile(
                         documentLinked(page: path, link: link.target), channel: channelId, store: store)
                 }
-                store.openDocument(channel: channelId, path: path)
+                store.openDocument(channel: channelId, path: path, artefact: artefactId)
             }
             .onDisappear {
                 if store.document?.channel == channelId, store.document?.path == path {
@@ -317,6 +320,8 @@ struct DocumentBody: View {
             } else {
                 note("\(documentName(path: path)) can't be shown.")
             }
+        case .video(let file):
+            VideoBody(file: file)
         case .refused(let reason):
             note("\(documentName(path: path)) can't be opened. \(reason)")
         case .loading, nil:
@@ -328,6 +333,33 @@ struct DocumentBody: View {
         QuietLine(text)
             .padding(16)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+/// A video, played from the phone's own copy.
+private struct VideoBody: View {
+    let file: URL
+    @State private var player: AVPlayer?
+    @State private var plays = true
+
+    var body: some View {
+        Group {
+            if plays {
+                VideoPlayer(player: player)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("document.video")
+            } else {
+                QuietLine("This iPhone can't play \(file.lastPathComponent). Share it to open it elsewhere.")
+                    .padding(16)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+        }
+        .task(id: file) {
+            let video = AVURLAsset(url: file)
+            plays = (try? await video.load(.isPlayable)) ?? false
+            player = plays ? AVPlayer(playerItem: AVPlayerItem(asset: video)) : nil
+        }
+        .onDisappear { player?.pause() }
     }
 }
 

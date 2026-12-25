@@ -214,7 +214,8 @@ struct AskLine: View {
         case "MD", "TXT", "PDF", "DOC": .document
         case "HTML": .page
         case "CSV", "TSV", "XLS": .table
-        case "PNG", "JPG", "GIF", "SVG", "WEBP": .picture
+        case "IMG", "PNG", "JPG", "GIF", "SVG", "WEBP": .picture
+        case "VID": .video
         default: .other
         }
     }

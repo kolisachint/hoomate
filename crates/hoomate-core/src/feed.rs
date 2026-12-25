@@ -481,6 +481,9 @@ fn plain(steps: &[Step]) -> Vec<StepRow> {
         .collect()
 }
 
+/// The most lines behind Show activity.
+const ACTIVITY: usize = 12;
+
 /// A task as its page shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskPage {
@@ -503,7 +506,8 @@ pub struct TaskPage {
     pub line: String,
     pub progress: Progress,
     pub artefacts: Vec<ArtefactRow>,
-    /// What the worker did since the person last spoke ("Ran the tests"), oldest first.
+    /// What the worker did last since the person spoke ("Ran the tests"), oldest first. Empty when
+    /// there is nothing to tell: then no Show activity either.
     pub activity: Vec<String>,
     pub steps: Vec<StepRow>,
     /// Plans of the turns before, oldest first.
@@ -554,10 +558,9 @@ pub fn task_page(ws: &Workspace, task_id: &str, now: Millis, zone: &Zone) -> Opt
         line: board::line(ws, t),
         progress: Progress::of(t),
         artefacts,
-        activity: list[since..]
-            .iter()
-            .filter(|m| m.author == Author::Activity)
-            .map(|m| shown::text(ws, m).into_owned())
+        activity: shown::activity(shown::steps(&list[since..]), ACTIVITY)
+            .into_iter()
+            .map(|(words, _)| words)
             .collect(),
         steps: checklist(t),
         earlier: t.past_plans.iter().map(|p| plain(p)).collect(),

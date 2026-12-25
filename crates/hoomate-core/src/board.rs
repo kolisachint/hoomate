@@ -2,7 +2,8 @@
 //! which results are new, what the agents do, what runs next, and what was decided.
 
 use hoomate_protocol::{
-    Ask, AskKind, ItemKind, Message, Millis, OptionStyle, Place, Rule, Schedule, Task, TaskState,
+    Ask, AskKind, Author, ItemKind, Message, Millis, OptionStyle, Place, Rule, Schedule, Task,
+    TaskState,
 };
 
 use crate::artefacts::{self, ArtefactRow, ago};
@@ -119,9 +120,37 @@ pub fn line(ws: &Workspace, t: &Task) -> String {
             .unwrap_or_else(|| "Waits for you".into()),
         TaskState::Stopped => stop_reason(t),
         TaskState::Done => result(ws, t),
-        TaskState::Working if t.queued => "Waits for a free place".into(),
+        TaskState::Working if t.queued => match waits_for(ws, t) {
+            Some(d) if d.state == TaskState::Stopped => {
+                format!("Waits for “{}”, which stopped", d.title)
+            }
+            Some(d) => format!("Waits for “{}”", d.title),
+            None => "Waits for a free place".into(),
+        },
+        TaskState::Working if t.steps.is_empty() && t.session.is_some() => did_last(ws, t)
+            .map(|(words, _)| words)
+            .unwrap_or_else(|| current_step(t)),
         TaskState::Working => current_step(t),
     }
+}
+
+/// What a task's agent did last in its running turn, and when.
+pub fn did_last(ws: &Workspace, t: &Task) -> Option<(String, Millis)> {
+    let list = ws.messages(&Place::Task(t.id.clone()));
+    let since = list
+        .iter()
+        .rposition(|m| matches!(m.author, Author::You | Author::Coordinator))
+        .map_or(0, |i| i + 1);
+    crate::shown::activity(crate::shown::steps(&list[since..]), 1).pop()
+}
+
+/// The task that `t` has to wait for: the first one it comes after that is not done. One that
+/// is gone holds nobody.
+pub fn waits_for<'a>(ws: &'a Workspace, t: &Task) -> Option<&'a Task> {
+    t.after
+        .iter()
+        .filter_map(|id| ws.task(id))
+        .find(|d| d.state != TaskState::Done)
 }
 
 /// A done task's result in one line.
@@ -846,6 +875,22 @@ mod tests {
         put(&mut ws, t);
         assert_eq!(fresh(&ws, 0).len(), 1);
         assert!(!has_fresh_artefacts(&ws));
+    }
+
+    #[test]
+    fn a_task_in_line_says_what_it_waits_for() {
+        let mut ws = sample();
+        put(&mut ws, task("a", "garden", TaskState::Working, 1));
+        let mut b = task("b", "garden", TaskState::Working, 2);
+        b.queued = true;
+        put(&mut ws, b.clone());
+        assert_eq!(line(&ws, &b), "Waits for a free place");
+        b.after = vec!["gone".into(), "a".into()];
+        assert_eq!(line(&ws, &b), "Waits for “Task a”");
+        put(&mut ws, task("a", "garden", TaskState::Stopped, 1));
+        assert_eq!(line(&ws, &b), "Waits for “Task a”, which stopped");
+        put(&mut ws, task("a", "garden", TaskState::Done, 1));
+        assert_eq!(waits_for(&ws, &b), None);
     }
 
     #[test]

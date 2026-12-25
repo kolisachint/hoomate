@@ -209,6 +209,7 @@ pub const APPROVE: &str = "approve";
 /// hoomate's own tools, which a channel agent calls instead of writing markup.
 pub mod tools {
     pub const TASK_START: &str = "task_start";
+    pub const TASK_LOOK: &str = "task_look";
     pub const TASK_MESSAGE: &str = "task_message";
     pub const TASK_STOP: &str = "task_stop";
     pub const TASK_RENAME: &str = "task_rename";
@@ -248,13 +249,24 @@ pub fn channel_tools() -> serde_json::Value {
                 with the new task's id. Its questions and its result reach the person in the \
                 channel, not you. When the work is in another folder (the person names a project \
                 or a path such as ~/github/app), pass that folder's absolute path as folder, and \
-                write absolute paths in the brief.",
+                write absolute paths in the brief. Tasks run side by side. When this one needs what \
+                another task of this channel is still making, give that task's id in after: it \
+                then starts by itself when that one is done. Leave after out otherwise.",
             "inputSchema": s(json!({
                 "title": text("A short title, a few plain words."),
                 "brief": text("Everything the worker needs to know to do it, with absolute paths."),
                 "folder": text("Optional: the absolute path of the folder the work is in, when it \
                     is not this channel's folder. ~ means the home folder."),
+                "after": {"type": "array", "items": {"type": "string"}, "description":
+                    "Optional: ids of tasks that have to be done before this one can start."},
             }), &["title", "brief"]),
+        },
+        {
+            "name": tools::TASK_LOOK,
+            "description": "Look at one task as it stands now: its plan, what it did last, what \
+                it said, what it waits for. Use it when the list in the message is not enough, \
+                or to see a task you started in this same turn.",
+            "inputSchema": s(json!({"task_id": text("The task's id.")}), &["task_id"]),
         },
         {
             "name": tools::TASK_MESSAGE,

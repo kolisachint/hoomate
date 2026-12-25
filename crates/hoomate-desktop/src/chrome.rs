@@ -105,6 +105,16 @@ impl AssetSource for Assets {
                 16,
                 r#"<path d="M8 3v10M3 8h10"/>"#,
             ),
+            // Down into a tray: save a copy. Up out of one: share it.
+            "save.svg" => (
+                24,
+                r#"<path d="M12 4v10.5M7.5 10.5 12 15l4.5-4.5"/><path d="M4.5 15.5V18a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-2.5"/>"#,
+            ),
+            "share.svg" => (
+                24,
+                r#"<path d="M12 14.5V4M7.5 8 12 3.5 16.5 8"/><path d="M8 11H6.5a2 2 0 0 0-2 2v5a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-5a2 2 0 0 0-2-2H16"/>"#,
+            ),
+            "play.svg" => (24, r#"<path d="M8 5.5v13l10.5-6.5z" fill="black"/>"#),
             "send.svg" => (
                 16,
                 r#"<path d="M8 13V3M4 7l4-4 4 4"/>"#,
