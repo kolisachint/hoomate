@@ -299,8 +299,9 @@ pub struct Hoomate {
     own: bool,
     /// What this machine's system allows, at the last look.
     machine: hoomate_core::needs::Machine,
-    /// The first setup is done but for the permissions: they are offered once, before Home.
-    offering: bool,
+    /// When the first setup was done but for the permissions: they are offered then, before Home, and
+    /// never later.
+    offering: Option<Instant>,
     /// How that host stands, as last drawn.
     own_host: OwnHost,
     /// When the connection was last there, or last tried from the start.
@@ -475,7 +476,7 @@ impl Hoomate {
             status: Status::Connecting,
             own: false,
             machine: Default::default(),
-            offering: false,
+            offering: None,
             own_host: OwnHost::default(),
             reached: Instant::now(),
             setting_up: false,
@@ -645,7 +646,7 @@ impl Hoomate {
                 && let Some(p) = crate::pairing::own()
             {
                 self.setting_up = false;
-                self.offering = true;
+                self.offering = Some(Instant::now());
                 self.connect(p);
                 return true;
             }
@@ -689,7 +690,7 @@ impl Hoomate {
                     self.pair_error = None;
                 }
                 self.setting_up = false;
-                self.offering = true;
+                self.offering = Some(Instant::now());
                 self.connect(crate::pairing::paired(p));
                 window.focus(&self.focus, cx);
             }
@@ -710,6 +711,14 @@ impl Hoomate {
         let machine = crate::permissions::machine();
         changed |= machine != self.machine;
         self.machine = machine;
+        // The system answers in a moment. With nothing to allow by then, the setup is over.
+        if self
+            .offering
+            .is_some_and(|at| at.elapsed() > Duration::from_secs(15))
+            && self.open_needs(cx).is_empty()
+        {
+            self.offering = None;
+        }
         let Some(client) = &self.client else {
             if changed {
                 cx.notify();
@@ -1856,7 +1865,7 @@ impl Hoomate {
                         Look::Plain,
                         None,
                         cx,
-                        |this, _, _| this.offering = false,
+                        |this, _, _| this.offering = None,
                     ))),
             )
     }
@@ -2050,7 +2059,7 @@ impl Render for Hoomate {
             .text_color(t.text)
             .font_family(sans());
         // Once, after the first setup, with the laptop's list there.
-        let offer = if self.offering && !needs_pairing && self.status.is_connected() {
+        let offer = if self.offering.is_some() && !needs_pairing && self.status.is_connected() {
             self.open_needs(cx)
         } else {
             Vec::new()
