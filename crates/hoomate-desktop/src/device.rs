@@ -39,6 +39,9 @@ pub enum TextSize {
 #[serde(default)]
 pub struct Notify {
     pub needs_you: bool,
+    /// Off unless the person asks for it. Under a new name: the old one was on by default, and in
+    /// every saved file.
+    #[serde(rename = "also_done")]
     pub done: bool,
     pub stopped: bool,
     pub started: bool,
@@ -59,7 +62,7 @@ impl Default for Notify {
     fn default() -> Self {
         Notify {
             needs_you: true,
-            done: true,
+            done: false,
             stopped: true,
             started: false,
             quiet: Some(QuietHours::default()),
@@ -89,6 +92,9 @@ pub struct DeviceSettings {
     /// ⌘+ / ⌘− / ⌘0 (Ctrl elsewhere): the text size as a percent of the one chosen in
     /// Appearance, one of `hoomate_core::zoom::STEPS`.
     pub text_zoom: u16,
+    /// The permissions the person doesn't want to hear about (`hoomate_core::needs::About::key`).
+    /// Settings › Permissions still lists them.
+    pub skipped: Vec<String>,
 }
 
 impl Default for DeviceSettings {
@@ -105,6 +111,7 @@ impl Default for DeviceSettings {
             sidebar_width: None,
             pane_width: None,
             text_zoom: 100,
+            skipped: Vec::new(),
         }
     }
 }
@@ -205,7 +212,7 @@ mod tests {
         let d = DeviceSettings::default();
         assert!(d.emoji_states && d.show_tasks_in_sidebar);
         assert_eq!((d.theme, d.density, d.text_size), Default::default());
-        assert!(d.notify.needs_you && d.notify.done && d.notify.stopped && !d.notify.started);
+        assert!(d.notify.needs_you && !d.notify.done && d.notify.stopped && !d.notify.started);
         assert_eq!(
             d.notify.quiet,
             Some(QuietHours {

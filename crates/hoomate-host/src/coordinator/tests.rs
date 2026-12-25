@@ -1,9 +1,11 @@
 use super::*;
 use crate::alert::Silent;
-use hoomate_protocol::{AskOption, OptionStyle, SessionRef};
+use hoomate_protocol::{AskOption, OptionStyle, SessionRef, Standing};
 use serde_json::json;
 use std::sync::mpsc;
 
+#[path = "access_tests.rs"]
+mod access;
 #[path = "more_tests.rs"]
 mod more;
 
@@ -2285,6 +2287,8 @@ fn without_a_turn_a_plan_with_no_step_in_common_is_new() {
         done: false,
     };
     let mut t = Task {
+        work: None,
+        took: None,
         id: "t1".into(),
         channel_id: "c1".into(),
         title: "Trip".into(),

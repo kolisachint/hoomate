@@ -140,6 +140,21 @@ impl Host {
         self.store.commit(Change::Workstation { workstation });
     }
 
+    /// Why hoocode can't start on this laptop; `None` once it does.
+    pub fn set_hoocode_trouble(&mut self, why: Option<String>) {
+        let why = why.unwrap_or_default();
+        let Some(w) = self.store.ws.workstation.clone() else {
+            return;
+        };
+        if w.hoocode_trouble != why {
+            let workstation = Workstation {
+                hoocode_trouble: why,
+                ..w
+            };
+            self.store.commit(Change::Workstation { workstation });
+        }
+    }
+
     /// The Settings requests (see [`ClientMessage`]).
     pub(crate) fn settings_message(&mut self, m: ClientMessage) -> Option<HostMessage> {
         match m {
@@ -541,6 +556,8 @@ mod tests {
         // Archiving waits while a task works, then forgets the sessions.
         h.store.commit(Change::Task {
             task: Task {
+                work: None,
+                took: None,
                 id: "t9".into(),
                 channel_id: now.id.clone(),
                 title: "Plant".into(),

@@ -8,6 +8,7 @@ use gpui::{
 };
 use hoomate_core::artefacts::{self, FileKind};
 use hoomate_core::board::{self, StateMark, Turn};
+use hoomate_core::live::Live;
 use hoomate_core::places::PlaceId;
 use hoomate_core::reorganise::Node;
 use hoomate_core::sidebar;
@@ -78,7 +79,7 @@ impl Hoomate {
         let turns = board::turns(ws, now);
         let open = self.open_card(&turns);
         let fresh = board::fresh(ws, now);
-        let working = board::working(ws, None);
+        let working = board::working(ws, None, now);
         let next = board::next_schedule(ws);
         let mut page = div()
             .flex()
@@ -981,7 +982,7 @@ impl Hoomate {
     }
 
     /// The ring or clock of a task at work, for its card and its page.
-    pub(super) fn task_ring(&self, p: board::Progress, mark: StateMark) -> AnyElement {
-        work_mark(self.theme, p, mark == StateMark::InLine)
+    pub(super) fn task_ring(&self, p: board::Progress, live: Option<&Live>) -> AnyElement {
+        work_mark(self.theme, p, live)
     }
 }

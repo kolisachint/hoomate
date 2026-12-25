@@ -9,12 +9,14 @@
 use std::collections::HashMap;
 
 use hoomate_protocol::{
-    Author, ContextKind, Document, ItemKind, Message, Millis, Note, Place, Step, Task, TaskState,
+    Author, ContextKind, Document, ItemKind, Message, Millis, Note, Place, Pulse, Step, Task,
+    TaskState,
 };
 
 use crate::artefacts::{self, ArtefactRow};
 use crate::board::{self, Decision, Progress, StateMark, Turn};
 use crate::document::file_name;
+use crate::live::{self, Live};
 use crate::when::{self, Zone};
 use crate::words::count_of;
 use crate::{Workspace, shown};
@@ -42,6 +44,8 @@ pub struct TaskCard {
     /// The step it is on, or its result.
     pub line: String,
     pub progress: Progress,
+    /// How its agent is, while it runs.
+    pub live: Option<Live>,
     /// The question with its answers, or the stop with its actions.
     pub turn: Option<Turn>,
     pub artefacts: Vec<ArtefactRow>,
@@ -70,8 +74,12 @@ pub enum LineKind {
         /// The channel agent's own question.
         turn: Option<Turn>,
     },
-    /// The answer is on its way.
-    Thinking,
+    /// The answer is on its way. `moving`: its agent does something right now, so the dots may
+    /// move. `words`: what else there is to say, such as why nothing comes.
+    Thinking {
+        moving: bool,
+        words: String,
+    },
     Task {
         card: TaskCard,
     },
@@ -251,10 +259,27 @@ pub fn lines(ws: &Workspace, channel_id: &str, now: Millis, zone: &Zone) -> Vec<
     if waiting {
         out.push(Line {
             id: "thinking".into(),
-            kind: LineKind::Thinking,
+            kind: thinking(ws, channel_id, now),
         });
     }
     out
+}
+
+/// The dots under a question that waits for its answer.
+fn thinking(ws: &Workspace, channel_id: &str, now: Millis) -> LineKind {
+    let work = ws.channel(channel_id).and_then(|c| c.work.as_ref());
+    let words = match work {
+        _ if ws.away.is_some() => "Your laptop can't be reached right now.".to_string(),
+        Some(w) if w.pulse == Pulse::Quiet => {
+            format!("Nothing new for {}", live::span(now - w.heard))
+        }
+        Some(w) if w.pulse == Pulse::Stuck => w.why.clone(),
+        _ => String::new(),
+    };
+    LineKind::Thinking {
+        moving: words.is_empty(),
+        words,
+    }
 }
 
 fn noted(
@@ -381,8 +406,9 @@ pub fn card(ws: &Workspace, t: &Task, now: Millis, own: bool) -> TaskCard {
         task_id: t.id.clone(),
         title: if own { String::new() } else { t.title.clone() },
         mark: board::mark(t),
-        line: board::line(ws, t),
+        line: board::line_now(ws, t, now),
         progress: Progress::of(t),
+        live: live::live(ws, t, now),
         turn: board::turn(ws, t, now),
         artefacts: artefacts::of_task(ws, &t.id)
             .into_iter()
@@ -505,6 +531,8 @@ pub struct TaskPage {
     /// The step it is on, or its whole result.
     pub line: String,
     pub progress: Progress,
+    /// How its agent is, while it runs.
+    pub live: Option<Live>,
     pub artefacts: Vec<ArtefactRow>,
     /// What the worker did last since the person spoke ("Ran the tests"), oldest first. Empty when
     /// there is nothing to tell: then no Show activity either.
@@ -523,6 +551,7 @@ pub struct TaskPage {
 
 pub fn task_page(ws: &Workspace, task_id: &str, now: Millis, zone: &Zone) -> Option<TaskPage> {
     let t = ws.task(task_id)?;
+    let live = live::live(ws, t, now);
     let schedule = t.schedule_id.as_deref().and_then(|s| ws.schedule(s));
     let place = Place::Task(t.id.clone());
     let list = ws.messages(&place);
@@ -546,6 +575,7 @@ pub fn task_page(ws: &Workspace, task_id: &str, now: Millis, zone: &Zone) -> Opt
         word: match t.state {
             TaskState::Stopped if t.closed => "Dropped".into(),
             TaskState::Working if t.queued => "In line".into(),
+            TaskState::Working if let Some(l) = &live => l.word.clone(),
             TaskState::Done => format!("Done {}", artefacts::ago(t.updated_at, now)),
             s => s.label().into(),
         },
@@ -557,6 +587,7 @@ pub fn task_page(ws: &Workspace, task_id: &str, now: Millis, zone: &Zone) -> Opt
         dropped: t.closed && t.state == TaskState::Stopped,
         line: board::line(ws, t),
         progress: Progress::of(t),
+        live,
         artefacts,
         activity: shown::activity(shown::steps(&list[since..]), ACTIVITY)
             .into_iter()
@@ -686,7 +717,10 @@ pub fn artefact_talk(ws: &Workspace, artefact_id: &str) -> Vec<Line> {
         if out.len() == 1 && end == list.len() {
             out.push(Line {
                 id: "thinking".into(),
-                kind: LineKind::Thinking,
+                kind: LineKind::Thinking {
+                    moving: ws.away.is_none(),
+                    words: String::new(),
+                },
             });
         }
         let over = out.len().saturating_sub(4);
@@ -775,7 +809,7 @@ mod tests {
                 LineKind::You { text, to, .. } if to.is_empty() => format!("you: {text}"),
                 LineKind::You { text, to, .. } => format!("you to {to}: {text}"),
                 LineKind::Say { text, .. } => format!("agent: {text}"),
-                LineKind::Thinking => "…".into(),
+                LineKind::Thinking { words, .. } => format!("…{words}"),
                 LineKind::Task { card } => {
                     format!("[{:?}] {} | {}", card.mark, card.title, card.line)
                 }

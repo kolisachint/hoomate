@@ -35,8 +35,12 @@ unicode-segmentation = "1.13.3"
 inkuno-view.workspace = true
 # The Share menu (see `share`).
 objc2 = "0.6.3"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder", "NSSharingService", "NSView", "NSWindow"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSString", "NSURL"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder", "NSSharingService", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSError", "NSGeometry", "NSString", "NSURL"] }
+# How the background switch and the notifications stand (see `permissions`).
+block2 = "0.6.2"
+objc2-service-management = { version = "0.3.2", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "bitflags", "block2", "UNNotificationSettings", "UNUserNotificationCenter"] }
 
 [dev-dependencies]
 gpui = { version = "=0.3.0", features = ["test-support"] }

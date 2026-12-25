@@ -48,6 +48,8 @@ pub struct NowPage {
     /// "1 agent working, 2 wait for you."
     pub line: String,
     /// Agents at work, the number on the button.
+    /// An agent does something right now: then the ring is bright.
+    pub moving: bool,
     pub running: u32,
     /// How far they are together, for the ring: 0 to 1.
     pub part: f32,
@@ -145,7 +147,7 @@ impl HoomateClient {
     pub fn home(&self, morning_from: Option<u8>) -> HomePage {
         let now = now();
         self.read(|ws| {
-            let mut working = board::working(ws, None);
+            let mut working = board::working(ws, None, now);
             let more = working.len().saturating_sub(SOME_WORK);
             working.truncate(SOME_WORK);
             let mut decided = board::decided(ws, None, now);
@@ -176,7 +178,7 @@ impl HoomateClient {
         let now = now();
         let list = self.kept().recent.clone();
         self.read(|ws| {
-            let mut working = board::working(ws, None);
+            let mut working = board::working(ws, None, now);
             let more = working.len().saturating_sub(SOME_WORK);
             working.truncate(SOME_WORK);
             let mut recent = ask::recent(ws, &list);
@@ -184,6 +186,7 @@ impl HoomateClient {
             NowPage {
                 line: board::now_line(ws),
                 running: count(board::running(ws)),
+                moving: board::is_moving(ws, now),
                 part: board::overall(ws).part(),
                 working,
                 more_working: count(more),

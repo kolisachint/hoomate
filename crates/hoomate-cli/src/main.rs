@@ -12,6 +12,8 @@ use hoomate_engine::Engine;
 use hoomate_engine::hoocode::HoocodeEngine;
 use hoomate_engine::scripted::ScriptedEngine;
 use hoomate_host::alert::{Alerts, NtfyAlerts};
+use hoomate_host::coordinator::access::Access;
+use hoomate_host::service::{self, Service};
 use hoomate_host::store::Store;
 use hoomate_host::{Host, Listen, MakeEngine, Paths, Workers, config, now_ms, token};
 use hoomate_protocol::ClientMessage;
@@ -20,7 +22,7 @@ const HELP: &str = "\
 hoomate: one person and a swarm of agents, on your own laptop.
 
 Usage:
-  hoomate host [--demo] [--listen ADDR]   run the host (keep it running; see `hoomate service`)
+  hoomate host [--demo] [--listen ADDR]   run the host (the desktop app keeps it running for you)
   hoomate pair [--rotate]                 print the line that pairs a device
   hoomate channel add GROUP/NAME [--folder PATH] [--emoji E] [--description TEXT] [--group-emoji E]
                                           add a channel (the group is made when missing)
@@ -30,7 +32,8 @@ Usage:
   hoomate add [--channel NAME] PATH...    add files to a channel's artefacts
   hoomate tree                            print the sidebar tree
   hoomate watch                           print the tree again on every change
-  hoomate service                         print a launchd or systemd unit for the host
+  hoomate service [start|remove|print]    the host in the background: how it stands, set it up
+                                          and start it, take it away, or print its unit
   hoomate version
 
 Everything lives in ~/.hoomate (set HOOMATE_HOME to move it).
@@ -64,7 +67,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         "add" => add(rest),
         "tree" => tree_cmd(false),
         "watch" => tree_cmd(true),
-        "service" => service(),
+        "service" => service(rest),
         "version" | "--version" | "-V" => {
             println!("hoomate {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -132,12 +135,23 @@ fn paths() -> Result<Paths, String> {
 }
 
 fn host(args: &[String]) -> Result<(), String> {
-    let a = parse(args, &["--listen"], &["--demo"])?;
     let paths = paths()?;
+    let _only = service::only_one(&paths).map_err(|e| e.to_string())?;
+    let done = run_host(args, &paths);
+    if let Err(why) = &done {
+        // The app shows it: nobody reads the log of a service.
+        service::note_error(&paths, Some(why));
+    }
+    done
+}
+
+fn run_host(args: &[String], paths: &Paths) -> Result<(), String> {
+    let a = parse(args, &["--listen"], &["--demo"])?;
     let mut cfg = paths.load_config().map_err(|e| e.to_string())?;
     if let Some(l) = a.get("--listen") {
         cfg.listen = l.into();
     }
+    hoomate_host::nobody_else(&cfg.listen).map_err(|e| e.to_string())?;
     let token = token::load_or_create(&paths.token()).map_err(|e| e.to_string())?;
     let store = Store::open(paths.state()).map_err(|e| e.to_string())?;
     let name = cfg.name.clone().unwrap_or_else(config::host_name);
@@ -161,6 +175,11 @@ fn host(args: &[String]) -> Result<(), String> {
     let mut host = Host::new(store, cmd_tx, alerts, Box::new(now_ms))
         .with_dirs(paths.channels(), paths.tasks())
         .with_settings_file(paths.settings(), cfg.ntfy.clone());
+    if let Some(home) = std::env::var_os("HOME") {
+        let mac = cfg!(target_os = "macos");
+        let keeps = mac && service::keeps_approvals();
+        host = host.with_access(Access::new(home.into(), paths.access(), mac, keeps));
+    }
     host.boot(&name);
 
     hoomate_host::run(
@@ -174,8 +193,12 @@ fn host(args: &[String]) -> Result<(), String> {
             engine,
             cmds: cmd_rx,
             events: ev_rx,
+            newer: std::env::var_os(service::UNDER_SERVICE)
+                .and_then(|_| std::env::current_exe().ok())
+                .map(service::Newer::of),
         },
         |addr| {
+            service::note_error(paths, None);
             eprintln!(
                 "hoomate host: listening on {addr}{}; state in {}",
                 if demo { " (demo worker)" } else { "" },
@@ -243,10 +266,7 @@ fn local_client() -> Result<Client, String> {
     let paths = paths()?;
     let cfg = paths.load_config().map_err(|e| e.to_string())?;
     let token = token::load_or_create(&paths.token()).map_err(|e| e.to_string())?;
-    let addr = cfg
-        .listen
-        .replace("0.0.0.0", "127.0.0.1")
-        .replace("[::]", "[::1]");
+    let addr = cfg.on_this_machine();
     let pairing =
         Pairing::parse(&format!("hoomate://{addr}?token={token}")).map_err(|e| e.to_string())?;
     let client = Client::start(
@@ -262,7 +282,7 @@ fn local_client() -> Result<Client, String> {
             }
             Status::Refused { reason } => return Err(reason),
             Status::Offline { reason } if start.elapsed() > Duration::from_secs(3) => {
-                return Err(format!("{reason} (start it with `hoomate host`)"));
+                return Err(format!("{reason} (start it with `hoomate service start`)"));
             }
             _ if start.elapsed() > Duration::from_secs(10) => {
                 return Err("the host did not answer".into());
@@ -467,46 +487,47 @@ fn tree_cmd(watch: bool) -> Result<(), String> {
     }
 }
 
-fn service() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let exe = exe.display();
-    if cfg!(target_os = "macos") {
+/// The host as a background service of this machine. With `--json` the answer is one line for the
+/// desktop app.
+fn service(args: &[String]) -> Result<(), String> {
+    let a = parse(args, &[], &["--json"])?;
+    let paths = paths()?;
+    let here = Service::here().map_err(|e| e.to_string())?;
+    let mut run = service::command;
+    let report = match a.words.first().map(String::as_str) {
+        None | Some("status") => here.status(&paths),
+        Some("start") => here.start(&paths, &mut run),
+        Some("remove") => {
+            here.remove(&mut run).map_err(|e| e.to_string())?;
+            println!("hoomate no longer runs in the background. ~/.hoomate stays as it is.");
+            return Ok(());
+        }
+        Some("print") => {
+            eprintln!("{}:", here.file().display());
+            print!("{}", here.text());
+            return Ok(());
+        }
+        Some(other) => return Err(format!("unknown command `service {other}`")),
+    };
+    if a.has("--json") {
         println!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<!-- Save as ~/Library/LaunchAgents/dev.hoomate.host.plist, then:
-     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.hoomate.host.plist
-     Keep the Mac awake on power: System Settings > Battery > Options. -->
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>dev.hoomate.host</string>
-  <key>ProgramArguments</key><array><string>{exe}</string><string>host</string></array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>StandardErrorPath</key><string>/tmp/hoomate-host.log</string>
-  <key>EnvironmentVariables</key>
-  <dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
-</dict>
-</plist>"#
+            "{}",
+            serde_json::to_string(&report).map_err(|e| e.to_string())?
         );
-    } else {
-        println!(
-            r#"# Save as ~/.config/systemd/user/hoomate.service, then:
-#   systemctl --user enable --now hoomate
-#   loginctl enable-linger $USER   # keep it running when you are logged out
-[Unit]
-Description=hoomate host
-After=network-online.target
-
-[Service]
-ExecStart={exe} host
-Restart=on-failure
-
-[Install]
-WantedBy=default.target"#
-        );
+        return Ok(());
     }
-    Ok(())
+    println!(
+        "{}",
+        match (report.running, report.installed) {
+            (true, true) => "hoomate runs in the background, and starts by itself.",
+            (true, false) => "hoomate runs, but nothing starts it again after a restart.",
+            (false, _) => "hoomate isn't running.",
+        }
+    );
+    if report.why.is_empty() || report.running {
+        return Ok(());
+    }
+    Err(report.why)
 }
 
 #[cfg(test)]

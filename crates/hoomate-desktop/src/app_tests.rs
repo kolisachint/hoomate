@@ -156,7 +156,8 @@ fn window(cx: &mut TestAppContext) -> (Entity<Hoomate>, &mut VisualTestContext) 
     let (app, cx) = cx.add_window_view(|window, cx| {
         let mut app = Hoomate::new(None, window, cx);
         // No host answers here: requests stay unsent, and the window shows what it holds.
-        app.connect(Pairing {
+        app.connect_to(Pairing {
+            also: None,
             addr: "127.0.0.1:1".into(),
             token: "none".into(),
         });

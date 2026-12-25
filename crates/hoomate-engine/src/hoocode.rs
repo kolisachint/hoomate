@@ -31,8 +31,9 @@ use hoomate_protocol::{
 use serde_json::{Value, json};
 
 use crate::appserver::{Connection, Incoming};
+use crate::procs::Procs;
 use crate::{
-    APPROVE, APPROVE_TASK, DECLINE, Engine, EngineError, EngineEvent, REOPEN_FAILED, Role,
+    APPROVE, APPROVE_TASK, Alive, DECLINE, Engine, EngineError, EngineEvent, REOPEN_FAILED, Role,
     TaskBrief, approval_options, channel_tools, chat_tools,
 };
 
@@ -147,12 +148,14 @@ struct Book {
     calls: HashMap<String, (String, Value)>,
     /// task id -> when its session last did something.
     used: HashMap<String, Instant>,
-    /// task id -> when its running turn last sent an event: silence, not age, tells a stuck
-    /// turn from a long one (the stall timer in hoobot).
+    /// task id -> when its running turn last sent an event.
     heard: HashMap<String, Instant>,
-    /// Turns interrupted because they went silent: task id -> (the reason the task stops with,
-    /// or `None` when a new turn takes over at once, and when the interrupt was sent).
-    unstick: HashMap<String, (Option<String>, Instant)>,
+    /// task id -> when the host last heard of a sign of life ([`EngineEvent::Heard`]).
+    told: HashMap<String, Instant>,
+    /// task id -> the steps that run now, oldest first: the item's id and its words.
+    steps: HashMap<String, Vec<(String, String)>>,
+    /// Tasks whose running turn was interrupted because a new one takes over at once.
+    replaced: HashSet<String>,
     /// Turns given up on without their end (they would not stop): task id -> turn ids. Their
     /// late end is not news, whatever runs by then.
     let_go: HashMap<String, HashSet<String>>,
@@ -160,6 +163,43 @@ struct Book {
     /// (1.0.26): the turn can end first, and hoocode starts another one when a picture is there.
     /// Until then the work is not finished.
     drawing: HashMap<String, Drawing>,
+    /// folder -> which of its hoocodes serves it now. The end of an earlier one is no news.
+    serving: HashMap<String, u64>,
+    /// Folders whose hoocode ended by itself: the next message starts another one.
+    dead: HashSet<String>,
+    /// folder -> what its hoocode's commands were at the last look.
+    procs: HashMap<String, Procs>,
+    /// folder -> the process of the hoocode that serves it.
+    pids: HashMap<String, u32>,
+}
+
+/// How long a command runs before its process is looked up. Most are over by then.
+const SETTLED: Duration = Duration::from_millis(1500);
+
+/// Notes the processes of a command that just began, so that they can be ended if hoocode dies
+/// before the next regular look.
+fn note_processes(book: &Arc<Mutex<Book>>, folder: &str, task_id: &str, step: &str) {
+    let (book, folder) = (book.clone(), folder.to_string());
+    let (task_id, step) = (task_id.to_string(), step.to_string());
+    let _ = std::thread::Builder::new()
+        .name("hoomate-processes".into())
+        .spawn(move || {
+            std::thread::sleep(SETTLED);
+            let pid = {
+                let b = lock(&book);
+                let runs = b
+                    .steps
+                    .get(&task_id)
+                    .is_some_and(|s| s.iter().any(|(id, _)| *id == step));
+                b.pids.get(&folder).copied().filter(|_| runs)
+            };
+            if let Some(now) = pid.and_then(Procs::under) {
+                let mut b = lock(&book);
+                if b.pids.get(&folder).copied() == pid {
+                    b.procs.insert(folder, now);
+                }
+            }
+        });
 }
 
 /// The pictures on their way for one task.
@@ -299,6 +339,7 @@ impl Book {
                 .insert(turn);
         }
         self.heard.remove(task_id);
+        self.steps.remove(task_id);
     }
 
     /// Open sessions with nothing running or waiting that were last used before `before`.
@@ -321,7 +362,9 @@ impl Book {
         self.turns.remove(task_id);
         self.used.remove(task_id);
         self.heard.remove(task_id);
-        self.unstick.remove(task_id);
+        self.told.remove(task_id);
+        self.steps.remove(task_id);
+        self.replaced.remove(task_id);
         self.let_go.remove(task_id);
         self.drawing.remove(task_id);
         // Its open asks and tool calls belong to the old thread: nothing can answer them now.
@@ -339,23 +382,20 @@ impl Book {
 /// How long a session may sit idle before it is closed.
 pub const IDLE_AFTER: Duration = Duration::from_secs(30 * 60);
 
-/// A running turn that sends no event for this long is stopped, so a task never hangs
-/// silently: it shows Stopped with [`STALLED`], and a reply goes on in the same session.
-pub const TURN_STALL: Duration = Duration::from_secs(10 * 60);
+/// A running turn that says nothing for this long is asked about: a long command says nothing, and
+/// so does a hoocode that hangs. No turn is ever stopped for it.
+pub const ASK_AFTER: Duration = Duration::from_secs(45);
 
-/// Words sent to a running turn that has been silent this long restart the turn with them, so
-/// they are not stuck behind a step that may never end.
-pub const STEER_STALL: Duration = Duration::from_secs(2 * 60);
+/// How long hoocode may take to answer whether a turn runs, or to take an interrupt.
+const ANSWER: Duration = Duration::from_secs(10);
 
-/// How long an interrupted turn may take to end before the engine stops waiting for it.
-const INTERRUPT_GRACE: Duration = Duration::from_secs(30);
+/// At most one [`EngineEvent::Heard`] in this time for each task.
+const TELL_EVERY: Duration = Duration::from_secs(15);
 
-/// Why a silent turn was stopped.
-pub const STALLED: &str = "No progress for 10 minutes, so I stopped. Reply to go on.";
-
-/// The activity line when new words restart a silent turn.
-pub const RESTARTED: &str =
-    "The last step stopped making progress, so I started again with your new message.";
+/// Whether the system refuses to open a folder.
+fn refused(folder: &str) -> bool {
+    std::fs::read_dir(folder).is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied)
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -430,11 +470,12 @@ pub struct HoocodeEngine {
     servers: HashMap<String, Server>,
     spawner: Spawner,
     idle_after: Duration,
-    /// [`TURN_STALL`], [`STEER_STALL`] and how long a replaced turn may take to end (shorter
-    /// in tests).
-    turn_stall: Duration,
-    steer_stall: Duration,
+    /// [`ASK_AFTER`], and how long a replaced turn may take to end (shorter in tests).
+    ask_after: Duration,
     interrupt_wait: Duration,
+    looked: Option<Instant>,
+    /// Why hoocode did not start the last time.
+    trouble: Option<String>,
     /// The version the last hoocode started reported, if it said.
     hoocode: Option<(String, (u32, u32, u32))>,
 }
@@ -457,6 +498,11 @@ impl HoocodeEngine {
     pub fn new(bin: impl Into<PathBuf>, events: Sender<EngineEvent>) -> Self {
         let bin = bin.into();
         let spawner: Spawner = Box::new(move |folder, handler| {
+            if !std::path::Path::new(folder).exists() {
+                return Err(io::Error::other(format!(
+                    "the folder {folder} is not there any more"
+                )));
+            }
             let mut child = Command::new(&bin)
                 .arg("app-server")
                 .current_dir(folder)
@@ -465,10 +511,14 @@ impl HoocodeEngine {
                 .stderr(Stdio::null())
                 .spawn()
                 .map_err(|e| {
-                    io::Error::new(
-                        e.kind(),
-                        format!("could not start {} app-server: {e}", bin.display()),
-                    )
+                    let why = match e.kind() {
+                        io::ErrorKind::NotFound => {
+                            "hoocode isn't installed on this computer, or hoomate can't find it"
+                                .to_string()
+                        }
+                        _ => format!("hoocode can't start on this computer: {e}"),
+                    };
+                    io::Error::new(e.kind(), why)
                 })?;
             let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
                 return Err(io::Error::other("hoocode's pipes are missing"));
@@ -486,18 +536,17 @@ impl HoocodeEngine {
             servers: HashMap::new(),
             spawner,
             idle_after: IDLE_AFTER,
-            turn_stall: TURN_STALL,
-            steer_stall: STEER_STALL,
+            ask_after: ASK_AFTER,
             interrupt_wait: Duration::from_secs(5),
+            looked: None,
+            trouble: None,
             hoocode: None,
         }
     }
 
-    /// Gives up on silent turns after `turn` and restarts silent ones on new words after
-    /// `steer`, instead of [`TURN_STALL`] and [`STEER_STALL`] (tests).
-    pub fn stalls(mut self, turn: Duration, steer: Duration) -> Self {
-        self.turn_stall = turn;
-        self.steer_stall = steer;
+    /// Asks about silent turns after `ask` instead of [`ASK_AFTER`] (tests).
+    pub fn ask_after(mut self, ask: Duration) -> Self {
+        self.ask_after = ask;
         self.interrupt_wait = Duration::from_millis(500);
         self
     }
@@ -508,18 +557,55 @@ impl HoocodeEngine {
         self
     }
 
+    /// Lets go of the hoocodes that ended by themselves, with their sessions: the next message
+    /// reopens a session in a new one. Before, every message went to the dead one.
+    fn clear_dead(&mut self) {
+        let mut b = lock(&self.book);
+        for folder in std::mem::take(&mut b.dead) {
+            self.servers.remove(&folder);
+            let gone: Vec<String> = b
+                .threads
+                .iter()
+                .filter(|(_, (_, f))| *f == folder)
+                .map(|(t, _)| t.clone())
+                .collect();
+            for t in gone {
+                b.drop_task(&t);
+            }
+        }
+    }
+
     fn server(&mut self, folder: &str) -> Result<Arc<Connection>, EngineError> {
+        let made = self.serve(folder);
+        // A folder that is gone is the task's trouble, not hoocode's.
+        self.trouble = match &made {
+            Err(e) if std::path::Path::new(folder).is_dir() => Some(e.0.clone()),
+            _ => None,
+        };
+        made
+    }
+
+    fn serve(&mut self, folder: &str) -> Result<Arc<Connection>, EngineError> {
         if let Some(s) = self.servers.get(folder) {
             return Ok(s.conn.clone());
         }
         let book = self.book.clone();
         let events = self.events.clone();
         let folder_key = folder.to_string();
+        let turn = {
+            let mut b = lock(&self.book);
+            let turn = b.serving.get(folder).map_or(1, |n| n + 1);
+            b.serving.insert(folder_key.clone(), turn);
+            turn
+        };
         let handler: Box<dyn Fn(Incoming) + Send> = Box::new(move |i| {
-            on_incoming(&book, &events, &folder_key, i);
+            on_incoming(&book, &events, (&folder_key, turn), i);
         });
         let (conn, child) =
             (self.spawner)(folder, handler).map_err(|e| EngineError(e.to_string()))?;
+        if let Some(c) = &child {
+            lock(&self.book).pids.insert(folder.to_string(), c.id());
+        }
         // Owned from here, so an early return stops the process.
         let server = Server {
             conn: conn.clone(),
@@ -556,34 +642,20 @@ impl HoocodeEngine {
     fn start_turn(&mut self, task_id: &str, text: &str) -> Result<(), EngineError> {
         let (thread, folder) = self.thread_of(task_id)?;
         let conn = self.server(&folder)?;
-        let (running, silent) = {
-            let b = lock(&self.book);
-            (
-                b.turns.get(task_id).cloned(),
-                b.silent_for(task_id, Instant::now()),
-            )
-        };
+        let running = lock(&self.book).turns.get(task_id).cloned();
         let input = json!([{"type": "text", "text": text}]);
         if let Some(turn) = running {
-            if silent.is_some_and(|s| s >= self.steer_stall) {
-                // The turn has said nothing for a while: a steer would wait behind a step that
-                // may never end. Stop it and start over with these words.
-                self.interrupt_quietly(&conn, task_id, &thread, &turn);
-                let _ = self.events.send(EngineEvent::Note {
-                    task_id: task_id.to_string(),
-                    text: RESTARTED.into(),
-                });
-            } else {
-                let steered = conn.request(
-                    "turn/steer",
-                    json!({"threadId": thread, "input": input, "expectedTurnId": turn}),
-                );
-                if steered.is_ok() {
-                    lock(&self.book).touch(task_id);
-                    return Ok(());
-                }
-                // The turn ended meanwhile: start the next one.
+            // The words wait for the step that runs. It may be long, and it is never cut short for
+            // them: a question must not cost the work.
+            let steered = conn.request(
+                "turn/steer",
+                json!({"threadId": thread, "input": input, "expectedTurnId": turn}),
+            );
+            if steered.is_ok() {
+                lock(&self.book).touch(task_id);
+                return Ok(());
             }
+            // The turn ended meanwhile: start the next one.
         }
         let r = conn
             .request("turn/start", json!({"threadId": thread, "input": input}))
@@ -602,95 +674,155 @@ impl HoocodeEngine {
 }
 
 impl HoocodeEngine {
-    /// Interrupts a silent turn that a new turn replaces at once, and waits a little for it to
-    /// end, so its end does not stop the task. A turn that will not end is let go: its late end
-    /// no longer matches the running turn and is ignored.
-    fn interrupt_quietly(&self, conn: &Connection, task_id: &str, thread: &str, turn: &str) {
-        lock(&self.book)
-            .unstick
-            .insert(task_id.to_string(), (None, Instant::now()));
-        let _ = conn.request(
+    /// Stops the running turn that a new one replaces at once, and waits a little for it to end, so
+    /// its end does not stop the task. A turn that will not end is let go: its late end is ignored.
+    /// A hoocode that doesn't even answer is ended, and the next message starts another one.
+    fn replace_turn(&mut self, task_id: &str) {
+        let Ok((thread, folder)) = self.thread_of(task_id) else {
+            return;
+        };
+        let Some(turn) = lock(&self.book).turns.get(task_id).cloned() else {
+            return;
+        };
+        let Some(conn) = self.servers.get(&folder).map(|s| s.conn.clone()) else {
+            return;
+        };
+        {
+            let mut b = lock(&self.book);
+            b.replaced.insert(task_id.to_string());
+            // What it asked goes with it.
+            b.asks.retain(|_, o| o.task != task_id);
+            b.calls.retain(|_, (owner, _)| owner != task_id);
+        }
+        let asked = conn.request_within(
             "turn/interrupt",
             json!({"threadId": thread, "turnId": turn}),
+            ANSWER,
         );
+        if asked.is_err() {
+            self.end_server(&folder, task_id);
+            return;
+        }
         let until = Instant::now() + self.interrupt_wait;
         while Instant::now() < until {
-            if lock(&self.book).turns.get(task_id).map(String::as_str) != Some(turn) {
+            if lock(&self.book).turns.get(task_id).map(String::as_str) != Some(turn.as_str()) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
         let mut b = lock(&self.book);
-        b.unstick.remove(task_id);
-        if b.turns.get(task_id).map(String::as_str) == Some(turn) {
+        b.replaced.remove(task_id);
+        if b.turns.get(task_id) == Some(&turn) {
             b.let_go(task_id);
         }
     }
 
-    /// Stops turns that have been silent for [`TURN_STALL`]: the task then shows Stopped with
-    /// [`STALLED`]. A turn that does not end within [`INTERRUPT_GRACE`] of its interrupt (its
-    /// app-server hangs) is let go, and the task stops all the same.
-    fn stop_stalled(&mut self) {
+    /// Ends the hoocode of a folder that hangs. `task_id` goes on in the next one; the folder's
+    /// other tasks lost their worker, and hear so.
+    fn end_server(&mut self, folder: &str, task_id: &str) {
+        lock(&self.book).drop_task(task_id);
+        // Dropping it ends the process; its output closes, and the reader does the rest.
+        self.servers.remove(folder);
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until && !lock(&self.book).dead.contains(folder) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        lock(&self.book).dead.insert(folder.to_string());
+        self.clear_dead();
+    }
+
+    /// Looks at the running turns: what their commands do, and those that say nothing are asked
+    /// about.
+    fn look(&mut self) {
         let now = Instant::now();
-        let (stalled, gave_up): (Vec<(String, String, String)>, Vec<String>) = {
-            let mut b = lock(&self.book);
-            let mut gave_up = Vec::new();
-            let late: Vec<String> = b
-                .unstick
+        if self
+            .looked
+            .is_some_and(|at| now.saturating_duration_since(at) < self.ask_after)
+        {
+            return;
+        }
+        self.looked = Some(now);
+        let running: Vec<(String, String)> = {
+            let b = lock(&self.book);
+            b.turns
+                .keys()
+                .filter_map(|t| Some((t.clone(), b.threads.get(t)?.1.clone())))
+                .collect()
+        };
+        let folders: HashSet<&String> = running.iter().map(|(_, f)| f).collect();
+        for folder in folders {
+            let mine: Vec<&String> = running
                 .iter()
-                .filter(|(_, (_, at))| now.saturating_duration_since(*at) >= INTERRUPT_GRACE)
-                .map(|(t, _)| t.clone())
+                .filter(|(_, f)| f == folder)
+                .map(|(t, _)| t)
                 .collect();
-            for t in late {
-                if let Some((Some(_), _)) = b.unstick.remove(&t)
-                    && b.turns.contains_key(&t)
-                {
-                    b.let_go(&t);
-                    gave_up.push(t);
+            if refused(folder) {
+                // The permission was taken away: the step can't end well, so it stops, and the task
+                // waits until the folder opens again.
+                for task in &mine {
+                    self.replace_turn(task);
+                    let _ = self.events.send(EngineEvent::NoAccess {
+                        task_id: (*task).clone(),
+                        folder: folder.clone(),
+                        ran: true,
+                    });
+                }
+                continue;
+            }
+            let busy = self.commands_moved(folder);
+            for task in &mine {
+                let silent = lock(&self.book).silent_for(task, now);
+                if silent.is_some_and(|s| s >= self.ask_after) {
+                    // Two tasks share this hoocode: whose command it is can't be told.
+                    self.ask(task, busy && mine.len() == 1);
                 }
             }
-            let stalled = b
-                .turns
-                .iter()
-                .filter(|(t, _)| !b.unstick.contains_key(*t))
-                .filter(|(t, _)| b.silent_for(t, now).is_some_and(|s| s >= self.turn_stall))
-                .filter_map(|(t, turn)| {
-                    let (thread, _) = b.threads.get(t)?;
-                    Some((t.clone(), thread.clone(), turn.clone()))
-                })
-                .collect();
-            (stalled, gave_up)
-        };
-        for task_id in gave_up {
-            let _ = self.events.send(EngineEvent::Finished {
-                task_id,
-                result: Err(STALLED.into()),
-            });
         }
-        for (task_id, thread, turn) in stalled {
-            lock(&self.book)
-                .unstick
-                .insert(task_id.clone(), (Some(STALLED.into()), now));
-            let sent = self.thread_of(&task_id).and_then(|(_, folder)| {
-                let conn = self.server(&folder)?;
-                conn.request(
-                    "turn/interrupt",
-                    json!({"threadId": thread, "turnId": turn}),
-                )
-                .map(|_| ())
-                .map_err(EngineError)
+    }
+
+    /// Whether the commands of a folder's hoocode did something since the last look.
+    fn commands_moved(&self, folder: &str) -> bool {
+        let pid = self
+            .servers
+            .get(folder)
+            .and_then(|s| s.child.as_ref())
+            .map(Child::id);
+        let Some(now) = pid.and_then(Procs::under) else {
+            return false;
+        };
+        let mut b = lock(&self.book);
+        let before = b.procs.insert(folder.to_string(), now.clone());
+        before.is_some_and(|b| now.moved_since(&b))
+    }
+
+    /// Asks hoocode whether a task's turn runs, and tells the host.
+    fn ask(&mut self, task_id: &str, busy: bool) {
+        let Ok((thread, folder)) = self.thread_of(task_id) else {
+            return;
+        };
+        let answer = self.servers.get(&folder).map(|s| {
+            s.conn.request_within(
+                "thread/read",
+                json!({"threadId": thread, "includeTurns": false}),
+                ANSWER,
+            )
+        });
+        let alive = match answer {
+            None | Some(Err(_)) => Alive::Silent,
+            Some(Ok(r)) => match r.pointer("/thread/status/type").and_then(Value::as_str) {
+                Some("active") if busy => Alive::Busy,
+                Some("active") => Alive::Runs,
+                Some(_) => Alive::Idle,
+                // A hoocode that doesn't say: it answers, so it lives.
+                None => Alive::Runs,
+            },
+        };
+        // The turn may have ended while hoocode answered.
+        if lock(&self.book).turns.contains_key(task_id) {
+            let _ = self.events.send(EngineEvent::Checked {
+                task_id: task_id.to_string(),
+                alive,
             });
-            if sent.is_err() {
-                // hoocode cannot even be asked: let the turn go now.
-                let mut b = lock(&self.book);
-                b.unstick.remove(&task_id);
-                b.let_go(&task_id);
-                drop(b);
-                let _ = self.events.send(EngineEvent::Finished {
-                    task_id,
-                    result: Err(STALLED.into()),
-                });
-            }
         }
     }
 
@@ -1061,7 +1193,42 @@ impl Engine for HoocodeEngine {
             .unwrap_or_default()
     }
 
+    fn trouble(&self) -> Option<String> {
+        self.trouble.clone()
+    }
+
+    fn check(&mut self, task_id: &str) {
+        self.clear_dead();
+        if !lock(&self.book).turns.contains_key(task_id) {
+            return;
+        }
+        let Ok((_, folder)) = self.thread_of(task_id) else {
+            return;
+        };
+        let alone = {
+            let b = lock(&self.book);
+            let shares = |t: &&String| b.threads.get(*t).is_some_and(|(_, f)| *f == folder);
+            b.turns.keys().filter(shares).count() == 1
+        };
+        let busy = self.commands_moved(&folder);
+        self.ask(task_id, busy && alone);
+    }
+
     fn send(&mut self, brief: TaskBrief) -> Result<(), EngineError> {
+        self.clear_dead();
+        if refused(&brief.folder) {
+            // A step that still runs there would end as if all were well, and these words with it.
+            self.replace_turn(&brief.task_id);
+            let _ = self.events.send(EngineEvent::NoAccess {
+                task_id: brief.task_id,
+                folder: brief.folder,
+                ran: false,
+            });
+            return Ok(());
+        }
+        if brief.instead {
+            self.replace_turn(&brief.task_id);
+        }
         let known = lock(&self.book).threads.contains_key(&brief.task_id);
         if !known && self.open(&brief)? && !self.uses_instructions() {
             // hoocode before 1.0.15 takes `developerInstructions` but never gives them to the
@@ -1175,7 +1342,8 @@ impl Engine for HoocodeEngine {
     }
 
     fn close_idle(&mut self) {
-        self.stop_stalled();
+        self.clear_dead();
+        self.look();
         let late = lock(&self.book).gave_up_drawing(Instant::now());
         for task_id in late {
             let _ = self.events.send(EngineEvent::Finished {
@@ -1204,10 +1372,16 @@ impl Engine for HoocodeEngine {
             .values()
             .map(|(_, f)| f.clone())
             .collect();
+        {
+            // What it left running on purpose stays: only a hoocode that dies has its commands ended.
+            let mut b = lock(&self.book);
+            b.procs.retain(|folder, _| used.contains(folder));
+        }
         self.servers.retain(|folder, _| used.contains(folder));
     }
 
     fn stop(&mut self, task_id: &str) -> Result<(), EngineError> {
+        self.clear_dead();
         let Ok((thread, folder)) = self.thread_of(task_id) else {
             return Ok(());
         };
@@ -1229,16 +1403,27 @@ impl Engine for HoocodeEngine {
             return Ok(());
         };
         let conn = self.server(&folder)?;
-        conn.request(
+        let asked = conn.request_within(
             "turn/interrupt",
             json!({"threadId": thread, "turnId": turn}),
-        )
-        .map(|_| ())
-        .map_err(EngineError)
+            ANSWER,
+        );
+        if asked.is_err() {
+            // It hangs: the person wants it stopped, so it ends.
+            self.end_server(&folder, task_id);
+        }
+        Ok(())
     }
 }
 
-fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i: Incoming) {
+/// What a hoocode sends. `of`: its folder, and which of the folder's hoocodes it is.
+fn on_incoming(
+    book: &Arc<Mutex<Book>>,
+    events: &Sender<EngineEvent>,
+    of: (&str, u64),
+    i: Incoming,
+) {
+    let (folder, serves) = of;
     let task_of = |params: &Value| -> Option<String> {
         let thread = params.get("threadId").and_then(Value::as_str)?;
         lock(book).tasks_by_thread.get(thread).cloned()
@@ -1251,16 +1436,63 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
             let Some(task_id) = task_of(&params) else {
                 return;
             };
-            // Any event counts as progress, so a long but busy turn is never taken for a stuck one.
-            lock(book).heard.insert(task_id.clone(), Instant::now());
+            // Any event is a sign of life.
+            let tell = {
+                let mut b = lock(book);
+                let now = Instant::now();
+                b.heard.insert(task_id.clone(), now);
+                let told = b.told.get(&task_id).copied();
+                let due = told.is_none_or(|at| now.saturating_duration_since(at) >= TELL_EVERY);
+                if due {
+                    b.told.insert(task_id.clone(), now);
+                }
+                due && told.is_some()
+            };
+            if tell {
+                send(EngineEvent::Heard {
+                    task_id: task_id.clone(),
+                });
+            }
             match method.as_str() {
                 "turn/started" => {
                     if let Some(id) = params.pointer("/turn/id").and_then(Value::as_str) {
                         lock(book).turns.insert(task_id, id.to_string());
                     }
                 }
+                "item/started" => {
+                    let item = params.get("item").unwrap_or(&Value::Null);
+                    if let Some(EngineEvent::Did { text, .. }) = describe_item(&task_id, item) {
+                        let id = item["id"].as_str().unwrap_or_default().to_string();
+                        lock(book)
+                            .steps
+                            .entry(task_id.clone())
+                            .or_default()
+                            .push((id.clone(), text.clone()));
+                        if item["type"] == "commandExecution" {
+                            note_processes(book, folder, &task_id, &id);
+                        }
+                        send(EngineEvent::Doing { task_id, text });
+                    }
+                }
                 "item/completed" => {
                     let item = params.get("item").unwrap_or(&Value::Null);
+                    // Steps can run side by side: what is left of them is what it does now.
+                    let left = {
+                        let id = item["id"].as_str().unwrap_or_default().to_string();
+                        let mut b = lock(book);
+                        b.steps.get_mut(&task_id).and_then(|steps| {
+                            let before = steps.len();
+                            steps.retain(|(i, _)| *i != id);
+                            (steps.len() != before)
+                                .then(|| steps.last().map(|(_, w)| w.clone()).unwrap_or_default())
+                        })
+                    };
+                    if let Some(text) = left {
+                        send(EngineEvent::Doing {
+                            task_id: task_id.clone(),
+                            text,
+                        });
+                    }
                     if let Some(e) = describe_item(&task_id, item) {
                         send(e);
                     }
@@ -1297,7 +1529,7 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                 }
                 "turn/completed" => {
                     let done = params.pointer("/turn/id").and_then(Value::as_str);
-                    let (current, unstick) = {
+                    let (current, replaced) = {
                         let mut b = lock(book);
                         // The end of a turn that was let go: not news, whatever runs now.
                         let gone = done.is_some_and(|d| {
@@ -1306,15 +1538,14 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                         let running = b.turns.get(&task_id).map(String::as_str);
                         let current =
                             !gone && (done.is_none() || running.is_none() || running == done);
-                        let unstick = if current {
+                        let replaced = current && {
                             b.turns.remove(&task_id);
                             b.heard.remove(&task_id);
-                            b.unstick.remove(&task_id).map(|(why, _)| why)
-                        } else {
-                            None
+                            b.steps.remove(&task_id);
+                            b.replaced.remove(&task_id)
                         };
                         b.touch(&task_id);
-                        (current, unstick)
+                        (current, replaced)
                     };
                     if !current {
                         return;
@@ -1323,17 +1554,9 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                         .pointer("/turn/status")
                         .and_then(Value::as_str)
                         .unwrap_or("completed");
-                    match unstick {
-                        // Stopped to start over with new words: the next turn carries on.
-                        Some(None) => return,
-                        Some(Some(why)) if status == "interrupted" => {
-                            send(EngineEvent::Finished {
-                                task_id,
-                                result: Err(why),
-                            });
-                            return;
-                        }
-                        _ => {}
+                    if replaced {
+                        // The next turn carries on.
+                        return;
                     }
                     let (pictures, wait) = {
                         let mut b = lock(book);
@@ -1497,6 +1720,21 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
             });
         }
         Incoming::Closed => {
+            {
+                let mut b = lock(book);
+                if b.serving.get(folder) != Some(&serves) {
+                    // Another one serves the folder by now.
+                    return;
+                }
+                b.dead.insert(folder.to_string());
+                b.pids.remove(folder);
+                if let Some(left) = b.procs.remove(folder) {
+                    drop(b);
+                    // Its pipe closes a moment before the system takes its commands over.
+                    std::thread::sleep(Duration::from_millis(200));
+                    left.end_orphans();
+                }
+            }
             // Every task in this folder lost its worker.
             let tasks: Vec<String> = lock(book)
                 .threads
@@ -1528,7 +1766,7 @@ fn on_incoming(book: &Mutex<Book>, events: &Sender<EngineEvent>, folder: &str, i
                 if lock(book).turns.remove(&task_id).is_some() {
                     send(EngineEvent::Finished {
                         task_id,
-                        result: Err("hoocode stopped".into()),
+                        result: Err("The agent quit unexpectedly".into()),
                     });
                 }
             }
@@ -2502,7 +2740,7 @@ mod tests {
             events.recv_timeout(Duration::from_secs(5)).unwrap(),
             EngineEvent::Finished {
                 task_id: "t1".into(),
-                result: Err("hoocode stopped".into())
+                result: Err("The agent quit unexpectedly".into())
             }
         );
     }
@@ -2550,37 +2788,127 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_silent_turn_is_stopped_and_the_task_says_why() {
-        let (eng, events, servers) = engine();
-        let eng = eng.stalls(Duration::ZERO, Duration::from_secs(3600));
-        let (mut eng, mut server) = running(eng, &events, &servers);
-        let stopper = thread::spawn(move || {
-            eng.close_idle();
+    /// Runs an engine call that asks hoocode something, and answers it.
+    fn asked(
+        mut eng: HoocodeEngine,
+        server: &mut Fake,
+        call: impl FnOnce(&mut HoocodeEngine) + Send + 'static,
+        method: &str,
+        answer: Value,
+    ) -> HoocodeEngine {
+        let caller = thread::spawn(move || {
+            call(&mut eng);
             eng
         });
         let req = server.next();
-        assert_eq!(req["method"], "turn/interrupt");
-        assert_eq!(req["params"]["turnId"], "u1");
-        server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{}}));
-        let _eng = stopper.join().unwrap();
-        turn_ended(&mut server, "u1", "interrupted");
-        assert_eq!(
-            events.recv_timeout(Duration::from_secs(5)).unwrap(),
-            EngineEvent::Finished {
-                task_id: "t1".into(),
-                result: Err(STALLED.into())
-            }
-        );
+        assert_eq!(req["method"], method);
+        server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":answer}));
+        caller.join().unwrap()
+    }
+
+    fn next(events: &mpsc::Receiver<EngineEvent>) -> EngineEvent {
+        events.recv_timeout(Duration::from_secs(5)).unwrap()
     }
 
     #[test]
-    fn a_turn_that_talks_is_not_stopped() {
+    fn a_silent_turn_is_asked_about_and_never_stopped() {
         let (eng, events, servers) = engine();
-        let eng = eng.stalls(Duration::from_secs(3600), Duration::from_secs(3600));
+        let eng = eng.ask_after(Duration::ZERO);
+        let (eng, mut server) = running(eng, &events, &servers);
+        let read = |says: &str| json!({"thread": {"id": "th1", "status": {"type": says}}});
+        let eng = asked(
+            eng,
+            &mut server,
+            |e| e.close_idle(),
+            "thread/read",
+            read("active"),
+        );
+        let checked = |alive| EngineEvent::Checked {
+            task_id: "t1".into(),
+            alive,
+        };
+        assert_eq!(next(&events), checked(Alive::Runs));
+        // The person asks.
+        let _eng = asked(
+            eng,
+            &mut server,
+            |e| e.check("t1"),
+            "thread/read",
+            read("idle"),
+        );
+        assert_eq!(next(&events), checked(Alive::Idle));
+    }
+
+    #[test]
+    fn what_runs_now_is_the_last_step_that_has_not_ended() {
+        let (eng, events, servers) = engine();
+        let (_eng, mut server) = running(eng, &events, &servers);
+        let mut step = |what: &str, id: &str, cmd: &str| {
+            server.send(
+                json!({"jsonrpc":"2.0","method":format!("item/{what}"),"params":{"threadId":"th1",
+                "item":{"type":"commandExecution","id":id,"command":cmd,"status":"inProgress"}}}),
+            );
+        };
+        let doing = |text: &str| EngineEvent::Doing {
+            task_id: "t1".into(),
+            text: text.into(),
+        };
+        step("started", "a", "cargo build");
+        assert_eq!(next(&events), doing("Ran cargo build"));
+        step("started", "b", "cargo test");
+        assert_eq!(next(&events), doing("Ran cargo test"));
+        step("completed", "b", "cargo test");
+        assert_eq!(next(&events), doing("Ran cargo build"));
+        assert!(matches!(next(&events), EngineEvent::Did { .. }));
+        step("completed", "a", "cargo build");
+        assert_eq!(next(&events), doing(""));
+    }
+
+    /// Before, every message of the folder went to the dead hoocode for up to 30 minutes.
+    #[test]
+    fn a_hoocode_that_died_is_replaced_on_the_next_message() {
+        let (eng, events, servers) = engine();
+        let (mut eng, server) = running(eng, &events, &servers);
+        drop(server);
+        assert_eq!(
+            next(&events),
+            EngineEvent::Finished {
+                task_id: "t1".into(),
+                result: Err("The agent quit unexpectedly".into())
+            }
+        );
+        let replier = thread::spawn(move || {
+            let r = eng.send(TaskBrief {
+                task_id: "t1".into(),
+                folder: "/w".into(),
+                prompt: "go on".into(),
+                resume: Some("th1".into()),
+                ..Default::default()
+            });
+            (eng, r)
+        });
+        let another = servers.recv_timeout(Duration::from_secs(5)).unwrap();
+        let handle = serve(
+            another,
+            vec![
+                ("initialize", json!({})),
+                ("initialized", json!(null)),
+                ("thread/resume", json!({"thread":{"id":"th1"}})),
+                ("turn/start", json!({"turn":{"id":"u2"}})),
+            ],
+        );
+        let (_eng, r) = replier.join().unwrap();
+        r.unwrap();
+        let _server = handle.join().unwrap();
+        assert!(matches!(next(&events), EngineEvent::Started { .. }));
+    }
+
+    #[test]
+    fn new_words_wait_for_a_silent_step() {
+        let (eng, events, servers) = engine();
         let (mut eng, mut server) = running(eng, &events, &servers);
         eng.close_idle();
-        // A reply steers the running turn; nothing was interrupted.
+        // A reply steers the running turn, however long it said nothing.
         let replier = thread::spawn(move || {
             let r = eng.send(TaskBrief {
                 task_id: "t1".into(),
@@ -2599,7 +2927,7 @@ mod tests {
     #[test]
     fn a_late_answer_does_not_read_as_silence() {
         let (eng, events, servers) = engine();
-        let eng = eng.stalls(Duration::from_millis(300), Duration::from_millis(300));
+        let eng = eng.ask_after(Duration::from_millis(300));
         let (mut eng, mut server) = running(eng, &events, &servers);
         server.send(json!({"jsonrpc":"2.0","id":7,"method":"item/fileChange/requestApproval",
             "params":{"threadId":"th1","turnId":"u1","itemId":"i2","startedAtMs":1,"reason":"Write a.md"}}));
@@ -2672,7 +3000,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("hoomate-draws-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let (tx, events) = mpsc::channel();
-        let book = Mutex::new(Book::default());
+        let book = Arc::new(Mutex::new(Book::default()));
         lock(&book)
             .tasks_by_thread
             .insert("th1".into(), "t1".into());
@@ -2680,7 +3008,12 @@ mod tests {
             let mut params = params;
             params["threadId"] = json!("th1");
             let method = method.to_string();
-            on_incoming(&book, &tx, "/w", Incoming::Notification { method, params });
+            on_incoming(
+                &book,
+                &tx,
+                ("/w", 1),
+                Incoming::Notification { method, params },
+            );
         };
         let starts = |turn: &str| hear("turn/started", json!({"turn": {"id": turn}}));
         let ends = |turn: &str| {
@@ -2777,15 +3110,16 @@ mod tests {
     }
 
     #[test]
-    fn new_words_restart_a_silent_turn() {
+    fn retry_stops_the_step_and_goes_on_with_new_words() {
         let (eng, events, servers) = engine();
-        let eng = eng.stalls(Duration::from_secs(3600), Duration::ZERO);
+        let eng = eng.ask_after(Duration::from_secs(3600));
         let (mut eng, mut server) = running(eng, &events, &servers);
         let replier = thread::spawn(move || {
             let r = eng.send(TaskBrief {
                 task_id: "t1".into(),
                 folder: "/w".into(),
                 prompt: "use ~/github/hoomate".into(),
+                instead: true,
                 ..Default::default()
             });
             (eng, r)
@@ -2800,14 +3134,7 @@ mod tests {
         server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{"turn":{"id":"u2"}}}));
         let (_eng, r) = replier.join().unwrap();
         r.unwrap();
-        // The task hears that it started over, and the old turn's end did not stop it.
-        assert_eq!(
-            events.recv().unwrap(),
-            EngineEvent::Note {
-                task_id: "t1".into(),
-                text: RESTARTED.into()
-            }
-        );
+        // The old turn's end did not stop the task.
         turn_ended(&mut server, "u2", "completed");
         assert_eq!(
             events.recv_timeout(Duration::from_secs(5)).unwrap(),
@@ -2821,13 +3148,14 @@ mod tests {
     #[test]
     fn the_late_end_of_a_let_go_turn_is_ignored() {
         let (eng, events, servers) = engine();
-        let eng = eng.stalls(Duration::from_secs(3600), Duration::ZERO);
+        let eng = eng.ask_after(Duration::from_secs(3600));
         let (mut eng, mut server) = running(eng, &events, &servers);
         let replier = thread::spawn(move || {
             let r = eng.send(TaskBrief {
                 task_id: "t1".into(),
                 folder: "/w".into(),
                 prompt: "again".into(),
+                instead: true,
                 ..Default::default()
             });
             (eng, r)
@@ -2842,7 +3170,6 @@ mod tests {
         turn_ended(&mut server, "u1", "interrupted");
         server.send(json!({"jsonrpc":"2.0","id":req["id"],"result":{"turn":{"id":"u2"}}}));
         replier.join().unwrap().1.unwrap();
-        assert!(matches!(events.recv().unwrap(), EngineEvent::Note { .. }));
         turn_ended(&mut server, "u2", "completed");
         assert_eq!(
             events.recv_timeout(Duration::from_secs(5)).unwrap(),
@@ -3195,6 +3522,7 @@ mod tests {
             title: "Prune".into(),
             folder: "/w".into(),
             prompt: "go".into(),
+            instead: false,
             role: Role::Worker,
             resume: Some("old".into()),
             settings: Resolved {

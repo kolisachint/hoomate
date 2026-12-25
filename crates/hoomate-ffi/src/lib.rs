@@ -20,7 +20,7 @@ use hoomate_client::{Client, Event, Pairing, Status};
 use hoomate_core::ask::Opened;
 use hoomate_core::nav::ComingChannel;
 use hoomate_core::when::Zone;
-use hoomate_core::{Workspace, document, web_page, words};
+use hoomate_core::{Workspace, document, health, needs, web_page, words};
 use hoomate_protocol::ClientMessage;
 
 mod acts;
@@ -124,6 +124,26 @@ struct Kept {
     coming: Option<ComingChannel>,
     /// What was opened, the newest first.
     recent: Vec<Opened>,
+}
+
+/// One line on how a part of hoomate is.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HealthRow {
+    pub name: String,
+    pub line: String,
+}
+
+/// One thing the phone or the laptop has to allow, for Settings › Permissions.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NeedRow {
+    pub id: String,
+    pub name: String,
+    pub words: String,
+    /// "Allowed", "Not allowed yet", "Off".
+    pub stands: String,
+    pub allowed: bool,
+    /// The phone's own settings change it: only for what the phone itself uses.
+    pub in_settings: bool,
 }
 
 /// Checks a pairing line and gives it back clean, to store.
@@ -396,6 +416,43 @@ impl HoomateClient {
                 hoocode: w.map(|w| w.hoocode_version.clone()).unwrap_or_default(),
             }
         })
+    }
+
+    /// How the laptop, hoocode and the agents are, a line each, for Settings.
+    pub fn health(&self) -> Vec<HealthRow> {
+        self.client.with_workspace(|ws| {
+            health::rows(ws, None, now())
+                .into_iter()
+                .map(|(name, line)| HealthRow {
+                    name: name.into(),
+                    line,
+                })
+                .collect()
+        })
+    }
+
+    /// What the phone itself needs, then what the laptop does. The phone can't allow the laptop's.
+    pub fn needs(&self) -> Vec<NeedRow> {
+        let local = self.client.pairing().is_local();
+        let reached = self.client.status().is_connected();
+        self.client.with_workspace(|ws| {
+            needs::phone(ws, local, reached)
+                .into_iter()
+                .map(|n| NeedRow {
+                    id: n.about.key(),
+                    name: n.name,
+                    words: n.words,
+                    stands: n.stands.into(),
+                    allowed: n.allowed,
+                    in_settings: n.fix.is_some(),
+                })
+                .collect()
+        })
+    }
+
+    /// Why no agent can work on the laptop although it answers; none when they can.
+    pub fn laptop_trouble(&self) -> Option<String> {
+        self.client.with_workspace(health::hoocode_trouble)
     }
 
     /// Ends the connection for good (before pairing with another host).

@@ -26,6 +26,30 @@ hoomate talks to hoocode through `hoocode app-server`. This page says which hooc
   the channel: "Could not reopen the earlier session, so this is a new one." Nothing is lost
   silently.
 
+## How a running task is
+
+The host decides it, so every app says the same (`Task.work` in the protocol).
+
+- **Working**: hoocode sent something in the last minute, or its command uses the computer.
+- **Quiet**: nothing new for a minute, and hoocode still says that the turn runs. A long build or a
+  download looks like this, for as long as it takes. hoomate never stops a task for being quiet.
+- **May be stuck**: hoocode doesn't answer; it says twice that nothing runs; the model said nothing for
+  10 minutes; or a command ran for 30 minutes without using the computer. The host tells you once.
+- **Needs you**: an approval, a question, or a folder that the system has to open first.
+- **Not connected**: only the app can know this. It shows how things were, and when.
+
+hoocode sends an event when a step begins and when it ends, and nothing in between. So after 45
+seconds of silence the host asks it (`thread/read`), and looks whether the processes it started use
+any time. Time that the laptop slept doesn't count.
+
+**Check** asks at once. **Retry this step** stops the step and lets the agent go on from there, in the same
+session. When hoocode itself died, what its commands left running is ended, the task says that its
+agent quit, and your next message starts it again. A message to a task whose command runs waits for
+that command; it no longer ends it.
+
+The times under a task are its own ("8 min so far"), with what the last runs of its schedule took, or
+the pace of its plan so far.
+
 ## The context
 
 The host keeps the list of what a channel's or a chat's agent remembers: what you said with the

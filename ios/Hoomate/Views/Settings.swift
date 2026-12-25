@@ -86,6 +86,7 @@ struct SettingsSectionView: View {
         ) {
             switch sectionId {
             case "workstation": WorkstationPage()
+            case "permissions": PermissionsPage()
             case "channels": ChannelsPage()
             case "appearance": AppearancePage()
             case "about": AboutPage()
@@ -104,9 +105,9 @@ private struct WorkstationPage: View {
         Group {
             Section {
                 InfoRow(label: "Host", value: store.hostName.isEmpty ? "Not known yet" : store.hostName)
-                InfoRow(label: "Connection", value: connection)
-                InfoRow(label: "hoomate host", value: known(store.hostVersions.host))
-                InfoRow(label: "hoocode", value: known(store.hostVersions.hoocode))
+                ForEach(store.health, id: \.name) { InfoRow(label: $0.name, value: $0.line) }
+                if store.offline { InfoRow(label: "Connection", value: connection) }
+                InfoRow(label: "Version", value: known(store.hostVersions.host))
             }
             Section {
                 Button("Pair again", role: .destructive) { confirming = true }
@@ -124,6 +125,40 @@ private struct WorkstationPage: View {
 
     /// The same words as the Mac's settings.
     private var connection: String { connLine(state: store.conn) }
+}
+
+/// What the phone itself uses, and what the laptop waits for. Only the laptop's own hoomate can allow
+/// the laptop's.
+private struct PermissionsPage: View {
+    @Environment(Store.self) private var store
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Section {
+            if store.needs.isEmpty {
+                Text("hoomate needs nothing from this iPhone or your laptop now.")
+                    .foregroundStyle(Palette.muted)
+            }
+            ForEach(store.needs, id: \.id) { need in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(need.name)
+                        Spacer(minLength: 8)
+                        Text(need.stands).foregroundStyle(need.allowed ? Palette.green : Palette.amber)
+                    }
+                    Text(need.words).font(.footnote).foregroundStyle(Palette.muted)
+                    if need.inSettings {
+                        Button("Open Settings") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                        }
+                        .font(.callout.weight(.semibold))
+                        .padding(.top, 4)
+                    }
+                }
+                .accessibilityIdentifier("need.\(need.id)")
+            }
+        }
+    }
 }
 
 /// Versions: this app, the host and its hoocode.

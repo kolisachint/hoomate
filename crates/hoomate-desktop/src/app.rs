@@ -30,13 +30,15 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, KeyBinding,
-    ScrollHandle, Stateful, Window, actions, div, prelude::*, px,
+    ScrollHandle, SharedString, Stateful, Window, actions, div, prelude::*, px,
 };
 use hoomate_client::{Client, Event, Pairing, Status};
 use hoomate_core::artefacts::{self, FileKind};
 use hoomate_core::ask::Opened;
 use hoomate_core::board::{self, Turn};
 use hoomate_core::document::{DocState, OpenDocument};
+use hoomate_core::health::{self, OwnHost, Trouble};
+use hoomate_core::needs::{About, Fix, Need};
 use hoomate_core::places::{PLACES, PlaceId};
 use hoomate_core::sidebar::SidebarState;
 use hoomate_core::when::Zone;
@@ -47,6 +49,8 @@ use crate::chrome::{self, BAND, LIGHTS_ROOM, PILL_ROOM};
 use crate::device::{DeviceSettings, zpx};
 use crate::document::{DocumentEvent, DocumentView};
 use crate::field::{Field, FieldEvent};
+use crate::own_host;
+use crate::pairing::Paired;
 use crate::theme::Theme;
 
 #[cfg(test)]
@@ -291,6 +295,18 @@ pub struct Hoomate {
     client: Option<Client>,
     ws: Workspace,
     status: Status,
+    /// The host is this machine's own, and this app's to look after.
+    own: bool,
+    /// What this machine's system allows, at the last look.
+    machine: hoomate_core::needs::Machine,
+    /// The first setup is done but for the permissions: they are offered once, before Home.
+    offering: bool,
+    /// How that host stands, as last drawn.
+    own_host: OwnHost,
+    /// When the connection was last there, or last tried from the start.
+    reached: Instant,
+    /// The person chose to run hoomate on this machine: pair with it once it runs.
+    setting_up: bool,
     /// The host was heard on this run: what changes from then on is news.
     heard_live: bool,
     zone: Zone,
@@ -379,7 +395,7 @@ enum Pane {
 }
 
 impl Hoomate {
-    pub fn new(pairing: Option<Pairing>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(pairing: Option<Paired>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let theme = crate::theme::current(window, cx);
         let composer = cx.new(|cx| Field::new("", theme, cx));
         let reply = cx.new(|cx| Field::new("", theme, cx));
@@ -457,6 +473,12 @@ impl Hoomate {
             client: None,
             ws: Workspace::default(),
             status: Status::Connecting,
+            own: false,
+            machine: Default::default(),
+            offering: false,
+            own_host: OwnHost::default(),
+            reached: Instant::now(),
+            setting_up: false,
             heard_live: false,
             zone: Zone::system(),
             tree: SidebarState {
@@ -556,7 +578,16 @@ impl Hoomate {
         cx.notify();
     }
 
-    fn connect(&mut self, p: Pairing) {
+    /// Connects to a host, and looks after it when it is this machine's own.
+    fn connect(&mut self, p: Paired) {
+        self.own = p.own;
+        if p.own {
+            own_host::start();
+        }
+        self.connect_to(p.pairing);
+    }
+
+    fn connect_to(&mut self, p: Pairing) {
         if let Some(old) = self.client.take() {
             old.stop();
         }
@@ -592,6 +623,60 @@ impl Hoomate {
         ));
         crate::settings::set_client(self.client.clone());
         self.status = Status::Connecting;
+        self.reached = Instant::now();
+    }
+
+    /// The host is there but of another version: its update, or the app's, isn't through.
+    fn updating(&self) -> bool {
+        matches!(&self.status, Status::Refused { reason } if reason == hoomate_core::words::VERSION_WORDS)
+    }
+
+    /// Looks after this machine's own host: starts it when it is down, and comes back to it after an
+    /// update. `true` when what the window says about it changed.
+    fn look_after(&mut self) -> bool {
+        if !self.own && !self.setting_up {
+            return false;
+        }
+        let now = own_host::look();
+        let changed = now != self.own_host;
+        self.own_host = now;
+        if self.setting_up {
+            if self.own_host.report.as_ref().is_some_and(|r| r.running)
+                && let Some(p) = crate::pairing::own()
+            {
+                self.setting_up = false;
+                self.offering = true;
+                self.connect(p);
+                return true;
+            }
+            return changed;
+        }
+        if self.status.is_connected() {
+            self.reached = Instant::now();
+        } else if self.reached.elapsed() > Duration::from_secs(5) {
+            if self.updating() {
+                if let Some(p) = self.client.as_ref().map(|c| c.pairing().clone()) {
+                    self.connect_to(p);
+                }
+            } else {
+                own_host::start_again();
+            }
+        }
+        changed
+    }
+
+    /// Runs hoomate on this machine: the first page's main button.
+    fn set_up_here(&mut self) {
+        self.pair_error = None;
+        self.setting_up = true;
+        own_host::start();
+        self.own_host = own_host::look();
+    }
+
+    /// What to say while the host doesn't answer.
+    fn trouble(&self) -> Trouble {
+        let own = self.own.then_some(&self.own_host);
+        health::trouble(own, self.updating(), cfg!(target_os = "macos"))
     }
 
     fn pair(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -603,7 +688,9 @@ impl Hoomate {
                 } else {
                     self.pair_error = None;
                 }
-                self.connect(p);
+                self.setting_up = false;
+                self.offering = true;
+                self.connect(crate::pairing::paired(p));
                 window.focus(&self.focus, cx);
             }
             Err(e) => self.pair_error = Some(e.to_string()),
@@ -618,6 +705,11 @@ impl Hoomate {
         changed |= self.org.drop_old_notices();
         // "5m" and the time of the next schedule move on by themselves.
         changed |= self.drawn_at.elapsed() > Duration::from_secs(20);
+        changed |= self.look_after();
+        crate::permissions::refresh(self.own);
+        let machine = crate::permissions::machine();
+        changed |= machine != self.machine;
+        self.machine = machine;
         let Some(client) = &self.client else {
             if changed {
                 cx.notify();
@@ -627,7 +719,7 @@ impl Hoomate {
         let status = client.status();
         changed |= status != self.status;
         self.status = status;
-        let rev = client.with_workspace(|ws| ws.rev);
+        let (rev, away) = client.with_workspace(|ws| (ws.rev, ws.away));
         if rev != self.ws.rev || (rev == 0 && self.ws.workstation.is_none()) {
             let ws = client.workspace();
             if ws.rev != self.ws.rev || ws.workstation.is_some() != self.ws.workstation.is_some() {
@@ -652,6 +744,9 @@ impl Hoomate {
                 changed = true;
             }
         }
+        changed |= away.is_some() != self.ws.away.is_some();
+        self.ws.away = away;
+        self.ws.at_laptop = self.own;
         self.heard_live |= self.status.is_connected();
         changed |= self.org.take_refusals();
         if changed {
@@ -1645,8 +1740,134 @@ pub(crate) fn mono() -> &'static str {
 }
 
 impl Hoomate {
+    /// The needs the person has not allowed or skipped yet.
+    fn open_needs(&self, cx: &App) -> Vec<Need> {
+        let skipped = &cx.global::<DeviceSettings>().skipped;
+        hoomate_core::needs::desktop(&self.ws, &self.machine)
+            .into_iter()
+            // "Check again" is for later: a first setup offers only what can be allowed.
+            .filter(|n| matches!(n.fix, Some(Fix::Allow | Fix::Settings)))
+            .filter(|n| !skipped.contains(&n.about.key()))
+            .collect()
+    }
+
+    /// The person pressed the button of a need.
+    pub(super) fn fix_need(&self, about: &About, fix: Fix) {
+        if let Some(m) = crate::permissions::fix(about, fix) {
+            self.send(m);
+        }
+    }
+
+    pub(super) fn skip_need(&self, about: &About, cx: &mut Context<Self>) {
+        let key = about.key();
+        cx.defer(move |cx| {
+            DeviceSettings::update(cx, |d| {
+                if !d.skipped.contains(&key) {
+                    d.skipped.push(key);
+                }
+            })
+        });
+    }
+
+    /// The last page of the first setup: what the system has to allow, each to allow or to skip.
+    fn render_offer(&self, needs: Vec<Need>, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let small = |words: String| div().text_sm().text_color(t.muted).child(words);
+        let last = needs.len() - 1;
+        let rows: Vec<_> = needs
+            .into_iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let (allow, skip) = (n.about.clone(), n.about.clone());
+                let fix = n.fix.unwrap_or(Fix::Allow);
+                div()
+                    .px(zpx(14.))
+                    .py(zpx(12.))
+                    .flex()
+                    .items_center()
+                    .gap(zpx(10.))
+                    .when(i < last, |d| d.border_b_1().border_color(t.border))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.text)
+                                    .child(n.name),
+                            )
+                            .child(small(n.words)),
+                    )
+                    .child(self.button(
+                        SharedString::from(format!("allow-{}", allow.key())),
+                        fix.label(),
+                        Look::Main,
+                        None,
+                        cx,
+                        move |this, _, _| this.fix_need(&allow, fix),
+                    ))
+                    .child(self.button(
+                        SharedString::from(format!("skip-{}", skip.key())),
+                        "Skip",
+                        Look::Plain,
+                        None,
+                        cx,
+                        move |this, _, cx| this.skip_need(&skip, cx),
+                    ))
+            })
+            .collect();
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(t.bg)
+            .child(
+                div()
+                    .w(zpx(560.))
+                    .flex()
+                    .flex_col()
+                    .gap(zpx(12.))
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text)
+                            .child("While you are here"),
+                    )
+                    .child(small(
+                        "Allow these now, so that nothing waits for you later. They are also in \
+                         Settings, under Permissions."
+                            .into(),
+                    ))
+                    .child(
+                        div()
+                            .rounded(zpx(10.))
+                            .border_1()
+                            .border_color(t.border)
+                            .bg(t.card)
+                            .children(rows),
+                    )
+                    .child(div().flex().child(self.button(
+                        "offer-done",
+                        "Continue",
+                        Look::Plain,
+                        None,
+                        cx,
+                        |this, _, _| this.offering = false,
+                    ))),
+            )
+    }
+
+    /// The first page: run hoomate on this machine, or pair with another one.
     fn render_pairing(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
+        let machine = health::this_machine(cfg!(target_os = "macos"));
+        let trouble = health::trouble(Some(&self.own_host), false, cfg!(target_os = "macos"));
+        let starting = self.setting_up && !trouble.again;
+        let small = |words: String| div().text_sm().text_color(t.muted).child(words);
         div()
             .size_full()
             .flex()
@@ -1660,13 +1881,26 @@ impl Hoomate {
                     .flex_col()
                     .gap(zpx(12.))
                     .child(gpui::img(chrome::BRAND_TILE).size(zpx(64.)))
-                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(t.text).child("Pair with your laptop"))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(t.muted)
-                            .child("On the laptop that runs the host, run `hoomate pair` and paste the line here."),
-                    )
+                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(t.text).child("Welcome to hoomate"))
+                    .child(small(format!("Your agents run on one computer that stays on. If that is {machine}, hoomate keeps running here when you close this window.")))
+                    .map(|d| {
+                        if starting {
+                            return d.child(small(trouble.words.clone()));
+                        }
+                        d.when(self.setting_up, |d| {
+                            d.child(div().text_sm().text_color(t.red).child(trouble.words.clone()))
+                        })
+                        .child(div().flex().child(self.button(
+                            "run-here",
+                            if self.setting_up { "Try again".to_string() } else { format!("Run it on {machine}") },
+                            Look::Main,
+                            None,
+                            cx,
+                            |this, _, _| this.set_up_here(),
+                        )))
+                    })
+                    .child(div().mt(zpx(14.)).h(px(1.)).bg(t.border))
+                    .child(small("Or paste the pairing line of the computer it runs on.".into()))
                     .child(
                         div()
                             .flex()
@@ -1683,7 +1917,7 @@ impl Hoomate {
                             .child(self.pair_field.clone()),
                     )
                     .when_some(self.pair_error.clone(), |d, e| d.child(div().text_sm().text_color(t.red).child(e)))
-                    .child(self.button("pair", "Pair", Look::Main, None, cx, |this, window, cx| this.pair(window, cx))),
+                    .child(div().flex().child(self.button("pair", "Pair", Look::Plain, None, cx, |this, window, cx| this.pair(window, cx)))),
             )
     }
 }
@@ -1754,7 +1988,9 @@ impl Render for Hoomate {
             });
         }
         let needs_pairing = self.client.is_none()
-            || (matches!(self.status, Status::Refused { .. }) && self.ws.workstation.is_none());
+            || (matches!(self.status, Status::Refused { .. })
+                && self.ws.workstation.is_none()
+                && !(self.own && self.updating()));
         self.settle(cx);
         self.set_hints(cx);
         let (own_buttons, floating) = chrome::decorations(window);
@@ -1813,13 +2049,28 @@ impl Render for Hoomate {
             .bg(t.bg)
             .text_color(t.text)
             .font_family(sans());
-        if needs_pairing {
-            if self.client.is_none() && !self.pair_field.focus_handle(cx).is_focused(window) {
+        // Once, after the first setup, with the laptop's list there.
+        let offer = if self.offering && !needs_pairing && self.status.is_connected() {
+            self.open_needs(cx)
+        } else {
+            Vec::new()
+        };
+        if !offer.is_empty() || needs_pairing {
+            if needs_pairing
+                && self.client.is_none()
+                && !self.pair_field.focus_handle(cx).is_focused(window)
+            {
                 let f = self.pair_field.focus_handle(cx);
                 window.focus(&f, cx);
             }
             return root
-                .child(self.render_pairing(cx))
+                .map(|d| {
+                    if needs_pairing {
+                        d.child(self.render_pairing(cx))
+                    } else {
+                        d.child(self.render_offer(offer, cx))
+                    }
+                })
                 // No pane band here: a clear strip along the top moves the window.
                 .child(
                     div()
@@ -2142,7 +2393,7 @@ impl Hoomate {
     }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)

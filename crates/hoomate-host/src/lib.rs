@@ -19,13 +19,14 @@ pub mod coordinator;
 pub mod documents;
 pub mod mirror;
 pub mod server;
+pub mod service;
 pub mod settings;
 pub mod store;
 pub mod token;
 
 pub use config::{Config, Paths};
 pub use coordinator::{EngineCmd, Host};
-pub use server::{Input, Listen, MakeEngine, Workers, run};
+pub use server::{Input, Listen, MakeEngine, Workers, nobody_else, run};
 
 /// Milliseconds since the Unix epoch.
 pub fn now_ms() -> i64 {

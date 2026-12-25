@@ -12,6 +12,7 @@ use gpui::{
 };
 use hoomate_core::artefacts::{ArtefactRow, FileKind};
 use hoomate_core::board::{self, Progress, StateMark, Turn, WorkRow};
+use hoomate_core::live::{Alive, Live};
 use hoomate_core::reorganise::Node;
 use hoomate_core::{ask, rich};
 use hoomate_protocol::ClientMessage;
@@ -95,8 +96,14 @@ pub(super) fn key_cap(t: Theme, k: impl Into<SharedString>, color: Hsla) -> Div 
         .child(k.into())
 }
 
-/// How far a task is, as a ring. `on`: something runs.
-pub(super) fn ring(t: Theme, size: f32, stroke: f32, part: f32, on: bool) -> impl IntoElement {
+/// How far a task is, as a ring. `color`: how what runs is doing; `None`: nothing runs.
+pub(super) fn ring(
+    t: Theme,
+    size: f32,
+    stroke: f32,
+    part: f32,
+    color: Option<Hsla>,
+) -> impl IntoElement {
     let (width, part) = (zpx(stroke), part.clamp(0.03, 1.));
     canvas(
         |_, _, _| (),
@@ -120,8 +127,8 @@ pub(super) fn ring(t: Theme, size: f32, stroke: f32, part: f32, on: bool) -> imp
                 }
             };
             arc(1., t.border);
-            if on {
-                arc(part, t.accent);
+            if let Some(color) = color {
+                arc(part, color);
             }
         },
     )
@@ -129,12 +136,22 @@ pub(super) fn ring(t: Theme, size: f32, stroke: f32, part: f32, on: bool) -> imp
     .size(zpx(size))
 }
 
-/// The ring of a task at work, or a clock while it waits for a free place.
-pub(super) fn work_mark(t: Theme, p: Progress, in_line: bool) -> AnyElement {
-    if in_line {
-        icon("clock-l.svg", 17., t.faint).into_any_element()
-    } else {
-        ring(t, 18., 2.4, p.part(), true).into_any_element()
+/// The ring of a task at work, or a clock while it waits for a free place. Only an agent that does
+/// something has the bright ring.
+pub(super) fn work_mark(t: Theme, p: Progress, live: Option<&Live>) -> AnyElement {
+    match live {
+        None => icon("clock-l.svg", 17., t.faint).into_any_element(),
+        Some(l) => ring(t, 18., 2.4, p.part(), Some(alive_color(t, l.alive))).into_any_element(),
+    }
+}
+
+/// How a running agent is, as a color.
+pub(super) fn alive_color(t: Theme, a: Alive) -> Hsla {
+    match a {
+        Alive::Working => t.accent,
+        Alive::Quiet => t.muted,
+        Alive::Stuck => t.amber,
+        Alive::Away => t.faint,
     }
 }
 
@@ -148,7 +165,7 @@ pub(super) fn state_mark(t: Theme, m: StateMark, emoji_on: bool, size: f32) -> A
     let d = div().size(zpx(8.)).mx(zpx(4.)).rounded_full().flex_none();
     match m {
         StateMark::Working | StateMark::InLine => d.bg(t.accent),
-        StateMark::NeedsYou => d.bg(t.amber_line),
+        StateMark::NeedsYou | StateMark::Stuck => d.bg(t.amber_line),
         StateMark::Stopped => d.bg(t.red),
         StateMark::New => d.bg(t.new),
         StateMark::Finished => d.border_1().border_color(t.faint),
@@ -666,7 +683,7 @@ impl Hoomate {
         let id = w.task_id.clone();
         self.line_row(
             SharedString::from(format!("work-{key}-{}", w.task_id)),
-            work_mark(t, w.progress, w.in_line),
+            work_mark(t, w.progress, w.live.as_ref()),
             &w.title,
             &w.step,
             with_channel.then_some(w.channel_emoji.as_str()),
@@ -941,6 +958,15 @@ impl Hoomate {
         let Some(ask_id) = turn.ask_id.clone() else {
             return;
         };
+        if option == hoomate_core::needs::OPEN_SETTINGS
+            && let Some(place) = hoomate_protocol::place_of_need(&ask_id)
+        {
+            self.fix_need(
+                &hoomate_core::needs::About::Folder(place.into()),
+                hoomate_core::needs::Fix::Settings,
+            );
+            return;
+        }
         let option_id = option.to_string();
         self.send(match &turn.task_id {
             Some(task_id) => ClientMessage::Answer {

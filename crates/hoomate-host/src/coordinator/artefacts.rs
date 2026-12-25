@@ -285,6 +285,7 @@ impl Host {
             return Ok(());
         }
         let path = with_name(&a.path, &name);
+        self.may_open(&artefacts::folder_of(&self.store.ws, &a))?;
         let from = PathBuf::from(artefacts::full_path(&self.store.ws, &a));
         let to = with_name(&from.to_string_lossy(), &name);
         // A change of case only is the same file on a Mac.
@@ -310,6 +311,8 @@ impl Host {
         if to.folder.is_empty() {
             return Err(format!("{} has no folder to keep files in.", to.name));
         }
+        self.may_open(&artefacts::folder_of(&self.store.ws, &a))?;
+        self.may_open(&to.folder)?;
         let from = artefacts::full_path(&self.store.ws, &a);
         let name = document::file_name(&a.path);
         let root = PathBuf::from(&to.folder);
@@ -334,6 +337,7 @@ impl Host {
         if a.removed_at.is_some() {
             return Ok(());
         }
+        self.may_open(&artefacts::folder_of(&self.store.ws, &a))?;
         let from = artefacts::full_path(&self.store.ws, &a);
         let to = self.removed_path(&a);
         // A file that is gone already leaves only its entry.
@@ -392,6 +396,7 @@ impl Host {
         if a.removed_at.is_none() {
             return Ok(());
         }
+        self.may_open(&artefacts::folder_of(&self.store.ws, &a))?;
         let name = document::file_name(&a.path);
         let from = self.removed_path(&a);
         let full = PathBuf::from(artefacts::full_path(&self.store.ws, &a));

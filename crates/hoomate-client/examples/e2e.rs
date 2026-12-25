@@ -257,7 +257,7 @@ fn lines_text(lines: &[feed::Line]) -> String {
                     turn_text(&mut out, t);
                 }
             }
-            LineKind::Thinking => out.push_str("  …\n"),
+            LineKind::Thinking { .. } => out.push_str("  …\n"),
             LineKind::Task { card } => {
                 out.push_str(&format!(
                     "  {} {} {}\n       {}\n",

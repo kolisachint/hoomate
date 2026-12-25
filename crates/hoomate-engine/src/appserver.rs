@@ -72,6 +72,16 @@ impl Connection {
 
     /// Sends a request and waits for its result.
     pub fn request(&self, method: &str, params: Value) -> Result<Value, String> {
+        self.request_within(method, params, self.timeout)
+    }
+
+    /// The same, for one that hoocode answers at once when it is well.
+    pub fn request_within(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx): (_, Receiver<Result<Value, String>>) = mpsc::channel();
         lock(&self.pending).insert(id, tx);
@@ -81,7 +91,7 @@ impl Connection {
             lock(&self.pending).remove(&id);
             return Err(format!("hoocode is not running: {e}"));
         }
-        match rx.recv_timeout(self.timeout) {
+        match rx.recv_timeout(timeout) {
             Ok(r) => r,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 lock(&self.pending).remove(&id);

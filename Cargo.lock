@@ -3091,6 +3091,7 @@ dependencies = [
  "hoomate-engine",
  "hoomate-host",
  "hoomate-protocol",
+ "serde_json",
 ]
 
 [[package]]
@@ -3109,12 +3110,14 @@ version = "0.1.22"
 dependencies = [
  "hoomate-protocol",
  "jiff",
+ "serde",
 ]
 
 [[package]]
 name = "hoomate-desktop"
 version = "0.1.22"
 dependencies = [
+ "block2 0.6.2",
  "gpui",
  "gpui_platform",
  "hoomate-client",
@@ -3129,6 +3132,8 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "objc2-service-management",
+ "objc2-user-notifications",
  "serde",
  "serde_json",
  "unicode-segmentation",
@@ -4778,7 +4783,21 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "709fe137109bd1e8b5a99390f77a7d8b2961dafc1a1c5db8f2e60329ad6d895a"
 dependencies = [
+ "bitflags 2.13.2",
+ "objc2 0.6.5",
  "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-service-management"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b213642d6959cc6023ceb1217aa595eaaf09b8094ce95127c103cab611fe65e8"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "objc2-security",
 ]
 
 [[package]]
@@ -6451,7 +6470,7 @@ version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c2499c2d826531388872b2268718aed907a39bd785ab0dcfe57fab26283f92e"
 dependencies = [
- "skrifa 0.40.0",
+ "skrifa 0.44.0",
  "yazi",
  "zeno",
 ]

@@ -168,8 +168,8 @@ struct OfflineLine: View {
     @Environment(Store.self) private var store
 
     var body: some View {
-        if store.offline {
-            Text(store.conn == .connecting ? "Connecting to your laptop…" : offlineLine())
+        if let words {
+            Text(words)
                 .font(.footnote)
                 .foregroundStyle(Palette.muted)
                 .padding(.horizontal, 12)
@@ -178,6 +178,11 @@ struct OfflineLine: View {
                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Palette.panel))
                 .accessibilityIdentifier("offline")
         }
+    }
+
+    private var words: String? {
+        guard store.offline else { return store.laptopTrouble }
+        return store.conn == .connecting ? "Connecting to your laptop…" : offlineLine()
     }
 }
 
@@ -474,7 +479,9 @@ private struct NowButton: View {
         Button { nav.show(.now) } label: {
             ZStack {
                 if running > 0 {
-                    ProgressRing(part: Double(now?.part ?? 0), size: 34, line: 3)
+                    ProgressRing(
+                        part: Double(now?.part ?? 0), size: 34, line: 3,
+                        color: now?.moving == true ? Palette.accent : Palette.muted)
                 } else {
                     Circle().stroke(Palette.border, lineWidth: 3).frame(width: 34, height: 34)
                 }

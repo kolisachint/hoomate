@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    /// Where to listen. Keep it on loopback and reach it over Tailscale, or set the laptop's
-    /// Tailscale address here.
+    /// Where other devices reach the host: the laptop's Tailscale address, for example. Its own
+    /// apps always reach it at [`Config::on_this_machine`], so this address may come and go.
     pub listen: String,
     /// The hoocode binary.
     pub hoocode: String,
@@ -49,6 +49,24 @@ impl Default for Config {
             ntfy: None,
         }
     }
+}
+
+impl Config {
+    /// The address the host always answers on, for the apps on the same machine: loopback, on the
+    /// port of `listen`.
+    pub fn on_this_machine(&self) -> String {
+        on_this_machine(&self.listen)
+    }
+}
+
+/// [`Config::on_this_machine`] for an address to listen on.
+pub fn on_this_machine(listen: &str) -> String {
+    let default = hoomate_protocol::DEFAULT_PORT;
+    let port = listen
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse().ok())
+        .unwrap_or(default);
+    format!("127.0.0.1:{port}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +103,14 @@ impl Paths {
     }
     pub fn state(&self) -> PathBuf {
         self.home.join("state.json")
+    }
+    /// Why the host could not start the last time it tried; gone once it runs.
+    pub fn last_error(&self) -> PathBuf {
+        self.home.join("host.error")
+    }
+    /// What came of each try to open a folder that the system guards.
+    pub fn access(&self) -> PathBuf {
+        self.home.join("access.json")
     }
     pub fn tasks(&self) -> PathBuf {
         self.home.join("tasks")

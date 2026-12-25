@@ -410,7 +410,7 @@ impl Hoomate {
 
     pub(super) fn render_now(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let working = board::working(&self.ws, None);
+        let working = board::working(&self.ws, None, self.now());
         let waits = self.ws.needs_you();
         let mut rows: Vec<AnyElement> = working
             .iter()
