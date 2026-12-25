@@ -1337,6 +1337,8 @@ fn only_a_task_that_needs_another_waits_for_it() {
     });
     end(&mut h, &read);
     assert!(!queued(&h, &ids[1]));
+    // From here on it waits for nobody, also when the other one is opened again.
+    assert!(h.store.ws.task(&ids[1]).unwrap().after.is_empty());
     assert_eq!(
         turn(&eng).prompt,
         "Write\n\nThe task before this one, “Read”, is done: There are 12 beds."

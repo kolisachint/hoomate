@@ -119,7 +119,19 @@ impl Keep {
     pub fn tidy(&self, ws: &Workspace, most: u64) -> u64 {
         let mut all: Vec<&Artefact> = ws.artefacts.iter().collect();
         all.sort_by_key(|a| std::cmp::Reverse(a.at));
-        let mut sum = 0;
+        // The pages' own files are few and small; too many of them come again with their pages.
+        let beside = self.dir.join("beside");
+        let mut sum: u64 = fs::read_dir(&beside)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.metadata().ok())
+            .map(|m| m.len())
+            .sum();
+        if sum > most / 4 {
+            let _ = fs::remove_dir_all(&beside);
+            sum = 0;
+        }
         for a in &all {
             let Some((file, _)) = self.file(a) else {
                 continue;
@@ -269,6 +281,11 @@ mod tests {
         assert!(k.file(&gone).is_none() && k.file(&artefact("a9", "z.md", 1, 9)).is_none());
         assert_eq!(k.tidy(&ws, 7), 5);
         assert!(k.file(&old).is_none() && k.file(&new).is_some());
+        // What pages showed counts too, and goes when it is a lot.
+        k.put_beside(&["c", "p", "x.css"], b"css");
+        assert_eq!(k.tidy(&ws, 100), 8);
+        assert_eq!(k.tidy(&ws, 10), 5);
+        assert_eq!(k.beside(&["c", "p", "x.css"]), None);
         k.forget();
     }
 

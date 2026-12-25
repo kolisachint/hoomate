@@ -811,7 +811,9 @@ impl Host {
             if !t.queued || t.state != TaskState::Working {
                 continue;
             }
-            for d in t.after.iter().filter_map(|id| self.store.ws.task(id)) {
+            // Once it runs it waits for nobody, also when one of them is opened again.
+            let before = std::mem::take(&mut t.after);
+            for d in before.iter().filter_map(|id| self.store.ws.task(id)) {
                 let made = told::files(&self.store.ws, d);
                 brief.prompt.push_str(&format!(
                     "\n\nThe task before this one, “{}”, is done: {}{made}",
