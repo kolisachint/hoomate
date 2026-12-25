@@ -7,6 +7,7 @@ use gpui::{
     prelude::*,
 };
 use hoomate_core::board;
+use hoomate_core::health;
 use hoomate_core::places::{PLACES, PlaceId};
 use hoomate_core::reorganise::Node;
 use hoomate_core::sidebar::{self, NodeId, Open, Row, RowKind};
@@ -353,7 +354,11 @@ impl Hoomate {
                 size,
                 size / 11.,
                 board::overall(&self.ws).part(),
-                n > 0,
+                (n > 0).then_some(if board::is_moving(&self.ws, self.now()) {
+                    t.accent
+                } else {
+                    t.muted
+                }),
             )))
             .child(
                 div()
@@ -425,6 +430,7 @@ impl Hoomate {
             .map(|w| (w.name.clone(), workstation_detail(w)))
             .unwrap_or_else(|| ("hoomate".into(), String::new()));
         let off = self.offline();
+        let trouble = health::hoocode_trouble(&self.ws).is_some();
         let el = div()
             .id("laptop")
             .flex_1()
@@ -439,7 +445,13 @@ impl Hoomate {
             .text_color(t.muted)
             .cursor_pointer()
             .hover(|s| s.bg(t.hover))
-            .child(dot(if off { t.faint } else { t.green }))
+            .child(dot(if off {
+                t.faint
+            } else if trouble {
+                t.amber
+            } else {
+                t.green
+            }))
             .child(div().min_w_0().truncate().child(if off {
                 format!("{name}, offline")
             } else {

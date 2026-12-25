@@ -11,7 +11,9 @@ mod field;
 mod html_page;
 mod line;
 mod notify;
+mod own_host;
 mod pairing;
+mod permissions;
 mod settings;
 #[cfg(target_os = "macos")]
 mod share;
@@ -46,7 +48,7 @@ fn main() {
                 if let Err(e) = pairing::save(&p) {
                     eprintln!("hoomate-desktop: could not save the pairing: {e}");
                 }
-                Some(p)
+                Some(pairing::paired(p))
             }
             Err(e) => {
                 eprintln!("hoomate-desktop: {e}");

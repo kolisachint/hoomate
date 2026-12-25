@@ -219,6 +219,7 @@ fn channel_icon(ws: &Workspace, id: &str) -> Icon {
 pub fn state_words(m: StateMark) -> &'static str {
     match m {
         StateMark::Working => "Working",
+        StateMark::Stuck => "May be stuck",
         StateMark::InLine => "In line",
         StateMark::NeedsYou => "Needs you",
         StateMark::Stopped => "Stopped",

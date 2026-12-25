@@ -8,6 +8,21 @@ pub struct Pairing {
     /// `host:port`.
     pub addr: String,
     pub token: String,
+    /// Another address of the same host, tried when `addr` doesn't answer. Not part of the line.
+    pub also: Option<String>,
+}
+
+impl Pairing {
+    /// The host is on the network the device is on, not reached over Tailscale or the internet. An
+    /// iPhone asks the person before an app uses that.
+    pub fn is_local(&self) -> bool {
+        let host = self.addr.rsplit_once(':').map_or(&*self.addr, |(h, _)| h);
+        if host.ends_with(".local") {
+            return true;
+        }
+        host.parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_private() || ip.is_link_local())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +81,7 @@ impl Pairing {
         Ok(Pairing {
             addr,
             token: token.to_string(),
+            also: None,
         })
     }
 
@@ -78,6 +94,18 @@ impl Pairing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_address_of_the_same_network_is_local() {
+        let local = |addr: &str| {
+            Pairing::parse(&format!("hoomate://{addr}:7466?token=t"))
+                .unwrap()
+                .is_local()
+        };
+        assert!(local("192.168.1.4") && local("10.0.0.2") && local("mac.local"));
+        // Tailscale, and a name anywhere.
+        assert!(!local("100.101.102.103") && !local("mac.tail1234.ts.net") && !local("127.0.0.1"));
+    }
 
     #[test]
     fn parses_and_prints() {

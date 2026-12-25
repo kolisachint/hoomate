@@ -17,6 +17,48 @@ pub struct Workstation {
     /// started hoocode once.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hoocode_version: String,
+    /// Why hoocode can't start on the laptop, in one sentence. Empty: it can.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hoocode_trouble: String,
+    /// The laptop is a Mac: its words name System Settings.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mac: bool,
+    /// The folders the system guards that an agent works in, and whether hoomate may open them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<FolderNeed>,
+}
+
+/// A place on the laptop that the system guards: "Documents", another disk, or a folder it refuses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderNeed {
+    pub place: String,
+    pub standing: Standing,
+    /// Work waits for it now.
+    #[serde(default)]
+    pub waits: bool,
+}
+
+/// How a permission stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Standing {
+    Allowed,
+    /// The system has not asked yet.
+    NotAsked,
+    /// The person or the system said no: only System Settings changes it.
+    Refused,
+    /// It was allowed, and an update of hoomate may have ended that.
+    Lost,
+}
+
+/// The place that a question with this id waits for.
+pub fn place_of_need(id: &str) -> Option<&str> {
+    id.strip_prefix("access:")
+}
+
+/// The id of a question that the system's Allow answers, not a button of hoomate's.
+pub fn need_id(place: &str) -> String {
+    format!("access:{place}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -84,6 +126,9 @@ pub struct Channel {
     /// good a little later, so Undo can bring it back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<Millis>,
+    /// How its own agent is while it answers, as for a task ([`Task::work`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<Work>,
 }
 
 fn is_zero(n: &Millis) -> bool {
@@ -294,6 +339,19 @@ pub struct Ask {
     pub options: Vec<AskOption>,
 }
 
+impl Ask {
+    /// Only its buttons answer it: words typed meanwhile would go nowhere. Work that waits for a
+    /// folder takes them along instead.
+    pub fn only_buttons(&self) -> bool {
+        self.kind == AskKind::Approval && self.needs_place().is_none()
+    }
+
+    /// The place on the laptop that this waits for ([`need_id`]).
+    pub fn needs_place(&self) -> Option<&str> {
+        place_of_need(&self.id)
+    }
+}
+
 /// One step of a task's checklist.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Step {
@@ -387,6 +445,50 @@ pub struct Task {
     /// Tasks of its channel whose work this one needs: it stays in line until they are done.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<String>,
+    /// How its agent is while it runs, as the host sees it. `None` when nothing runs, and from a
+    /// host before v0.1.23.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<Work>,
+    /// How long its last finished run took.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub took: Option<Millis>,
+}
+
+/// What the host knows about a running agent. The host decides [`Work::pulse`], so every app says
+/// the same; the times let an app count on between two changes.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Work {
+    pub pulse: Pulse,
+    /// The step that runs now in plain words, such as "Running the tests". Empty: it thinks or
+    /// writes.
+    pub doing: String,
+    /// When that step began.
+    pub since: Millis,
+    /// When the agent last did something real: a step began or ended, words came, or its command
+    /// used the computer.
+    pub heard: Millis,
+    /// When this run began.
+    pub began: Millis,
+    /// When the host last asked hoocode about it, and hoocode said that it runs. 0: not yet.
+    pub checked: Millis,
+    /// Why it may be stuck, in one sentence. Empty otherwise.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub why: String,
+}
+
+/// How a running agent is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pulse {
+    /// It did something just now.
+    #[default]
+    Working,
+    /// Nothing new for a while, and hoocode says that it still runs: a long command says nothing.
+    Quiet,
+    /// It may be stuck: it doesn't answer, or nothing came for very long. The person looks; the
+    /// host never stops it for this.
+    Stuck,
 }
 
 /// Who started a task: the person, or the channel's agent on its own.

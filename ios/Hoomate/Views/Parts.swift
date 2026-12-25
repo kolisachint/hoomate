@@ -50,13 +50,14 @@ struct ProgressRing: View {
     let part: Double
     var size: CGFloat = 21
     var line: CGFloat = 2.6
+    var color: Color = Palette.accent
 
     var body: some View {
         ZStack {
             Circle().stroke(Palette.border, lineWidth: line)
             Circle()
                 .trim(from: 0, to: max(0.04, min(part, 1)))
-                .stroke(Palette.accent, style: StrokeStyle(lineWidth: line, lineCap: .round))
+                .stroke(color, style: StrokeStyle(lineWidth: line, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
         .frame(width: size, height: size)
@@ -367,7 +368,7 @@ struct WorkLine: View {
                 if row.inLine {
                     Image(systemName: "clock").foregroundStyle(Palette.faint).frame(width: 21)
                 } else {
-                    ProgressRing(part: row.progress.part)
+                    ProgressRing(part: row.progress.part, color: Palette.color(row.live?.alive ?? .working))
                 }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(row.title)
@@ -678,6 +679,7 @@ extension MenuAction {
         case .makeChannel: "square.grid.2x2"
         case .stop: "stop.circle"
         case .resume: "play"
+        case .check: "waveform.path.ecg"
         case .restart: "arrow.clockwise"
         case .repeat: "clock.arrow.circlepath"
         case .copySession: "terminal"

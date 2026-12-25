@@ -66,7 +66,7 @@ struct TaskView: View {
 
     private func color(_ mark: StateMark) -> Color {
         switch mark {
-        case .needsYou: Palette.amber
+        case .needsYou, .stuck: Palette.amber
         case .stopped: Palette.red
         case .working, .inLine: Palette.accent
         default: Palette.muted
@@ -86,13 +86,13 @@ struct TaskView: View {
             }
             .padding(14)
             .cardBack()
-        } else if task.mark == .working || task.mark == .inLine {
+        } else if task.mark == .working || task.mark == .stuck || task.mark == .inLine {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 11) {
                     if task.mark == .inLine {
                         Image(systemName: "clock").foregroundStyle(Palette.faint)
                     } else {
-                        ProgressRing(part: task.progress.part)
+                        ProgressRing(part: task.progress.part, color: Palette.color(task.live?.alive ?? .working))
                     }
                     Text(task.line).font(.callout.weight(.semibold))
                     Spacer(minLength: 6)
@@ -100,6 +100,7 @@ struct TaskView: View {
                         .buttonStyle(WideButton(look: .danger, wide: false))
                         .accessibilityIdentifier("task.stop")
                 }
+                if let live = task.live { alive(live) }
                 if !task.activity.isEmpty {
                     if showActivity {
                         ForEach(Array(task.activity.enumerated()), id: \.offset) { _, line in
@@ -115,6 +116,29 @@ struct TaskView: View {
             .cardBack()
         } else {
             RichText(text: task.line).font(.callout).accessibilityIdentifier("task.result")
+        }
+    }
+
+    /// How its agent is, how long it runs, and what helps with one that says nothing.
+    @ViewBuilder private func alive(_ live: Live) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(live.words)
+                .foregroundStyle(live.alive == .stuck ? Palette.amber : Palette.muted)
+                .accessibilityIdentifier("task.live")
+            if !live.time.isEmpty {
+                Text(live.time).foregroundStyle(Palette.faint)
+            }
+        }
+        .font(.footnote)
+        if live.ask {
+            HStack(spacing: 8) {
+                Button("Check") { act(.check) }
+                    .buttonStyle(WideButton(wide: false))
+                    .accessibilityIdentifier("task.check")
+                Button("Retry this step") { act(.resume) }
+                    .buttonStyle(WideButton(wide: false))
+                    .accessibilityIdentifier("task.retry")
+            }
         }
     }
 

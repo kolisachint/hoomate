@@ -49,7 +49,9 @@ artefact               a file that was made or added, in a channel's or a chat's
 
 ### Host (`hoomate-host`)
 
-One process on the always-on laptop (`hoomate service` prints a launchd plist or systemd unit).
+One process on the always-on laptop, a launchd agent or a systemd user service that the desktop app sets
+up and looks after through `hoomate service start --json` (`service.rs`). It starts again after a
+crash, and by itself when a new version was put in its place and no task runs.
 A core thread owns the workspace and handles one input at a time: a client's request or an
 engine event. Each client has a reader and a writer thread; the engine runs on its own thread and
 its events come back through a channel. There is no async runtime.
@@ -83,9 +85,19 @@ its events come back through a channel. There is no async runtime.
 - **Restart**: a task that was Working or waiting on an approval when the host stopped is marked
   Stopped, because its hoocode turn is gone. Tasks waiting in line stay in line. State files
   from protocol 1 load: a Done task opens as closed, and a look-over ask becomes Done.
-- **Security**: the host listens on 127.0.0.1:7466 by default. A client must send the 32-hex
+- **How an agent is** (`coordinator/live.rs`): the host decides whether a running task is working, quiet
+  or may be stuck, and every app shows that ([../sessions.md](../sessions.md)).
+- **Guarded folders** (`coordinator/access.rs`): on macOS the host opens Desktop, Documents, Downloads,
+  iCloud Drive and other disks only after the person pressed Allow on the Mac, because the first open
+  shows the system's question. Until then the turn is held as a question of its task (`access:<place>`),
+  and it goes on once the place opens. `access.json` keeps what came of each try, with the version:
+  with an ad hoc signature an approval may end with an update. On every system a folder that is
+  refused, or taken away while a task runs, holds the work in the same way. The host knows only the
+  folder that work runs in: a command that opens another guarded place can still show the question.
+- **Security**: the host always listens on 127.0.0.1 (port 7466). A client must send the 32-hex
   token from `~/.hoomate/token` (mode 600) in its first message; the check is constant time.
-  Other devices reach the host over Tailscale (set `listen` to the laptop's Tailscale address).
+  Other devices reach the host over Tailscale (set `listen` to the laptop's Tailscale address, which it
+  takes up whenever it is there).
   `hoomate pair --rotate` replaces the token.
 
 ### Engine (`hoomate-engine`)
@@ -111,6 +123,8 @@ main messages (all of them are in `wire.rs`):
 | client | `reply {task_id, text}` | the task's next turn |
 | client | `answer {task_id, ask_id, option_id}` | press an answer button |
 | client | `stop`, `resume`, `restart`, `close {task_id}` | a task's own actions; close drops it |
+| client | `check {task_id}` | ask hoocode now how a running task is |
+| client | `allow_folder {place}` | try a guarded folder; only the app on the laptop sends it |
 | client | `add_channel`, `edit_channel`, `delete`, `add_group`, … | the groups and channels |
 | client | `new_chat`, `branch_chat`, `make_channel`, `take_offer` | chats; the app makes the id |
 | client | `start_fresh`, `save_checkpoint`, `go_back`, `pin`, `remember` | a context |
@@ -141,6 +155,8 @@ Everything both apps say and allow, worked out once and tested here. The apps on
 | `ask`, `when` | the one box: find, ask or schedule, and the times people type |
 | `reorganise` | every menu and what its lines may do; rename, move, drag, remove |
 | `rich` | an agent's Markdown as lines to draw |
+| `live`, `health` | how a running agent is and how long it takes; whether the host and hoocode answer |
+| `needs` | what a system still has to allow: the first setup, Settings › Permissions and the warnings |
 | `choices`, `words` | the settings' choices and the shared words |
 | `told` | what a channel's agent hears about its tasks |
 
@@ -258,6 +274,12 @@ the box, `Sheets.swift` Ask, Now and the forms.
 | 2026-12-25 | A device keeps the last snapshot and copies of the artefacts (`hoomate-client::keep`): the newest 200 of 5 MB or less and 100 MB in all by themselves, a larger one when it is opened, saved or shared, 1 GB at most. `ReadPageFile` gives a large file in parts (`part`, `total`; an older host sends what it can). On the iPhone it is out of the backups, and unpairing removes it | Artefacts should be there without the laptop. Only what is on the device already can be, so small ones come before they are asked for |
 | 2026-12-25 | Save a copy and Share are the systems' own: the save panel and `NSSharingServicePicker` on the Mac (`share.rs`, the one place with `unsafe`: AppKit's initializer), the Files picker and the share sheet on the iPhone. A file goes out as it is; a page goes without the files beside it | People know these sheets, and they reach every app on the device |
 | 2026-12-25 | A video is an artefact. The iPhone plays the device's copy with AVKit; the desktop opens it in the computer's own player. The Video tool works like the Image tool: in the background, copied into `attachments/`, asked for each time with its cost | Inkuno's web view on the Mac does not serve parts of a file, which video needs, and Linux has no web view |
+| 2026-12-25 | The desktop app owns the host of its machine: a launchd agent or systemd user service, set up from the first page, started when it is down, never on a machine paired with another | The host was not running after a restart while the app looked fine: nobody had loaded its service, and macOS's switch for it was off. A separate service still outlives the window |
+| 2026-12-25 | The host always listens on 127.0.0.1, and takes the other address of `listen` when it is there. The app on the same machine uses the first | After a restart Tailscale came up after the host, which then ended with "can't assign requested address" |
+| 2026-12-25 | A task is never stopped for being silent. This replaces the 10 and 2 minute limits of 2026-12-16. The host asks hoocode (`thread/read`) after 45 s of silence and says Working, Quiet or May be stuck; the person can Check, Stop or Retry. Only May be stuck alerts | Long builds and tests say nothing for a long time and were stopped in their middle; a question from the person ended a running command after 2 minutes |
+| 2026-12-25 | May be stuck means: hoocode doesn't answer, says twice that it does nothing, thinks for 10 minutes with no word, or runs a command for 30 minutes that uses no computing time | Each is something the host can see. It is a guess, so it only tells |
+| 2026-12-25 | Folders that macOS guards open only after Allow on the Mac; the work waits as a question of its task. One list of needs in the core for setup, Settings and warnings | The system's question came up at night with nobody there, and held the task. The ideas are Jisuno's: nothing is asked at launch, never again for what works, and after a refusal the button opens System Settings |
+| 2026-12-25 | Finished tasks no longer alert by default | The person asked to hear only when needed or when something looks stuck |
 
 ## Deferred
 

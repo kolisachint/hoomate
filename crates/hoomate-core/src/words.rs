@@ -67,6 +67,9 @@ mod tests {
             name: "Mac".into(),
             host_version: String::new(),
             hoocode_version: String::new(),
+            hoocode_trouble: String::new(),
+            mac: false,
+            folders: Vec::new(),
         };
         assert_eq!(workstation_detail(&w), "This laptop");
         w.host_version = "0.2.4".into();

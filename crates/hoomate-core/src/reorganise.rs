@@ -111,6 +111,8 @@ pub enum Action {
     MakeChannel,
     Stop,
     Resume,
+    /// Ask hoocode how it is.
+    Check,
     /// Start a task over in a new session.
     Restart,
     /// Open the schedule form with the task's words.
@@ -266,6 +268,9 @@ pub fn menu(ws: &Workspace, node: &Node) -> Vec<MenuItem> {
             let mut m = Vec::new();
             match task.state {
                 TaskState::Working | TaskState::NeedsYou if !task.closed => {
+                    if task.state == TaskState::Working && !task.queued {
+                        m.push(item(Action::Check, "Check on it", None));
+                    }
                     m.push(item(Action::Stop, "Stop", None));
                 }
                 TaskState::Stopped => m.push(item(Action::Resume, "Resume", None)),
@@ -402,6 +407,7 @@ pub fn request(ws: &Workspace, node: &Node, line: &MenuItem) -> Option<ClientMes
         },
         (A::Stop, Node::Task(t)) => ClientMessage::Stop { task_id: t.clone() },
         (A::Resume, Node::Task(t)) => ClientMessage::Resume { task_id: t.clone() },
+        (A::Check, Node::Task(t)) => ClientMessage::Check { task_id: t.clone() },
         (A::Restart, Node::Task(t)) => ClientMessage::Restart { task_id: t.clone() },
         (A::Drop, Node::Task(t)) => ClientMessage::Close { task_id: t.clone() },
         (A::Pin | A::Unpin, _) => {
@@ -994,6 +1000,10 @@ pub fn said(ws: &Workspace, m: &ClientMessage) -> Option<String> {
         }
         ClientMessage::TakeOffer { channel_id, .. } => {
             format!("Handed to {}.", name(channel_id)?)
+        }
+        ClientMessage::Check { .. } => "Asking its agent how it is.".into(),
+        ClientMessage::Resume { task_id } if ws.task(task_id)?.state == TaskState::Working => {
+            "Stopped that step. It goes on from there.".into()
         }
         ClientMessage::RunSchedule { schedule_id } => {
             format!("Started: {}", ws.schedule(schedule_id)?.title)

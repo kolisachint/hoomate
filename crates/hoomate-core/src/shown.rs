@@ -82,6 +82,43 @@ pub fn did(text: &str) -> Option<Cow<'_, str>> {
     }))
 }
 
+/// What an activity line tells while its step still runs: "Ran cargo test" is "Running the tests".
+pub fn doing(text: &str) -> String {
+    const NOW: [(&str, &str); 24] = [
+        ("Ran", "Running"),
+        ("Read", "Reading"),
+        ("Searched", "Searching"),
+        ("Changed", "Changing"),
+        ("Committed", "Committing"),
+        ("Pushed", "Pushing"),
+        ("Got", "Getting"),
+        ("Joined", "Joining"),
+        ("Switched", "Switching"),
+        ("Checked", "Checking"),
+        ("Opened", "Opening"),
+        ("Used", "Using"),
+        ("Installed", "Installing"),
+        ("Tidied", "Tidying"),
+        ("Built", "Building"),
+        ("Started", "Starting"),
+        ("Deleted", "Deleting"),
+        ("Moved", "Moving"),
+        ("Copied", "Copying"),
+        ("Fetched", "Fetching"),
+        ("Looked", "Looking"),
+        ("Gave", "Giving"),
+        ("Made", "Making"),
+        ("Wrote", "Writing"),
+    ];
+    let words = did(text);
+    let words = words.as_deref().unwrap_or("Ran a command");
+    let (first, rest) = words.split_once(' ').unwrap_or((words, ""));
+    match NOW.iter().find(|(was, _)| *was == first) {
+        Some((_, now)) => format!("{now} {rest}").trim().to_string(),
+        None => "Working on a step".into(),
+    }
+}
+
 /// The simple commands of a shell line: split at `&&`, `||`, `;`, `|` and new lines outside
 /// quotes. The text of a here-document is not commands, so it ends there.
 fn parts(cmd: &str) -> Vec<&str> {

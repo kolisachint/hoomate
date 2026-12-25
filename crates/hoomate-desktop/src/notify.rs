@@ -2,7 +2,7 @@
 //! hours in Settings › Notifications. The host's ntfy alerts to the iPhone are separate.
 
 use hoomate_core::Workspace;
-use hoomate_protocol::{Ask, TaskState};
+use hoomate_protocol::{Ask, Pulse, TaskState};
 
 use crate::device::Notify;
 
@@ -38,6 +38,21 @@ pub fn notices(old: &Workspace, new: &Workspace, n: &Notify, minute: u16) -> Vec
         let before = was.map(|o| o.state);
         // One question can follow another without work between them.
         let next_question = t.ask.is_some() && was.is_some_and(|o| id(&o.ask) != id(&t.ask));
+        let stuck = |t: &hoomate_protocol::Task| {
+            t.work
+                .as_ref()
+                .filter(|w| w.pulse == Pulse::Stuck)
+                .map(|w| w.why.clone())
+        };
+        if n.needs_you
+            && let Some(why) = stuck(t).filter(|_| was.is_none_or(|o| stuck(o).is_none()))
+        {
+            out.push(Notice {
+                title: format!("⚠️ {}", t.title),
+                body: format!("May be stuck. {why}"),
+            });
+            continue;
+        }
         if before == Some(t.state) && !next_question {
             continue;
         }
@@ -52,7 +67,12 @@ pub fn notices(old: &Workspace, new: &Workspace, n: &Notify, minute: u16) -> Vec
                     .map(|a| a.question.clone())
                     .unwrap_or_else(|| "Needs you".into()),
             ),
-            TaskState::Stopped => (n.stopped, "⏸️", "Stopped".to_string()),
+            // The person knows that they stopped it.
+            TaskState::Stopped => (
+                n.stopped && t.failure.is_some(),
+                "⏸️",
+                hoomate_core::board::stop_reason(t),
+            ),
             TaskState::Done => (n.done, "✅", "Done".to_string()),
         };
         if on {
@@ -86,7 +106,7 @@ const APP_ID: &str = "dev.hoomate.desktop";
 
 /// Shows them, off the UI thread (the system call can block).
 pub fn show(notices: Vec<Notice>) {
-    if notices.is_empty() {
+    if notices.is_empty() || !crate::permissions::may_notify() {
         return;
     }
     let _ = std::thread::Builder::new()
@@ -123,6 +143,9 @@ mod tests {
                 name: "laptop".into(),
                 host_version: String::new(),
                 hoocode_version: String::new(),
+                hoocode_trouble: String::new(),
+                mac: false,
+                folders: Vec::new(),
             },
         });
         for (id, state) in tasks {
@@ -148,6 +171,8 @@ mod tests {
                     schedule_id: None,
                     started_by: None,
                     folder: String::new(),
+                    work: None,
+                    took: None,
                 },
             });
         }
@@ -164,19 +189,59 @@ mod tests {
             ("t3", TaskState::Working),
         ]);
         let noon = 12 * 60;
-        let got = notices(&old, &new, &n, noon);
-        assert_eq!(got.len(), 1, "started is off by default");
-        assert_eq!(got[0].title, "✅ Task t1");
-        let started = Notify {
+        // Only what needs the person, unless they ask for more.
+        assert!(notices(&old, &new, &n, noon).is_empty());
+        let n = Notify {
+            done: true,
             started: true,
-            ..n.clone()
+            ..n
         };
-        assert_eq!(notices(&old, &new, &started, noon).len(), 2);
+        let got = notices(&old, &new, &n, noon);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].title, "✅ Task t1");
         assert!(
             notices(&old, &new, &n, 23 * 60).is_empty(),
             "quiet at night"
         );
         assert!(notices(&Workspace::default(), &new, &n, noon).is_empty());
+    }
+
+    #[test]
+    fn a_task_that_may_be_stuck_or_failed_is_heard_once() {
+        let with = |state, pulse: Option<Pulse>, failure: Option<&str>| {
+            let mut w = ws(&[("t1", state)]);
+            let mut t = w.task("t1").unwrap().clone();
+            t.work = pulse.map(|pulse| hoomate_protocol::Work {
+                pulse,
+                why: "Its agent doesn't answer.".into(),
+                ..Default::default()
+            });
+            t.failure = failure.map(str::to_string);
+            w.apply_unchecked(Change::Task { task: t });
+            w
+        };
+        let n = Notify::default();
+        let heard = |a: &Workspace, b: &Workspace| notices(a, b, &n, 12 * 60);
+        let works = with(TaskState::Working, Some(Pulse::Working), None);
+        let quiet = with(TaskState::Working, Some(Pulse::Quiet), None);
+        let stuck = with(TaskState::Working, Some(Pulse::Stuck), None);
+        assert!(heard(&works, &quiet).is_empty());
+        assert_eq!(
+            heard(&quiet, &stuck)[0].body,
+            "May be stuck. Its agent doesn't answer."
+        );
+        assert!(heard(&stuck, &stuck).is_empty());
+        let failed = with(
+            TaskState::Stopped,
+            None,
+            Some("The agent quit unexpectedly"),
+        );
+        assert_eq!(
+            heard(&works, &failed)[0].body,
+            "The agent quit unexpectedly."
+        );
+        // The person stopped it: no news.
+        assert!(heard(&works, &with(TaskState::Stopped, None, None)).is_empty());
     }
 
     #[test]

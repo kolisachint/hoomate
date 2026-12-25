@@ -87,6 +87,15 @@ pub enum EngineCmd {
     },
     /// Close idle sessions after this long (Settings > Agents).
     IdleAfter(std::time::Duration),
+    /// Try to open a folder that the system guards; the answer comes as `Input::Tried`.
+    TryFolder {
+        folder: String,
+        place: String,
+    },
+    /// Ask hoocode how a running task is.
+    Check {
+        task_id: String,
+    },
     /// Ask hoocode for its models, running in `folder`; the answer comes back as
     /// `Input::Models`.
     ListModels {
@@ -146,6 +155,9 @@ struct Made {
 /// A task's summary while it waits in line.
 pub const WAITING_IN_LINE: &str = "Queued.";
 const STARTING: &str = "Starting.";
+/// What an agent hears when the person stopped the step that looked stuck.
+const RETRY: &str = "The person stopped the step you were on, because it looked stuck. See what it \
+left behind, then go on from there. If the same step may hang again, do it another way.";
 
 pub struct Host {
     pub store: Store,
@@ -186,6 +198,14 @@ pub struct Host {
     /// into them once.
     pub(crate) settings_file: Option<PathBuf>,
     pub(crate) legacy_ntfy: Option<crate::config::Ntfy>,
+    /// task id -> how its running agent is.
+    live: HashMap<String, live::Live>,
+    /// When the running agents were last looked at.
+    looked_at: i64,
+    /// The folders the system guards.
+    access: access::Access,
+    /// conversation key -> the turn it was sent last, for work that has to wait for its folder.
+    turns_sent: HashMap<String, TaskBrief>,
 }
 
 impl Host {
@@ -216,6 +236,10 @@ impl Host {
             zone: Zone::system(),
             settings_file: None,
             legacy_ntfy: None,
+            live: HashMap::new(),
+            looked_at: 0,
+            access: Default::default(),
+            turns_sent: HashMap::new(),
         }
     }
 
@@ -249,6 +273,9 @@ impl Host {
                     name: name.into(),
                     host_version: HOST_VERSION.into(),
                     hoocode_version: String::new(),
+                    hoocode_trouble: String::new(),
+                    mac: false,
+                    folders: Vec::new(),
                 },
             }),
             Some(w) if w.host_version != HOST_VERSION => {
@@ -304,8 +331,21 @@ impl Host {
                 "The host restarted, so this question was dropped.",
             );
         }
+        // Nor does an agent answer now.
+        let answering: Vec<String> = self
+            .store
+            .ws
+            .channels
+            .iter()
+            .filter(|c| c.work.is_some())
+            .map(|c| c.id.clone())
+            .collect();
+        for id in answering {
+            self.change_channel(&id, |c| c.work = None);
+        }
         let tasks: Vec<Task> = self.store.ws.tasks().to_vec();
         let mut requeue = Vec::new();
+        let mut folders = Vec::new();
         for mut t in tasks {
             // Before v0.1.12 the checklist was the agent's commands and file changes; it is
             // now the agent's own plan, so those old lines go.
@@ -321,6 +361,12 @@ impl Host {
                     self.put(t);
                 }
                 (TaskState::Working, _) if t.queued => requeue.push(t),
+                // It waits for a folder, not for an agent's question: it still does.
+                (TaskState::NeedsYou, Some(_))
+                    if t.ask.as_ref().is_some_and(|a| a.needs_place().is_some()) =>
+                {
+                    folders.push(t);
+                }
                 (TaskState::Working, _) | (TaskState::NeedsYou, Some(_)) => {
                     t.state = TaskState::Stopped;
                     t.ask = None;
@@ -335,6 +381,10 @@ impl Host {
                 _ => {}
             }
         }
+        for t in folders {
+            self.keep_waiting(&t);
+        }
+        self.show_folders();
         for t in requeue {
             let brief = self.first_brief(&t);
             self.queue.push_back(brief);
@@ -428,6 +478,8 @@ impl Host {
 
     /// Now and then: what is due runs, unused chats archive themselves, deleted channels go.
     pub fn tick(&mut self) {
+        self.judge_all();
+        self.look_at_places();
         self.run_due();
         self.tidy_channels();
     }
@@ -707,7 +759,8 @@ impl Host {
     }
 
     /// Like `put`, but the task keeps its time, so it keeps its place in the list.
-    fn put_as_is(&mut self, task: Task) {
+    fn put_as_is(&mut self, mut task: Task) {
+        self.with_work(&mut task);
         self.store.commit(Change::Task { task: task.clone() });
         if let Some(dir) = &self.tasks_dir {
             let channel = self
@@ -726,14 +779,26 @@ impl Host {
     }
 
     pub(crate) fn engine(&mut self, cmd: EngineCmd) {
+        let cmd = match cmd {
+            EngineCmd::Turn(brief) => match self.hold(brief) {
+                Some(brief) => {
+                    self.turns_sent.insert(brief.task_id.clone(), brief.clone());
+                    EngineCmd::Turn(brief)
+                }
+                None => return,
+            },
+            cmd => cmd,
+        };
         match &cmd {
             EngineCmd::Turn(brief) => {
+                self.answers(&brief.task_id.clone());
                 self.began
                     .entry(brief.task_id.clone())
                     .or_insert_with(std::time::SystemTime::now);
             }
             // The turn ends, and what it asked can't be answered any more.
             EngineCmd::Stop { task_id } | EngineCmd::Forget { task_id } => {
+                self.answered_all(&task_id.clone());
                 self.asks_next.remove(task_id);
                 self.began.remove(task_id);
             }
@@ -773,6 +838,21 @@ impl Host {
             .iter()
             .filter(|t| t.state == TaskState::Working && !t.queued)
             .count()
+    }
+
+    /// Whether the host can end now with nothing lost: no agent is at work, and none waits for an
+    /// answer (its question would go with its session).
+    pub(crate) fn at_rest(&self) -> bool {
+        self.began.is_empty()
+            && self.running() == 0
+            && self
+                .store
+                .ws
+                .tasks()
+                .iter()
+                // Work that waits for a folder waits on after a restart.
+                .all(|t| t.ask.as_ref().is_none_or(|a| a.needs_place().is_some()))
+            && self.store.ws.channels.iter().all(|c| c.ask.is_none())
     }
 
     /// Sends a worker turn now, or puts the task in line when the machine is full or a task it
@@ -880,6 +960,7 @@ impl Host {
                 .map(|s| s.thread.clone())
                 .filter(|th| !th.is_empty()),
             settings: self.settings_for(&t.channel_id),
+            instead: false,
         }
     }
 
@@ -989,12 +1070,20 @@ impl Host {
             ClientMessage::Stop { task_id } => {
                 self.stop(&task_id, "You stopped this task.");
             }
-            ClientMessage::Resume { task_id } => {
+            ClientMessage::Resume { task_id } => match self.task(&task_id) {
+                Some(t) if t.state == TaskState::Stopped => {
+                    self.reply(&task_id, "Go on.", Author::You, &[], None);
+                }
+                Some(t) if t.state == TaskState::Working && !t.queued => self.retry(&t),
+                _ => {}
+            },
+            ClientMessage::AllowFolder { place } => self.try_place(&place),
+            ClientMessage::Check { task_id } => {
                 if self
                     .task(&task_id)
-                    .is_some_and(|t| t.state == TaskState::Stopped)
+                    .is_some_and(|t| t.state == TaskState::Working && !t.queued)
                 {
-                    self.reply(&task_id, "Go on.", Author::You, &[], None);
+                    self.engine(EngineCmd::Check { task_id });
                 }
             }
             ClientMessage::Restart { task_id } => self.restart(&task_id),
@@ -1081,12 +1170,7 @@ impl Host {
         // A chat's approval needs its buttons: words typed meanwhile go nowhere. Client
         // routes refuse them before anything is posted; this keeps any other caller
         // (a note on an artefact goes through its own refusal) from posting into the void.
-        if channel.chat
-            && channel
-                .ask
-                .as_ref()
-                .is_some_and(|a| a.kind == AskKind::Approval)
-        {
+        if channel.chat && channel.ask.as_ref().is_some_and(Ask::only_buttons) {
             return;
         }
         let place = Place::Channel(channel.id.clone());
@@ -1120,7 +1204,8 @@ impl Host {
             return;
         }
         // Words typed while the agent waits on its own question answer it.
-        if let Some(ask) = channel.ask.clone() {
+        let waits = channel.ask.clone();
+        if let Some(ask) = waits.filter(|a| a.needs_place().is_none()) {
             if ask.kind == AskKind::Approval {
                 return;
             }
@@ -1174,6 +1259,7 @@ impl Host {
             },
             resume,
             settings: self.store.ws.settings.for_channel(&channel),
+            instead: false,
         }));
     }
 
@@ -1264,6 +1350,8 @@ impl Host {
             }),
             folder: folder.clone(),
             after,
+            work: None,
+            took: None,
         };
         if files.is_empty() {
             self.say(Place::Task(task_id.clone()), author, prompt, None);
@@ -1283,6 +1371,7 @@ impl Host {
             role: Role::Worker,
             resume: None,
             settings: self.store.ws.settings.for_channel(channel),
+            instead: false,
         });
         task_id
     }
@@ -1326,6 +1415,9 @@ impl Host {
         // A reply answers a question; an approval still needs its buttons.
         if let Some(a) = t.ask.clone() {
             if a.kind == AskKind::Approval {
+                if let Some(place) = a.needs_place() {
+                    self.add_to_held(place, task_id, &words);
+                }
                 return;
             }
             t.ask = None;
@@ -1373,6 +1465,7 @@ impl Host {
                 .map(|s| s.thread.clone())
                 .filter(|th| !th.is_empty()),
             settings,
+            instead: false,
         };
         self.put(t);
         if was == TaskState::Working {
@@ -1383,6 +1476,35 @@ impl Host {
         }
     }
 
+    /// Stops the step a running task is on and lets its agent go on from there: for one that looks
+    /// stuck.
+    fn retry(&mut self, t: &Task) {
+        self.activity(
+            &t.id,
+            "You stopped the step it was on, and it goes on from there.",
+        );
+        let brief = TaskBrief {
+            task_id: t.id.clone(),
+            title: t.title.clone(),
+            folder: self.task_folder(t),
+            prompt: RETRY.into(),
+            resume: t
+                .session
+                .as_ref()
+                .map(|s| s.thread.clone())
+                .filter(|th| !th.is_empty()),
+            settings: self.settings_for(&t.channel_id),
+            instead: true,
+            ..Default::default()
+        };
+        self.live.remove(&t.id);
+        self.put(Task {
+            work: None,
+            ..t.clone()
+        });
+        self.engine(EngineCmd::Turn(brief));
+    }
+
     fn answer(&mut self, task_id: &str, ask_id: &str, option_id: &str) {
         let Some(mut t) = self.task(task_id) else {
             return;
@@ -1390,6 +1512,10 @@ impl Host {
         let Some(ask) = t.ask.clone().filter(|a| a.id == ask_id) else {
             return; // Answered already, maybe from another device.
         };
+        if let Some(place) = ask.needs_place() {
+            self.try_place(place);
+            return;
+        }
         let Some(option) = ask.options.iter().find(|o| o.id == option_id) else {
             return;
         };
@@ -1414,6 +1540,10 @@ impl Host {
         let Some(ask) = channel.ask.clone().filter(|a| a.id == ask_id) else {
             return;
         };
+        if let Some(place) = ask.needs_place() {
+            self.try_place(place);
+            return;
+        }
         let Some(option) = ask.options.iter().find(|o| o.id == option_id) else {
             return;
         };
@@ -1549,17 +1679,39 @@ impl Host {
             EngineEvent::Started { task_id, .. }
             | EngineEvent::Said { task_id, .. }
             | EngineEvent::Did { task_id, .. }
+            | EngineEvent::Doing { task_id, .. }
+            | EngineEvent::Heard { task_id }
+            | EngineEvent::Checked { task_id, .. }
             | EngineEvent::Note { task_id, .. }
             | EngineEvent::Plan { task_id, .. }
             | EngineEvent::Wrote { task_id, .. }
             | EngineEvent::Asks { task_id, .. }
             | EngineEvent::ToolCall { task_id, .. }
+            | EngineEvent::NoAccess { task_id, .. }
             | EngineEvent::AskSettled { task_id, .. }
             | EngineEvent::Finished { task_id, .. } => task_id.clone(),
         };
+        if let EngineEvent::NoAccess {
+            task_id,
+            folder,
+            ran,
+        } = &e
+        {
+            self.began.remove(task_id);
+            self.no_access(task_id, folder, *ran);
+            return;
+        }
+        if matches!(e, EngineEvent::Finished { .. }) {
+            self.turns_sent.remove(&key);
+        }
         if let Some(channel) = channel_of(&key) {
             let channel = channel.to_string();
-            self.agent_event(&channel, e);
+            if !self.hear(&key, &e) {
+                self.agent_event(&channel, e);
+            }
+            return;
+        }
+        if !self.restarting.contains(&key) && self.hear(&key, &e) {
             return;
         }
         if self.restarting.contains(&key) {
@@ -1596,6 +1748,11 @@ impl Host {
                     self.step_line(Place::Task(task_id.clone()), &text, None);
                 }
             }
+            // Taken in above.
+            EngineEvent::Doing { .. }
+            | EngineEvent::Heard { .. }
+            | EngineEvent::Checked { .. }
+            | EngineEvent::NoAccess { .. } => {}
             EngineEvent::Note { task_id, text } => {
                 if self.task(&task_id).is_some() {
                     self.activity(&task_id, &text);
@@ -1772,11 +1929,6 @@ impl Host {
                 } else {
                     t.summary.clone()
                 };
-                self.alerts.needs_you(
-                    &self.store.ws.settings.alerts,
-                    &t.title,
-                    &format!("Done: {text}"),
-                );
                 self.attach_to_last_word(task_id, &docs);
                 self.item(&t, ItemKind::Result, &text, None, docs);
                 self.put(t);
@@ -1806,6 +1958,10 @@ impl Host {
         };
         let place = Place::Channel(channel.id.clone());
         match e {
+            EngineEvent::Doing { .. }
+            | EngineEvent::Heard { .. }
+            | EngineEvent::Checked { .. }
+            | EngineEvent::NoAccess { .. } => {}
             EngineEvent::Started { session, .. } => {
                 self.change_channel(&channel.id, |c| c.session = Some(session));
             }
@@ -1886,6 +2042,7 @@ impl Host {
                     self.chat_made(&channel);
                 }
                 self.began.remove(&task_id);
+                self.answered_all(&task_id);
                 // Tasks it started but said nothing about still get their card.
                 for (task_id, line) in self.cards.remove(&channel.id).unwrap_or_default() {
                     self.say(place.clone(), Author::Coordinator, &line, Some(&task_id));
@@ -2085,6 +2242,7 @@ impl Host {
         if ask_id.is_none() {
             // The turn is over, or never began: the next one has its own start.
             self.began.remove(task_id);
+            self.answered_all(task_id);
         }
         if let Some(channel) = channel_of(task_id) {
             self.offered.remove(channel);
@@ -2331,8 +2489,10 @@ pub fn slug(name: &str) -> String {
     if s.is_empty() { "channel".into() } else { s }
 }
 
+pub mod access;
 mod artefacts;
 mod chats;
+mod live;
 mod memory;
 mod reorganise;
 mod schedules;

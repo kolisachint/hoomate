@@ -160,6 +160,7 @@ pub fn open(cx: &mut App) {
 pub enum Section {
     General,
     Workstation,
+    Permissions,
     Channels,
     Agents,
     Approvals,
@@ -171,9 +172,10 @@ pub enum Section {
 
 impl Section {
     /// In the order of `hoomate_core::choices::SECTIONS`.
-    const ALL: [Section; 9] = [
+    const ALL: [Section; 10] = [
         Section::General,
         Section::Workstation,
+        Section::Permissions,
         Section::Channels,
         Section::Agents,
         Section::Approvals,
@@ -187,6 +189,7 @@ impl Section {
         match self {
             Section::General => "general",
             Section::Workstation => "workstation",
+            Section::Permissions => "permissions",
             Section::Channels => "channels",
             Section::Agents => "agents",
             Section::Approvals => "approvals",
@@ -442,9 +445,13 @@ impl SettingsView {
                 let rev = c.with_workspace(|ws| ws.rev);
                 if rev != self.ws.rev || !self.connected {
                     self.ws = c.workspace();
+                    self.ws.at_laptop = crate::permissions::at_laptop();
                     self.connected = self.ws.workstation.is_some();
                     changed = true;
                 }
+                let away = c.with_workspace(|ws| ws.away);
+                changed |= away != self.ws.away;
+                self.ws.away = away;
             }
             None => {
                 if self.connected {
@@ -1489,21 +1496,76 @@ impl SettingsView {
                 .unwrap_or_else(|| "Not known yet".into())
         };
         let host = known(w.map(|w| &w.host_version));
-        let hoocode = known(w.map(|w| &w.hoocode_version));
-        let status = self.status.line();
         let info = |s: String| div().text_sm().text_color(self.theme.muted).child(s);
+        // The page of a machine that the app looks after says how its background service stands.
+        let own = crate::own_host::watched();
+        let mut page = self
+            .group_box()
+            .child(self.row("Name", None, info(name)))
+            .children(
+                hoomate_core::health::rows(&self.ws, own.as_ref(), crate::app::now_ms())
+                    .into_iter()
+                    .map(|(name, line)| self.row(name, None, info(line))),
+            );
+        if let Some(why) = self.status_line() {
+            page = page.child(self.row("Connection", None, info(why)));
+        }
         div().child(
-            self.group_box()
-                .child(self.row("Name", None, info(name)))
-                .child(self.row("Connection", None, info(status)))
-                .child(self.row("hoomate host", None, info(host)))
-                .child(self.row(
-                    "hoocode",
-                    Some("\"Ask once per task\" needs hoocode 1.0.14 or newer."),
-                    info(hoocode),
-                ))
-                .child(self.row("Data folder", None, info("~/.hoomate".into()))),
+            page.child(self.row(
+                "Version",
+                Some("\"Ask once per task\" needs hoocode 1.0.14 or newer."),
+                info(format!("hoomate {host}")),
+            ))
+            .child(self.row("Data folder", None, info("~/.hoomate".into()))),
         )
+    }
+
+    /// What the system still has to allow, each with the one button that helps.
+    fn permissions(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let t = self.theme;
+        let needs = crate::permissions::list(&self.ws);
+        if needs.is_empty() {
+            return div().child(
+                div()
+                    .text_sm()
+                    .text_color(t.muted)
+                    .child("hoomate needs nothing from this computer."),
+            );
+        }
+        let rows = needs.into_iter().map(|n| {
+            let about = n.about.clone();
+            let state = div()
+                .text_sm()
+                .text_color(if n.allowed { t.green } else { t.amber })
+                .child(n.stands);
+            let mut side = div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(zpx(10.))
+                .child(state);
+            if let Some(fix) = n.fix {
+                side = side.child(self.button(
+                    format!("fix-{}", n.about.key()),
+                    fix.label(),
+                    false,
+                    true,
+                    cx,
+                    move |this, _| {
+                        if let Some(m) = crate::permissions::fix(&about, fix) {
+                            this.send(m);
+                        }
+                    },
+                ));
+            }
+            self.row(n.name.clone(), Some(&n.words), side)
+        });
+        div().child(self.group_box().children(rows))
+    }
+
+    /// Why there is no connection, in words.
+    fn status_line(&self) -> Option<String> {
+        (!self.status.is_connected()).then(|| self.status.line())
     }
 
     fn keyboard(&self) -> gpui::Div {
@@ -2161,6 +2223,7 @@ impl Render for SettingsView {
                 Section::Appearance => self.appearance(cx),
                 Section::General => self.general(cx),
                 Section::Workstation => self.workstation(),
+                Section::Permissions => self.permissions(cx),
                 Section::Keyboard => self.keyboard(),
                 Section::About => self.about(),
             }

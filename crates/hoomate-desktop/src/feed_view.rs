@@ -9,15 +9,17 @@ use gpui::{
 use hoomate_core::board::StateMark;
 use hoomate_core::choices::WHO_DECIDES;
 use hoomate_core::feed::{self, Line, LineKind, SentFile, TaskCard};
+use hoomate_core::health;
+use hoomate_core::needs;
 use hoomate_core::places::PlaceId;
 use hoomate_core::reorganise::Node;
 use hoomate_core::{Workspace, artefacts, context, sidebar, when};
 use hoomate_protocol::{AskMode, ClientMessage};
 
 use super::parts::{Look, emoji, fs, icon, key_cap, state_mark, strong};
-use super::{Alone, Composer, Hoomate, Pane, Side, View, key};
+use super::{Alone, Composer, Hoomate, Pane, Side, View, key, own_host};
 use crate::chrome;
-use crate::device::zpx;
+use crate::device::{DeviceSettings, zpx};
 use crate::theme::mix;
 
 /// The width of a page and of a feed, and of the Artefacts place.
@@ -56,6 +58,44 @@ impl Hoomate {
         self.reply.update(cx, |f, cx| f.set_placeholder(hint, cx));
     }
 
+    /// The first thing the system still has to allow and that stops something.
+    fn need_line(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let t = self.theme;
+        if self.offline() {
+            return None;
+        }
+        let list = needs::desktop(&self.ws, &self.machine);
+        let skipped = cx.global::<DeviceSettings>().skipped.clone();
+        let (need, words) = needs::warning(&list, &skipped)?;
+        let (about, skip) = (need.about.clone(), need.about.clone());
+        Some(
+            div()
+                .flex_none()
+                .px(zpx(16.))
+                .py(zpx(6.))
+                .flex()
+                .items_center()
+                .gap(zpx(10.))
+                .bg(t.surface)
+                .text_size(fs(12.))
+                .text_color(t.amber)
+                .child(div().flex_1().min_w_0().child(words.to_string()))
+                .when_some(need.fix, |d, fix| {
+                    d.child(self.button(
+                        "need-fix",
+                        fix.label(),
+                        Look::Plain,
+                        None,
+                        cx,
+                        move |this, _, _| this.fix_need(&about, fix),
+                    ))
+                })
+                .child(self.button("need-skip", "Not now", Look::Plain, None, cx, {
+                    move |this, _, cx| this.skip_need(&skip, cx)
+                })),
+        )
+    }
+
     pub(super) fn render_main(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let main = div()
@@ -67,6 +107,33 @@ impl Hoomate {
             .bg(t.bg)
             .child(self.main_band(cx))
             .when(self.offline(), |d| {
+                let trouble = self.trouble();
+                d.child(
+                    div()
+                        .flex_none()
+                        .px(zpx(16.))
+                        .py(zpx(6.))
+                        .flex()
+                        .items_center()
+                        .gap(zpx(12.))
+                        .bg(t.surface)
+                        .text_size(fs(12.))
+                        .text_color(t.muted)
+                        .child(div().min_w_0().child(trouble.words))
+                        .when(trouble.again, |d| {
+                            d.child(self.button(
+                                "start-host",
+                                "Try again",
+                                Look::Plain,
+                                None,
+                                cx,
+                                |_, _, _| own_host::start(),
+                            ))
+                        }),
+                )
+            })
+            .when_some(self.need_line(cx), |d, line| d.child(line))
+            .when_some(health::hoocode_trouble(&self.ws), |d, why| {
                 d.child(
                     div()
                         .flex_none()
@@ -74,8 +141,8 @@ impl Hoomate {
                         .py(zpx(6.))
                         .bg(t.surface)
                         .text_size(fs(12.))
-                        .text_color(t.muted)
-                        .child(hoomate_core::words::OFFLINE),
+                        .text_color(t.amber)
+                        .child(why),
                 )
             });
         match &self.view {
@@ -506,8 +573,10 @@ impl Hoomate {
                 };
                 div().flex().child(block).into_any_element()
             }
-            LineKind::Thinking => div()
+            LineKind::Thinking { moving, words } => div()
                 .flex()
+                .items_center()
+                .gap(zpx(9.))
                 .child(
                     div()
                         .px(zpx(13.))
@@ -517,11 +586,19 @@ impl Hoomate {
                         .bg(t.surface)
                         .flex()
                         .gap(zpx(4.))
-                        .children(
-                            [0.35, 0.6, 0.85]
-                                .map(|a| div().size(zpx(5.)).rounded_full().bg(t.muted.opacity(a))),
-                        ),
+                        .children([0.35, 0.6, 0.85].map(|a| {
+                            let a = if *moving { a } else { 0.3 };
+                            div().size(zpx(5.)).rounded_full().bg(t.muted.opacity(a))
+                        })),
                 )
+                .when(!words.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(fs(12.))
+                            .text_color(t.muted)
+                            .child(words.clone()),
+                    )
+                })
                 .into_any_element(),
             LineKind::Task { card } => self.task_card(channel, card, cx),
             LineKind::Schedule {
@@ -745,7 +822,10 @@ impl Hoomate {
                 .child(self.with_menu(el, node, cx))
                 .into_any_element();
         }
-        if matches!(c.mark, StateMark::Working | StateMark::InLine) {
+        if matches!(
+            c.mark,
+            StateMark::Working | StateMark::Stuck | StateMark::InLine
+        ) {
             let el = div()
                 .id(id("task-card"))
                 .mt(zpx(3.))
@@ -763,7 +843,7 @@ impl Hoomate {
                 .text_size(fs(13.5))
                 .cursor_pointer()
                 .hover(|s| s.bg(t.hover))
-                .child(self.task_ring(c.progress, c.mark))
+                .child(self.task_ring(c.progress, c.live.as_ref()))
                 .child(
                     div()
                         .flex_1()

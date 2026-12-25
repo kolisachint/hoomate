@@ -179,6 +179,15 @@ final class Store {
         read(HostVersions(host: "", hoocode: "")) { $0.hostVersions() }
     }
 
+    /// How the laptop, hoocode and the agents are, a line each.
+    var health: [HealthRow] { read([]) { $0.health() } }
+
+    /// What the phone itself needs, then what the laptop does.
+    var needs: [NeedRow] { read([]) { $0.needs() } }
+
+    /// Why no agent can work although the laptop answers.
+    var laptopTrouble: String? { read(nil) { $0.laptopTrouble() } }
+
     /// Home, top down; nil before the app is paired.
     var home: HomePage? {
         read(nil) { $0.home(morningFrom: morningHour < 0 ? nil : UInt8(clamping: morningHour)) }

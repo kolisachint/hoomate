@@ -52,7 +52,7 @@ Each release on the [Releases page](https://github.com/kolisachint/hoomate/relea
 **Mac.** Unzip, move `Hoomate.app` to Applications. The app is signed ad hoc, not notarized, so
 macOS blocks the first open: right-click it and choose Open, or run
 `xattr -dr com.apple.quarantine /Applications/Hoomate.app`. The CLI is at
-`/Applications/Hoomate.app/Contents/MacOS/hoomate`; link it into your PATH to run `hoomate host`.
+`/Applications/Hoomate.app/Contents/MacOS/hoomate`; link it into your PATH to use it in a terminal.
 
 **Linux.** Unpack, put `hoomate` and `hoomate-desktop` in your PATH, and copy the archive's `share/`
 into `~/.local/share` to have hoomate and its icon in your launcher.
@@ -75,10 +75,28 @@ fontconfig and xkbcommon headers, see `LINUX_DEPS` in `.github/workflows/ci.yml`
 cargo build --release --bin hoomate --bin hoomate-desktop
 ```
 
-On the laptop that stays on, with [hoocode](https://github.com/kolisachint/hoocode) 1.0.12 or newer installed:
+On the laptop that stays on, with [hoocode](https://github.com/kolisachint/hoocode) 1.0.12 or newer
+installed, open the desktop app and press **Run it on this Mac** (or **this computer**). hoomate then runs
+in the background: it comes back after a restart, a crash and an update, and closing the window leaves
+it running. The app starts it again when it is down, and says why when it can't. Without the app,
+`hoomate service start` does the same, `hoomate service` says how it stands, and `hoomate service
+remove` ends it. A Mac that is paired with another machine starts no host of its own.
+
+**What it asks for.** Nothing at launch. Settings › Permissions lists what your system still has to allow,
+each with one button:
+
+| System | |
+|---|---|
+| Mac | the switch under App Background Activity, notifications, and a folder in Desktop, Documents, Downloads, iCloud Drive or another disk once a channel works there |
+| Linux | staying after you sign out, notifications, and a folder that the system refuses |
+| iPhone | Local Network, only when it is paired over the same Wi-Fi. It says what the Mac needs; only the Mac can allow it |
+
+A task that needs a folder which isn't allowed waits, says so, and goes on by itself once it is. The
+downloads are signed ad hoc, so after an update macOS may ask for the folders once more.
+
+In a terminal:
 
 ```bash
-hoomate host                                  # keep it running; `hoomate service` prints a launchd or systemd unit
 hoomate channel add "Personal/Garden plan"    # a channel under a group (made when missing)
 hoomate ask --channel "Garden plan" "Plan a small vegetable garden for the spring"
 hoomate chat "What grows well next to tomatoes?"
@@ -88,8 +106,9 @@ hoomate tree                                  # or `hoomate watch`
 
 The desktop app on the same laptop finds the host by itself. For another device, run
 `hoomate pair` and paste the line it prints (`hoomate://host:7466?token=…`) into the app. The
-host listens on loopback by default: to reach it from the phone, set `"listen"` in
-`~/.hoomate/config.json` to the laptop's Tailscale address. `hoomate pair --rotate` makes a new
+host always answers on the laptop itself: to reach it from the phone too, set `"listen"` in
+`~/.hoomate/config.json` to the laptop's Tailscale address. It doesn't matter whether Tailscale is up when
+the host starts. `hoomate pair --rotate` makes a new
 token; devices paired with the old one are refused.
 
 Try it without hoocode: `hoomate host --demo` runs a scripted worker, and

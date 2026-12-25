@@ -13,6 +13,7 @@ use hoomate_engine::{Engine, EngineEvent};
 use hoomate_protocol::{ClientMessage, HostMessage, ModelChoice, PROTOCOL_VERSION, frame};
 
 use crate::coordinator::{EngineCmd, Host};
+use crate::service::Newer;
 
 /// What the core thread handles, one at a time.
 pub enum Input {
@@ -26,6 +27,13 @@ pub enum Input {
     /// hoocode's models, from the engine thread.
     /// The models hoocode offers, and the hoocode version it reported.
     Models(Vec<ModelChoice>, String),
+    /// Whether a place that the system guards opens.
+    Tried {
+        place: String,
+        allowed: bool,
+    },
+    /// Why hoocode can't start, or `None` when it did.
+    Trouble(Option<String>),
     /// A client opened a document: the answer goes to that client only.
     OpenDocument {
         channel_id: String,
@@ -48,13 +56,15 @@ pub enum Input {
         /// have become unanswerable (internal to the host, never on the wire).
         ask_id: Option<String>,
     },
-    /// Ends the core thread (tests, and Ctrl-C in the CLI).
+    /// Ends the core thread, and the host with it.
     Quit,
 }
 
 /// How the host is reached.
 pub struct Listen {
-    /// `ip:port`; port 0 picks one.
+    /// `ip:port`; port 0 picks one. The host answers on this machine's own address with that port
+    /// whatever the `ip` is, so its apps need no network. Another `ip` (Tailscale's) is for the
+    /// other devices, and is taken again and again until it is there.
     pub addr: String,
     /// The pairing secret clients must send.
     pub token: String,
@@ -71,9 +81,12 @@ pub struct Workers {
     pub engine: MakeEngine,
     pub cmds: Receiver<EngineCmd>,
     pub events: Receiver<EngineEvent>,
+    /// The program of a host that a service starts again: once a newer one is in its place and no
+    /// agent works, [`run`] returns.
+    pub newer: Option<Newer>,
 }
 
-/// Runs the host until the listener fails. `ready` gets the bound address.
+/// Runs the host until it is asked to end. `ready` gets the address on this machine.
 pub fn run(
     host: Host,
     listen: Listen,
@@ -89,36 +102,130 @@ pub fn run(
         engine,
         cmds: engine_rx,
         events,
+        newer,
     } = workers;
-    let listener = TcpListener::bind(&listen)
-        .map_err(|e| io::Error::new(e.kind(), format!("could not listen on {listen}: {e}")))?;
+    let (own, other) = addresses(&listen);
+    let listener = bind(&own)?;
+    let other = other.map(|addr| (bind(&addr), addr));
     ready(listener.local_addr()?);
     let (tx, rx) = mpsc::channel::<Input>();
     spawn_engine(engine, engine_rx, tx.clone())?;
     pump_events(events, tx.clone())?;
     let core = thread::Builder::new()
         .name("hoomate-core".into())
-        .spawn(move || core(host, rx, name))?;
-    for stream in listener.incoming() {
-        if core.is_finished() {
-            break;
+        .spawn(move || core(host, rx, name, newer))?;
+    {
+        let (tx, token) = (tx.clone(), token.clone());
+        thread::Builder::new()
+            .name("hoomate-listen".into())
+            .spawn(move || {
+                accept(&listener, &token, &tx);
+                // Nobody can reach a host that can't listen: end it, and its service starts it.
+                let _ = tx.send(Input::Quit);
+            })?;
+    }
+    if let Some((bound, addr)) = other {
+        thread::Builder::new()
+            .name("hoomate-listen-other".into())
+            .spawn(move || accept_when_there(bound, &addr, &token, &tx))?;
+    } else {
+        drop(tx);
+    }
+    core.join()
+        .map_err(|_| io::Error::other("hoomate stopped by a mistake of its own"))
+}
+
+fn bind(addr: &str) -> io::Result<TcpListener> {
+    TcpListener::bind(addr).map_err(|e| {
+        let why = match e.kind() {
+            io::ErrorKind::AddrInUse => format!(
+                "An older hoomate that was started by hand, or another program, already uses {addr}. Close it, and hoomate starts by itself"
+            ),
+            _ => format!("could not listen on {addr}: {e}"),
+        };
+        io::Error::new(e.kind(), why)
+    })
+}
+
+/// Whether another program holds an address of the host. Ask before the state is opened: a host from
+/// before the lock (`service::only_one`) may run here, and it may hold only the other address. Two
+/// hosts would write over each other's state.
+pub fn nobody_else(listen: &str) -> io::Result<()> {
+    let (own, other) = addresses(listen);
+    for addr in std::iter::once(own).chain(other) {
+        match bind(&addr) {
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse => return Err(e),
+            _ => {}
         }
-        match stream {
-            Ok(s) => {
-                let (tx, token) = (tx.clone(), token.clone());
+    }
+    Ok(())
+}
+
+/// The address on this machine, and the one for the other devices when that isn't the same.
+fn addresses(listen: &str) -> (String, Option<String>) {
+    let own = crate::config::on_this_machine(listen);
+    let ip = listen.rsplit_once(':').map_or(listen, |(ip, _)| ip);
+    match ip {
+        // Every address, this machine's own too.
+        "0.0.0.0" | "[::]" => (listen.to_string(), None),
+        "127.0.0.1" | "localhost" => (own, None),
+        _ => (own, Some(listen.to_string())),
+    }
+}
+
+/// How often the host looks whether the address for the other devices is there.
+const LOOK_AGAIN: Duration = Duration::from_secs(5);
+
+/// Takes connections on an address that may not be there yet: Tailscale starts after the host, or
+/// not at all.
+fn accept_when_there(
+    mut bound: io::Result<TcpListener>,
+    addr: &str,
+    token: &str,
+    core: &Sender<Input>,
+) {
+    let mut said = false;
+    loop {
+        match bound {
+            Ok(listener) => {
+                log(&format!("other devices reach it on {addr}"));
+                said = false;
+                accept(&listener, token, core);
+            }
+            Err(e) if !said => {
+                said = true;
+                log(&format!("{e}; other devices can't reach it until then"));
+            }
+            Err(_) => {}
+        }
+        thread::sleep(LOOK_AGAIN);
+        bound = TcpListener::bind(addr);
+    }
+}
+
+/// Takes connections until the listener fails.
+fn accept(listener: &TcpListener, token: &str, core: &Sender<Input>) {
+    let mut failed = 0;
+    while failed < 10 {
+        match listener.accept() {
+            Ok((s, peer)) => {
+                failed = 0;
+                let (tx, token) = (core.clone(), token.to_string());
                 let _ = thread::Builder::new()
                     .name("hoomate-conn".into())
                     .spawn(move || {
-                        let peer = s.peer_addr().map(|a| a.to_string()).unwrap_or_default();
                         if let Err(e) = serve(s, &token, &tx) {
                             log(&format!("{peer}: {e}"));
                         }
                     });
             }
-            Err(e) => log(&format!("accept: {e}")),
+            Err(e) => {
+                failed += 1;
+                log(&format!("accept: {e}"));
+                thread::sleep(Duration::from_millis(200));
+            }
         }
     }
-    Ok(())
 }
 
 pub fn log(line: &str) {
@@ -129,7 +236,7 @@ pub fn log(line: &str) {
 const TICK: Duration = Duration::from_secs(20);
 
 /// How often an engine thread looks for idle sessions to close when no command comes.
-const IDLE_CHECK: Duration = Duration::from_secs(60);
+const IDLE_CHECK: Duration = Duration::from_secs(20);
 
 /// Hands each engine command to the thread of its folder. Engine calls block: hoocode can take a
 /// minute to start in a folder, or wait there for a permission that macOS asks for. A thread per
@@ -153,6 +260,17 @@ fn spawn_engine(
                         lanes.retain(|_, l| l.send(EngineCmd::IdleAfter(*d)).is_ok());
                         continue;
                     }
+                    // It can wait for the person's answer on the screen, so it has its own thread.
+                    EngineCmd::TryFolder { folder, place } => {
+                        let (folder, place, out) = (folder.clone(), place.clone(), out.clone());
+                        let _ = thread::Builder::new()
+                            .name("hoomate-try-folder".into())
+                            .spawn(move || {
+                                let allowed = crate::coordinator::access::opens(&folder);
+                                let _ = out.send(Input::Tried { place, allowed });
+                            });
+                        continue;
+                    }
                     EngineCmd::ListModels { folder } => folder.clone(),
                     EngineCmd::Turn(brief) => folders
                         .entry(brief.task_id.clone())
@@ -163,6 +281,7 @@ fn spawn_engine(
                     EngineCmd::Answer { task_id, .. }
                     | EngineCmd::AnswerText { task_id, .. }
                     | EngineCmd::ToolResult { task_id, .. }
+                    | EngineCmd::Check { task_id }
                     | EngineCmd::Stop { task_id } => {
                         folders.get(task_id).cloned().unwrap_or_default()
                     }
@@ -195,6 +314,7 @@ fn spawn_lane(
     thread::Builder::new()
         .name("hoomate-engine".into())
         .spawn(move || {
+            let mut trouble = None;
             loop {
                 let cmd = match cmds.recv_timeout(IDLE_CHECK) {
                     Ok(cmd) => cmd,
@@ -242,6 +362,12 @@ fn spawn_lane(
                         let r = engine.stop(&task_id);
                         (task_id, r, None)
                     }
+                    EngineCmd::Check { task_id } => {
+                        engine.check(&task_id);
+                        continue;
+                    }
+                    // Done before it gets here.
+                    EngineCmd::TryFolder { .. } => continue,
                     EngineCmd::IdleAfter(idle) => {
                         engine.set_idle_after(idle);
                         continue;
@@ -249,9 +375,12 @@ fn spawn_lane(
                     EngineCmd::ListModels { folder } => {
                         let models = engine.models(&folder);
                         let version = engine.hoocode_version().unwrap_or_default();
-                        if out.send(Input::Models(models, version)).is_err() {
+                        if out.send(Input::Models(models, version)).is_err()
+                            || out.send(Input::Trouble(engine.trouble())).is_err()
+                        {
                             return;
                         }
+                        trouble = engine.trouble();
                         continue;
                     }
                 };
@@ -265,6 +394,10 @@ fn spawn_lane(
                         .is_err()
                 {
                     return;
+                }
+                if engine.trouble() != trouble {
+                    trouble = engine.trouble();
+                    let _ = out.send(Input::Trouble(trouble.clone()));
                 }
                 engine.close_idle();
             }
@@ -286,7 +419,7 @@ fn pump_events(events: Receiver<EngineEvent>, out: Sender<Input>) -> io::Result<
         .map(|_| ())
 }
 
-fn core(mut host: Host, rx: Receiver<Input>, name: String) {
+fn core(mut host: Host, rx: Receiver<Input>, name: String, mut newer: Option<Newer>) {
     let mut clients: Vec<Sender<HostMessage>> = Vec::new();
     if let Err(e) = host.store.save() {
         log(&format!("could not save: {e}"));
@@ -300,6 +433,10 @@ fn core(mut host: Host, rx: Receiver<Input>, name: String) {
             ticked = Some(Instant::now());
             host.tick();
             flush(&mut host, &mut clients);
+            if newer.as_mut().is_some_and(Newer::is_there) && host.at_rest() {
+                log("a newer version is in place: starting again");
+                break;
+            }
         }
         let input = match rx.recv_timeout(TICK) {
             Ok(input) => input,
@@ -331,6 +468,8 @@ fn core(mut host: Host, rx: Receiver<Input>, name: String) {
                 host.set_models(models);
                 host.set_hoocode_version(&version);
             }
+            Input::Tried { place, allowed } => host.place_tried(&place, allowed),
+            Input::Trouble(why) => host.set_hoocode_trouble(why),
             Input::OpenDocument {
                 channel_id,
                 path,
@@ -415,6 +554,14 @@ fn open_document(host: &Host, channel_id: String, path: String, out: Sender<Host
         });
         return;
     };
+    if let Some(reason) = host.folder_refused(&folder) {
+        let _ = out.send(HostMessage::DocumentRefused {
+            channel_id,
+            path,
+            reason,
+        });
+        return;
+    }
     let _ = thread::Builder::new()
         .name("hoomate-document".into())
         .spawn(move || {
@@ -451,7 +598,8 @@ fn page_file(
     (page, file, part): (String, String, Option<u64>),
     out: Sender<HostMessage>,
 ) {
-    let there = locate(host, channel_id, &page);
+    let there =
+        locate(host, channel_id, &page).filter(|(folder, _)| host.folder_refused(folder).is_none());
     let refused = out.clone();
     let spawned = thread::Builder::new()
         .name("hoomate-page-file".into())
@@ -636,6 +784,20 @@ mod tests {
             Ok(())
         }
         fn forget(&mut self, _: &str) {}
+    }
+
+    #[test]
+    fn an_older_host_on_the_other_address_is_seen() {
+        // 127.0.0.2 stands for the Tailscale address: another address of this machine.
+        let Ok(old) = TcpListener::bind("127.0.0.2:0") else {
+            return; // Only Linux has it.
+        };
+        let addr = old.local_addr().unwrap().to_string();
+        assert!(nobody_else(&addr).unwrap_err().to_string().contains(&addr));
+        drop(old);
+        assert!(nobody_else(&addr).is_ok());
+        // One that isn't there yet stops nothing.
+        assert!(nobody_else(&addr.replace("127.0.0.2", "192.0.2.1")).is_ok());
     }
 
     #[test]

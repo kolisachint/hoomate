@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: hoomate looks after itself (2026-12-25)
+- **Run it on this Mac**: the first page of the desktop app sets hoomate up in the background. It comes back
+  after a restart, a crash and an update; the app starts it when it is down and says why when it can't.
+  Closing the window leaves it running. An app that is paired with another machine starts nothing.
+- **The app on the laptop needs no Tailscale.** The host always answers on the machine itself, and takes
+  up its other address when that is there. Before, it ended when Tailscale was not up yet.
+- `hoomate service start`, `remove` and `print`; `hoomate service` alone says how it stands. A service file
+  you made by hand is kept beside the new one.
+- **Settings › Workstation** says whether hoomate, hoocode and the agents are well.
+
+### Added: how a task really is (2026-12-25)
+- **Working, Quiet, May be stuck, Needs you, Not connected**, with what the agent does, since when, and
+  about how long it takes. The host decides, so every device says the same, and only real work moves.
+- **Check** and **Retry this step** beside Stop.
+- Alerts only when you are needed or something may be stuck. "Done" is off unless you turn it on.
+
+### Added: permissions while you are there (2026-12-25)
+- **Settings › Permissions**, and a short step in the first setup: what this Mac, this computer or this iPhone
+  has to allow, each with one button. Nothing is asked at launch.
+- **A task that needs a folder waits for you**, says which one, and goes on by itself once it is allowed. On a
+  Mac no agent starts in Desktop, Documents, Downloads, iCloud Drive or on another disk before you press
+  Allow. The iPhone says what the Mac needs. An agent that looks into another such folder on its own can
+  still make macOS ask.
+
+### Fixed: long steps are left alone (2026-12-25)
+- A step was stopped after 10 minutes without news, and a message from you ended a running command
+  after 2. Neither happens now.
+- When hoocode crashes, its commands no longer run on, and your next message works at once.
+
 ### Added: take artefacts with you, and videos (2026-12-25)
 - **Save a copy** and **Share** for every artefact: buttons on the open one, and lines in its menu. The
   Mac has its save panel and its own Share menu; the iPhone has the Files app and the share sheet.

@@ -28,6 +28,10 @@ fn wait_for(client: &Client, what: &str, f: impl Fn(&Workspace) -> bool) -> Work
 }
 
 fn start_host(token: &str) -> std::net::SocketAddr {
+    start_host_on("127.0.0.1:0", token)
+}
+
+fn start_host_on(listen: &str, token: &str) -> std::net::SocketAddr {
     let (cmd_tx, cmd_rx) = mpsc::channel();
     let (ev_tx, ev_rx) = mpsc::channel();
     let mut host = Host::new(
@@ -40,12 +44,12 @@ fn start_host(token: &str) -> std::net::SocketAddr {
     let engine: MakeEngine =
         Box::new(move || Box::new(ScriptedEngine::new(ev_tx.clone(), Duration::from_millis(5))));
     let (addr_tx, addr_rx) = mpsc::channel();
-    let token = token.to_string();
+    let (listen, token) = (listen.to_string(), token.to_string());
     std::thread::spawn(move || {
         run(
             host,
             Listen {
-                addr: "127.0.0.1:0".into(),
+                addr: listen,
                 token,
                 name: "test laptop".into(),
             },
@@ -53,6 +57,7 @@ fn start_host(token: &str) -> std::net::SocketAddr {
                 engine,
                 cmds: cmd_rx,
                 events: ev_rx,
+                newer: None,
             },
             |a| addr_tx.send(a).unwrap(),
         )
@@ -502,4 +507,18 @@ fn artefacts_are_there_without_the_laptop() {
     client.stop();
     drop(rx);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The host was set to listen on the laptop's Tailscale address and ended when Tailscale was off.
+#[test]
+fn this_machine_needs_no_tailscale() {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    // An address this machine doesn't have.
+    let addr = start_host_on(&format!("203.0.113.7:{port}"), "secret");
+    assert_eq!(addr.to_string(), format!("127.0.0.1:{port}"));
+    let pairing = Pairing::parse(&format!("hoomate://{addr}?token=secret")).unwrap();
+    let client = Client::start(pairing, "test", Box::new(|_| {}));
+    wait_for(&client, "the welcome", |ws| ws.home().is_some());
 }

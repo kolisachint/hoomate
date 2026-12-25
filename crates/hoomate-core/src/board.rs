@@ -2,11 +2,12 @@
 //! which results are new, what the agents do, what runs next, and what was decided.
 
 use hoomate_protocol::{
-    Ask, AskKind, Author, ItemKind, Message, Millis, OptionStyle, Place, Rule, Schedule, Task,
-    TaskState,
+    Ask, AskKind, Author, ItemKind, Message, Millis, OptionStyle, Place, Pulse, Rule, Schedule,
+    Task, TaskState,
 };
 
 use crate::artefacts::{self, ArtefactRow, ago};
+use crate::live::{self, Alive, Live};
 use crate::when::{self, Zone};
 use crate::words::{channel_name, count_of};
 use crate::{Workspace, feed, waits};
@@ -16,6 +17,8 @@ use crate::{Workspace, feed, waits};
 pub enum StateMark {
     /// A ring with how far it is.
     Working,
+    /// The host finds nothing it does: the person looks.
+    Stuck,
     /// A clock: it waits for a free place.
     InLine,
     NeedsYou,
@@ -31,6 +34,9 @@ pub fn mark(t: &Task) -> StateMark {
     }
     match t.state {
         TaskState::Working if t.queued => StateMark::InLine,
+        TaskState::Working if t.work.as_ref().is_some_and(|w| w.pulse == Pulse::Stuck) => {
+            StateMark::Stuck
+        }
         TaskState::Working => StateMark::Working,
         TaskState::NeedsYou => StateMark::NeedsYou,
         TaskState::Stopped => StateMark::Stopped,
@@ -42,6 +48,7 @@ pub fn mark(t: &Task) -> StateMark {
 pub fn mark_emoji(m: StateMark) -> &'static str {
     match m {
         StateMark::Working | StateMark::InLine => "🔄",
+        StateMark::Stuck => "⚠️",
         StateMark::NeedsYou => "🙋",
         StateMark::Stopped => "⏸️",
         StateMark::New | StateMark::Finished => "✅",
@@ -83,7 +90,10 @@ pub struct Turn {
     pub age: String,
 }
 
-pub fn choices(a: &Ask) -> Vec<Choice> {
+pub fn choices(ws: &Workspace, a: &Ask) -> Vec<Choice> {
+    if let Some(place) = a.needs_place() {
+        return crate::needs::folder_choices(ws, place);
+    }
     a.options
         .iter()
         .map(|o| Choice {
@@ -131,6 +141,16 @@ pub fn line(ws: &Workspace, t: &Task) -> String {
             .map(|(words, _)| words)
             .unwrap_or_else(|| current_step(t)),
         TaskState::Working => current_step(t),
+    }
+}
+
+/// [`line`] in a list, where it is all there is: an agent that says nothing says so here.
+pub fn line_now(ws: &Workspace, t: &Task, now: Millis) -> String {
+    match live::live(ws, t, now) {
+        Some(l) if l.alive != Alive::Working => format!("{}. {}", l.word, l.words),
+        // No plan, so the step it does is all there is to say.
+        Some(l) if t.steps.is_empty() && t.session.is_some() => l.words,
+        _ => line(ws, t),
     }
 }
 
@@ -224,14 +244,33 @@ pub fn turn(ws: &Workspace, t: &Task, now: Millis) -> Option<Turn> {
         channel_emoji: emoji_of(ws, &t.channel_id),
         task_id: Some(t.id.clone()),
         title: t.title.clone(),
-        question: line(ws, t),
-        detail: ask.map(|a| a.detail.clone()).unwrap_or_default(),
+        question: match ask {
+            Some(a) => question(a),
+            None => line(ws, t),
+        },
+        detail: ask.map(detail).unwrap_or_default(),
         ask_id: ask.map(|a| a.id.clone()),
-        choices: ask.map(choices).unwrap_or_default(),
+        choices: ask.map(|a| choices(ws, a)).unwrap_or_default(),
         approval: ask.is_some_and(|a| a.kind == AskKind::Approval),
         stopped: t.state == TaskState::Stopped,
         age: crate::time::ago(t.updated_at, now),
     })
+}
+
+/// Work that waits for a folder says at once what to do: a phone has no button for it.
+fn question(a: &Ask) -> String {
+    match a.needs_place() {
+        Some(_) => format!("{}. {}", a.question.trim_end_matches('.'), a.detail),
+        None => a.question.clone(),
+    }
+}
+
+/// What Show details opens.
+fn detail(a: &Ask) -> String {
+    match a.needs_place() {
+        Some(_) => String::new(),
+        None => a.detail.clone(),
+    }
 }
 
 /// The channel agent's own question.
@@ -255,10 +294,10 @@ pub fn channel_turn(ws: &Workspace, channel_id: &str, now: Millis) -> Option<Tur
         channel_emoji: emoji_of(ws, &c.id),
         task_id: None,
         title: c.name.clone(),
-        question: ask.question.clone(),
-        detail: ask.detail.clone(),
+        question: question(ask),
+        detail: detail(ask),
         ask_id: Some(ask.id.clone()),
-        choices: choices(ask),
+        choices: choices(ws, ask),
         approval: ask.kind == AskKind::Approval,
         stopped: false,
         age: crate::time::ago(at, now),
@@ -365,20 +404,23 @@ pub struct WorkRow {
     pub progress: Progress,
     pub in_line: bool,
     pub channel_emoji: String,
+    /// How its agent is; `None` in line.
+    pub live: Option<Live>,
 }
 
 /// The tasks at work, in one channel or in all: the running ones first, then those in line.
-pub fn working(ws: &Workspace, channel_id: Option<&str>) -> Vec<WorkRow> {
+pub fn working(ws: &Workspace, channel_id: Option<&str>, now: Millis) -> Vec<WorkRow> {
     let mut list = working_tasks(ws, channel_id);
     list.sort_by(|a, b| (a.queued, a.created_at, &a.id).cmp(&(b.queued, b.created_at, &b.id)));
     list.into_iter()
         .map(|t| WorkRow {
             task_id: t.id.clone(),
             title: t.title.clone(),
-            step: line(ws, t),
+            step: line_now(ws, t, now),
             progress: Progress::of(t),
             in_line: t.queued,
             channel_emoji: emoji_of(ws, &t.channel_id),
+            live: live::live(ws, t, now),
         })
         .collect()
 }
@@ -412,8 +454,24 @@ pub fn running(ws: &Workspace) -> usize {
     working_tasks(ws, None).iter().filter(|t| !t.queued).count()
 }
 
+/// How many tasks wait for a free place.
+pub fn in_line(ws: &Workspace) -> usize {
+    working_tasks(ws, None).iter().filter(|t| t.queued).count()
+}
+
+/// Whether any agent does something right now: then, and only then, the ring turns.
+pub fn is_moving(ws: &Workspace, now: Millis) -> bool {
+    working_tasks(ws, None)
+        .iter()
+        .filter_map(|t| live::live(ws, t, now))
+        .any(|l| l.alive == Alive::Working)
+}
+
 /// "2 agents are working, 1 in line, 1 waits for you."
 pub fn now_line(ws: &Workspace) -> String {
+    if ws.away.is_some() {
+        return "Your laptop can't be reached, so this is how it was.".into();
+    }
     let all = working_tasks(ws, None).len();
     let run = running(ws);
     let mut parts = Vec::new();
@@ -439,7 +497,14 @@ pub fn now_line(ws: &Workspace) -> String {
 
 /// The two lines beside the Now button: "2 agents working", "Next: tomorrow, 7:00 AM".
 pub fn now_button(ws: &Workspace, now: Millis, zone: &Zone) -> (String, String) {
+    let stuck = ws
+        .tasks()
+        .iter()
+        .filter(|t| !t.closed && t.work.as_ref().is_some_and(|w| w.pulse == Pulse::Stuck))
+        .count();
     let first = match running(ws) {
+        _ if ws.away.is_some() => "Not connected".to_string(),
+        _ if stuck > 0 => format!("{} may be stuck", count_of(stuck, "agent", "agents")),
         0 => "All quiet".to_string(),
         n => format!("{} working", count_of(n, "agent", "agents")),
     };
@@ -452,6 +517,9 @@ pub fn now_button(ws: &Workspace, now: Millis, zone: &Zone) -> (String, String) 
 
 /// The line under Home's greeting.
 pub fn home_line(ws: &Workspace) -> String {
+    if ws.away.is_some() {
+        return "Your laptop can't be reached, so this is how it was.".into();
+    }
     let mut parts = Vec::new();
     match ws.needs_you() {
         0 => {}
@@ -907,7 +975,7 @@ mod tests {
         let mut q = task("q", "hoomate", TaskState::Working, 1);
         q.queued = true;
         put(&mut ws, q);
-        let w = working(&ws, None);
+        let w = working(&ws, None, 0);
         assert_eq!(
             (w[0].step.as_str(), w[0].progress.short()),
             ("Write", "1/2".into())

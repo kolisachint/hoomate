@@ -10,11 +10,14 @@ use hoomate_core::board::StateMark;
 use hoomate_core::context::{self, ContextRow};
 use hoomate_core::document::{DocState, is_markdown};
 use hoomate_core::feed::{self, LineKind, Mark, StepRow, TaskPage};
+use hoomate_core::live::{Alive, Live};
 use hoomate_core::reorganise::Node;
 use hoomate_core::words::channel_name;
 use hoomate_protocol::{ClientMessage, ContextKind};
 
-use super::parts::{Look, fs, heading, icon, list, quiet, state_mark, strong, tag, tag_of};
+use super::parts::{
+    Look, alive_color, fs, heading, icon, list, quiet, state_mark, strong, tag, tag_of,
+};
 use super::place_view::part;
 use super::{Alone, Full, Hoomate, Pane, Side, View, Viewer, key};
 use crate::chrome;
@@ -232,9 +235,13 @@ impl Hoomate {
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(match p.mark {
-                                StateMark::NeedsYou => t.amber,
+                                StateMark::NeedsYou | StateMark::Stuck => t.amber,
                                 StateMark::Stopped => t.red,
-                                StateMark::Working | StateMark::InLine => t.accent,
+                                StateMark::Working => p
+                                    .live
+                                    .as_ref()
+                                    .map_or(t.accent, |l| alive_color(t, l.alive)),
+                                StateMark::InLine => t.accent,
                                 _ => t.muted,
                             })
                             .child(p.word.clone()),
@@ -318,6 +325,61 @@ impl Hoomate {
         body
     }
 
+    /// How the agent is: what it does or why it is quiet, how long it runs, and what the person can
+    /// do about one that says nothing.
+    fn live_lines(&self, p: &TaskPage, l: &Live, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let (check, retry) = (p.task_id.clone(), p.task_id.clone());
+        div()
+            .mt(zpx(9.))
+            .flex()
+            .flex_col()
+            .gap(zpx(2.))
+            .text_size(fs(12.5))
+            .text_color(t.muted)
+            .child(
+                div()
+                    .when(l.alive == Alive::Stuck, |d| d.text_color(t.amber))
+                    // The line under the title says "May be stuck" already.
+                    .child(l.words.clone()),
+            )
+            .when(!l.time.is_empty(), |d| {
+                d.child(div().text_color(t.faint).child(l.time.clone()))
+            })
+            .when(l.ask, |d| {
+                d.child(
+                    div()
+                        .mt(zpx(8.))
+                        .flex()
+                        .gap(zpx(8.))
+                        .child(self.button(
+                            "check",
+                            "Check",
+                            Look::Plain,
+                            None,
+                            cx,
+                            move |this, _, _| {
+                                this.ask_host(ClientMessage::Check {
+                                    task_id: check.clone(),
+                                })
+                            },
+                        ))
+                        .child(self.button(
+                            "retry",
+                            "Retry this step",
+                            Look::Plain,
+                            None,
+                            cx,
+                            move |this, _, _| {
+                                this.ask_host(ClientMessage::Resume {
+                                    task_id: retry.clone(),
+                                })
+                            },
+                        )),
+                )
+            })
+    }
+
     /// What matters now: the question, the stop, the result, or the step it is on.
     fn task_now(&self, p: &TaskPage, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
@@ -354,7 +416,10 @@ impl Hoomate {
                 )))
                 .into_any_element();
         }
-        if !matches!(p.mark, StateMark::Working | StateMark::InLine) {
+        if !matches!(
+            p.mark,
+            StateMark::Working | StateMark::Stuck | StateMark::InLine
+        ) {
             return div()
                 .mt(zpx(12.))
                 .child(self.rich_text("result", &p.channel_id, &p.line, cx))
@@ -370,7 +435,7 @@ impl Hoomate {
                     .flex()
                     .items_center()
                     .gap(zpx(10.))
-                    .child(self.task_ring(p.progress, p.mark))
+                    .child(self.task_ring(p.progress, p.live.as_ref()))
                     .child(
                         div()
                             .flex_1()
@@ -392,6 +457,7 @@ impl Hoomate {
                         },
                     )),
             )
+            .when_some(p.live.as_ref(), |d, l| d.child(self.live_lines(p, l, cx)))
             .when(!p.activity.is_empty(), |d| {
                 d.when(open, |d| {
                     d.child(

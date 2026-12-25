@@ -201,7 +201,7 @@ pub fn channel_line(ws: &Workspace, channel_id: &str) -> String {
         1 => parts.push("1 needs you".to_string()),
         n => parts.push(format!("{n} need you")),
     }
-    match board::working(ws, Some(channel_id)).len() {
+    match board::working(ws, Some(channel_id), 0).len() {
         0 => {}
         n => parts.push(format!("{n} working")),
     }

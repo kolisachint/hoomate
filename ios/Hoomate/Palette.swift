@@ -52,9 +52,19 @@ enum Palette {
     static func color(_ mark: StateMark) -> Color {
         switch mark {
         case .working, .inLine, .new: accent
-        case .needsYou: amberLine
+        case .needsYou, .stuck: amberLine
         case .stopped: red
         case .finished: faint
+        }
+    }
+
+    /// How a running agent is. Only one that does something has the bright color.
+    static func color(_ alive: Alive) -> Color {
+        switch alive {
+        case .working: accent
+        case .quiet: muted
+        case .stuck: amber
+        case .away: faint
         }
     }
 }

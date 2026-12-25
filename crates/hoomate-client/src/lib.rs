@@ -190,7 +190,9 @@ impl Client {
         listener: Listener,
     ) -> Client {
         let keep = folder.map(|f| Keep::new(f, &pairing));
-        let seen = keep.as_ref().and_then(Keep::workspace).unwrap_or_default();
+        let mut seen = keep.as_ref().and_then(Keep::workspace).unwrap_or_default();
+        // How it was when this device last heard of it.
+        seen.away = Some(keep.as_ref().and_then(Keep::seen_at).unwrap_or_default());
         let shared = Arc::new(Shared {
             pairing,
             client_name: client_name.into(),
@@ -535,7 +537,19 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
 fn set_status(s: &Shared, status: Status) {
+    if !status.is_connected() {
+        let away = &mut lock(&s.workspace).away;
+        if away.is_none() {
+            *away = Some(now_ms());
+        }
+    }
     let changed = {
         let mut cur = lock(&s.status);
         let changed = *cur != status;
@@ -639,7 +653,10 @@ fn connect(addr: &str) -> io::Result<TcpStream> {
 }
 
 fn session(s: &Shared) -> io::Result<Ended> {
-    let stream = connect(&s.pairing.addr)?;
+    let stream = connect(&s.pairing.addr).or_else(|e| match &s.pairing.also {
+        Some(addr) => connect(addr),
+        None => Err(e),
+    })?;
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(PING_EVERY))?;
     let mut writer = stream.try_clone()?;
@@ -843,6 +860,7 @@ mod tests {
         let pairing = Pairing {
             addr,
             token: "test".into(),
+            also: None,
         };
         (Client::start(pairing, "test", listener), rx)
     }

@@ -65,8 +65,18 @@ pub enum ClientMessage {
     Stop {
         task_id: String,
     },
-    /// Go on with a stopped task in the same session.
+    /// Go on with a stopped task in the same session. A task that runs (it looks stuck) stops its
+    /// step first.
     Resume {
+        task_id: String,
+    },
+    /// Try to open a place that the laptop's system guards. macOS may ask the person there, so only
+    /// an app on that laptop sends it, on their press.
+    AllowFolder {
+        place: String,
+    },
+    /// Ask hoocode now how a running task is; the answer comes as its [`crate::Work`].
+    Check {
         task_id: String,
     },
     /// Start a stopped task over in a new session, from its first brief.

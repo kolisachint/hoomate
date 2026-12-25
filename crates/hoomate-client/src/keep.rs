@@ -55,6 +55,14 @@ impl Keep {
         Some(Workspace::from_snapshot(seen.rev, seen.snapshot))
     }
 
+    /// When the workspace was last saved.
+    pub fn seen_at(&self) -> Option<i64> {
+        let at = fs::metadata(self.dir.join("workspace.json")).ok()?;
+        let at = at.modified().ok()?;
+        let at = at.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some(at.as_millis() as i64)
+    }
+
     pub fn save_workspace(&self, ws: &Workspace) -> io::Result<()> {
         let seen = Seen {
             rev: ws.rev,

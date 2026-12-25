@@ -178,6 +178,9 @@ mod tests {
                 name: "laptop".into(),
                 host_version: String::new(),
                 hoocode_version: String::new(),
+                hoocode_trouble: String::new(),
+                mac: false,
+                folders: Vec::new(),
             },
         });
         s.commit(Change::Group {

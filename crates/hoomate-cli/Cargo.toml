@@ -17,6 +17,7 @@ hoomate-core.workspace = true
 hoomate-engine.workspace = true
 hoomate-host.workspace = true
 hoomate-protocol.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

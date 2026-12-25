@@ -32,9 +32,10 @@ pub enum Shows {
 
 /// The Settings pages, in order: id, emoji, name and where each shows. The ids are the ones the
 /// apps' UI tests use.
-pub const SECTIONS: [(&str, &str, &str, Shows); 9] = [
+pub const SECTIONS: [(&str, &str, &str, Shows); 10] = [
     ("general", "⚙️", "General", Shows::Both),
     ("workstation", "🖥️", "Workstation", Shows::Both),
+    ("permissions", "🔐", "Permissions", Shows::Both),
     ("channels", "🗂️", "Channels", Shows::Both),
     ("agents", "🤖", "Agents", Shows::Both),
     ("approvals", "🛡️", "Approvals", Shows::Both),

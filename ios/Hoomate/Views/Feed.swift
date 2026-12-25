@@ -135,8 +135,13 @@ struct FeedRow: View {
             you(text, to, files)
         case .say(let text, let questionId, let pinned, let artefacts, let turn):
             say(text, questionId, pinned, artefacts, turn)
-        case .thinking:
-            Thinking()
+        case .thinking(let moving, let words):
+            HStack(spacing: 9) {
+                Thinking(moving: moving)
+                if !words.isEmpty {
+                    Text(words).font(.footnote).foregroundStyle(Palette.muted)
+                }
+            }
         case .task(let card):
             TaskCardView(card: card, reply: reply)
         case .schedule(let id, let title, let detail):
@@ -310,8 +315,9 @@ struct Bubble: ViewModifier {
     }
 }
 
-/// Three dots while the agent works out an answer.
+/// Three dots while the agent works out an answer. They move only while it does something.
 private struct Thinking: View {
+    let moving: Bool
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var on = false
 
@@ -321,16 +327,16 @@ private struct Thinking: View {
                 Circle()
                     .fill(Palette.muted)
                     .frame(width: 6, height: 6)
-                    .opacity(on ? 1 : 0.35)
+                    .opacity(on && moving ? 1 : 0.35)
                     .animation(
-                        still ? nil : Animation.easeInOut(duration: 0.6).repeatForever().delay(Double(i) * 0.18),
-                        value: on)
+                        still || !moving ? nil : Animation.easeInOut(duration: 0.6).repeatForever().delay(Double(i) * 0.18),
+                        value: on && moving)
             }
         }
         .modifier(Bubble(mine: false))
         .onAppear { on = !still }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Working on it")
+        .accessibilityLabel(moving ? "Working on it" : "Waiting for an answer")
     }
 }
 
@@ -368,7 +374,7 @@ struct TaskCardView: View {
         Group {
             if let turn = card.turn {
                 waits(turn)
-            } else if card.mark == .working || card.mark == .inLine {
+            } else if card.mark == .working || card.mark == .stuck || card.mark == .inLine {
                 works
             } else {
                 done
@@ -410,7 +416,7 @@ struct TaskCardView: View {
                 if card.mark == .inLine {
                     Image(systemName: "clock").foregroundStyle(Palette.faint).frame(width: 21)
                 } else {
-                    ProgressRing(part: card.progress.part)
+                    ProgressRing(part: card.progress.part, color: Palette.color(card.live?.alive ?? .working))
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     if !card.title.isEmpty {

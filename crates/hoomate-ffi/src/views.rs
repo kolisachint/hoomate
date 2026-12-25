@@ -9,6 +9,7 @@ use hoomate_core::board::{
 };
 use hoomate_core::context::{CheckpointRow, ContextPage, ContextRow};
 use hoomate_core::feed::{SentFile, StepRow, TaskCard, TaskPage};
+use hoomate_core::live::{Alive, Live};
 use hoomate_core::places::PlaceId;
 use hoomate_core::sidebar::{ChannelRow, ChatRow, GroupRow};
 use hoomate_core::{ask, board, feed, reorganise, rich};
@@ -42,6 +43,7 @@ pub enum PlaceId {
 #[uniffi::remote(Enum)]
 pub enum StateMark {
     Working,
+    Stuck,
     InLine,
     NeedsYou,
     Stopped,
@@ -88,6 +90,23 @@ pub struct Fresh {
     pub detail: String,
 }
 
+#[uniffi::remote(Enum)]
+pub enum Alive {
+    Working,
+    Quiet,
+    Stuck,
+    Away,
+}
+
+#[uniffi::remote(Record)]
+pub struct Live {
+    pub alive: Alive,
+    pub word: String,
+    pub words: String,
+    pub time: String,
+    pub ask: bool,
+}
+
 #[uniffi::remote(Record)]
 pub struct WorkRow {
     pub task_id: String,
@@ -96,6 +115,7 @@ pub struct WorkRow {
     pub progress: StepProgress,
     pub in_line: bool,
     pub channel_emoji: String,
+    pub live: Option<Live>,
 }
 
 #[uniffi::remote(Record)]
@@ -190,6 +210,7 @@ pub struct TaskCard {
     pub mark: StateMark,
     pub line: String,
     pub progress: StepProgress,
+    pub live: Option<Live>,
     pub turn: Option<Turn>,
     pub artefacts: Vec<ArtefactRow>,
     pub pinned: bool,
@@ -212,7 +233,10 @@ pub enum FeedKind {
         artefacts: Vec<ArtefactRow>,
         turn: Option<Turn>,
     },
-    Thinking,
+    Thinking {
+        moving: bool,
+        words: String,
+    },
     Task {
         card: TaskCard,
     },
@@ -272,6 +296,7 @@ pub struct TaskPage {
     pub dropped: bool,
     pub line: String,
     pub progress: StepProgress,
+    pub live: Option<Live>,
     pub artefacts: Vec<ArtefactRow>,
     pub activity: Vec<String>,
     pub steps: Vec<StepRow>,
@@ -416,6 +441,7 @@ pub enum MenuAction {
     MakeChannel,
     Stop,
     Resume,
+    Check,
     Restart,
     Repeat,
     CopySession,

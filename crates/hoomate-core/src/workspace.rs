@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use hoomate_protocol::{
-    Artefact, Ask, AskKind, Change, Channel, Group, Message, ModelChoice, Place, Schedule,
-    Settings, Snapshot, Task, TaskState, Workstation,
+    Artefact, Ask, Change, Channel, Group, Message, ModelChoice, Place, Schedule, Settings,
+    Snapshot, Task, TaskState, Workstation,
 };
 
 /// A change came out of order: the client missed one and must ask for a fresh snapshot
@@ -36,6 +36,12 @@ pub struct Workspace {
     pub models: Vec<ModelChoice>,
     pub artefacts: Vec<Artefact>,
     pub schedules: Vec<Schedule>,
+    /// The laptop can't be reached: when it was last heard. What is here is how it was then, and an
+    /// app says so. The client sets it; it never goes on the wire.
+    pub away: Option<hoomate_protocol::Millis>,
+    /// This app runs on the laptop itself, so its buttons can answer for what only the person at
+    /// the laptop can allow. The desktop app sets it; it never goes on the wire.
+    pub at_laptop: bool,
 }
 
 impl Workspace {
@@ -73,6 +79,8 @@ impl Workspace {
             models: s.models,
             artefacts: s.artefacts,
             schedules: s.schedules,
+            away: None,
+            at_laptop: false,
         };
         ws.sort_tasks();
         ws
@@ -292,7 +300,7 @@ impl Workspace {
         task_id: Option<&str>,
         text: &str,
     ) -> Option<String> {
-        let approval = |a: &Option<Ask>| a.as_ref().is_some_and(|a| a.kind == AskKind::Approval);
+        let approval = |a: &Option<Ask>| a.as_ref().is_some_and(Ask::only_buttons);
         let who = match task_id {
             Some(t) => self.task(t).filter(|t| approval(&t.ask))?.title.clone(),
             None => {
@@ -398,6 +406,8 @@ pub(crate) mod tests {
 
     pub fn task(id: &str, channel: &str, state: TaskState, at: i64) -> Task {
         Task {
+            work: None,
+            took: None,
             id: id.into(),
             channel_id: channel.into(),
             title: format!("Task {id}"),
@@ -442,6 +452,9 @@ pub(crate) mod tests {
                     name: "MacBook".into(),
                     host_version: String::new(),
                     hoocode_version: String::new(),
+                    hoocode_trouble: String::new(),
+                    mac: false,
+                    folders: Vec::new(),
                 }),
                 groups: vec![
                     Group {

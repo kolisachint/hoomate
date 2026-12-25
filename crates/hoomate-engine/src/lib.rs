@@ -18,6 +18,7 @@
 
 pub mod appserver;
 pub mod hoocode;
+mod procs;
 pub mod scripted;
 
 use hoomate_protocol::{Ask, SessionRef};
@@ -35,8 +36,15 @@ pub enum EngineEvent {
     /// A step the worker took: a command run, files changed. It goes to the task's activity,
     /// never to its checklist.
     Did { task_id: String, text: String },
-    /// What the engine itself says about a session, in plain words: it started a silent turn
-    /// over, it could not reopen a session, hoocode reported an error. The person sees it
+    /// A step began, in the words [`EngineEvent::Did`] ends it with. Empty: the agent thinks or
+    /// writes again.
+    Doing { task_id: String, text: String },
+    /// A sign of life that says nothing else. Not more than one in a while.
+    Heard { task_id: String },
+    /// What came of asking hoocode about a running turn (see [`Engine::check`]).
+    Checked { task_id: String, alive: Alive },
+    /// What the engine itself says about a session, in plain words: it could not reopen a
+    /// session, hoocode reported an error. The person sees it
     /// whatever Settings › Agents › Show says, unlike [`EngineEvent::Did`].
     Note { task_id: String, text: String },
     /// The worker's own plan, whole: its to-do list in plain words, as it stands now. It
@@ -70,6 +78,13 @@ pub enum EngineEvent {
         tool: String,
         arguments: serde_json::Value,
     },
+    /// The turn's folder can't be opened: the system refuses it. `ran`: the turn was at work, and it
+    /// was stopped.
+    NoAccess {
+        task_id: String,
+        folder: String,
+        ran: bool,
+    },
     /// The ask was settled some other way (timed out, answered elsewhere).
     AskSettled { task_id: String, ask_id: String },
     /// The worker finished its turn: `Ok` when it completed, `Err(reason)` when it failed or was
@@ -78,6 +93,19 @@ pub enum EngineEvent {
         task_id: String,
         result: Result<(), String>,
     },
+}
+
+/// How a running turn is, when asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Alive {
+    /// hoocode runs it, and its command uses the computer.
+    Busy,
+    /// hoocode runs it.
+    Runs,
+    /// hoocode answers, and says that nothing runs.
+    Idle,
+    /// hoocode doesn't answer.
+    Silent,
 }
 
 /// Why an engine call failed, in plain words for the task's thread.
@@ -121,6 +149,8 @@ pub struct TaskBrief {
     /// Model, effort and approvals from Settings (the channel's own, else the host's). They
     /// apply when the session starts or reopens.
     pub settings: hoomate_protocol::Resolved,
+    /// Stop the running step and go on with this text instead of waiting for the step to end.
+    pub instead: bool,
 }
 
 /// The conversation key of a channel's coordinator.
@@ -165,8 +195,11 @@ pub trait Engine: Send {
     fn stop(&mut self, task_id: &str) -> Result<(), EngineError>;
     /// Lets go of a conversation's session: the next `send` without `resume` starts a new one.
     fn forget(&mut self, task_id: &str);
-    /// Closes sessions that have sat idle for a while, to free memory and processes. The next
-    /// `send` with `resume` reopens one. Called now and then, and after each command.
+    /// Asks hoocode how a running turn is; the answer comes as [`EngineEvent::Checked`].
+    fn check(&mut self, _task_id: &str) {}
+    /// Closes sessions that have sat idle for a while, to free memory and processes, and looks at
+    /// the turns that say nothing ([`Engine::check`]). The next `send` with `resume` reopens a
+    /// session. Called now and then, and after each command.
     fn close_idle(&mut self) {}
     /// How long a session may sit idle before [`Engine::close_idle`] closes it (Settings >
     /// Agents).
@@ -178,6 +211,10 @@ pub trait Engine: Send {
     }
     /// The version of hoocode last started, such as "1.0.14". `None` before the first start.
     fn hoocode_version(&self) -> Option<String> {
+        None
+    }
+    /// Why hoocode could not start the last time, in one sentence; `None` when it did.
+    fn trouble(&self) -> Option<String> {
         None
     }
 }
