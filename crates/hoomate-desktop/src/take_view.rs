@@ -69,7 +69,7 @@ impl Hoomate {
                 .background_executor()
                 .spawn(async move {
                     let from = get()?;
-                    std::fs::copy(from, &to).map_err(|e| format!("It could not be saved: {e}"))?;
+                    copy_to(&from, &to).map_err(|e| format!("It could not be saved: {e}"))?;
                     Ok::<_, String>(to)
                 })
                 .await;
@@ -114,6 +114,14 @@ fn tell(this: &WeakEntity<Hoomate>, cx: &mut AsyncApp, words: String) {
     });
 }
 
+/// Copies a file, and leaves it alone when it is told to save it over itself: a copy would empty it.
+fn copy_to(from: &Path, to: &Path) -> std::io::Result<()> {
+    if to.exists() && from.canonicalize()? == to.canonicalize()? {
+        return Ok(());
+    }
+    std::fs::copy(from, to).map(|_| ())
+}
+
 /// The person's Downloads folder, else their home.
 fn downloads() -> PathBuf {
     let home = std::env::var_os("HOME")
@@ -140,7 +148,7 @@ fn free_name(folder: &Path, name: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::free_name;
+    use super::{copy_to, free_name};
 
     #[test]
     fn a_saved_copy_takes_nobody_elses_place() {
@@ -149,6 +157,10 @@ mod tests {
         assert_eq!(free_name(&dir, "a.md"), dir.join("a.md"));
         std::fs::write(dir.join("a.md"), "").unwrap();
         assert_eq!(free_name(&dir, "a.md"), dir.join("a 2.md"));
+        // Saved over itself, it keeps what it says.
+        std::fs::write(dir.join("a.md"), "words").unwrap();
+        copy_to(&dir.join("a.md"), &dir.join("a.md")).unwrap();
+        assert_eq!(std::fs::read(dir.join("a.md")).unwrap(), b"words");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
