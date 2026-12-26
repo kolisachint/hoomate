@@ -3123,7 +3123,7 @@ dependencies = [
  "hoomate-client",
  "hoomate-core",
  "hoomate-protocol",
- "inkuno-logic",
+ "inkuno-logic 0.0.1 (git+https://github.com/kolisachint/inkuno?tag=v0.1.16)",
  "inkuno-markdown",
  "inkuno-ui",
  "inkuno-view",
@@ -3433,7 +3433,7 @@ version = "0.0.1"
 source = "git+https://github.com/kolisachint/inkuno?tag=v0.1.12#3df8ca3c82f52647f952f140658cac85cd09ad11"
 dependencies = [
  "inkuno-figures",
- "inkuno-logic",
+ "inkuno-logic 0.0.1 (git+https://github.com/kolisachint/inkuno?tag=v0.1.12)",
  "uniffi",
 ]
 
@@ -3458,12 +3458,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "inkuno-logic"
+version = "0.0.1"
+source = "git+https://github.com/kolisachint/inkuno?tag=v0.1.16#e00df98d9f844d4eca2dc028d3662019d9a060b1"
+dependencies = [
+ "regex",
+ "serde_json",
+ "unicode-width",
+]
+
+[[package]]
 name = "inkuno-markdown"
 version = "0.0.1"
 source = "git+https://github.com/kolisachint/inkuno?tag=v0.1.12#3df8ca3c82f52647f952f140658cac85cd09ad11"
 dependencies = [
  "gpui",
- "inkuno-logic",
+ "inkuno-logic 0.0.1 (git+https://github.com/kolisachint/inkuno?tag=v0.1.12)",
  "inkuno-platform",
  "inkuno-ui",
  "resvg",
@@ -3476,7 +3486,7 @@ version = "0.0.1"
 source = "git+https://github.com/kolisachint/inkuno?tag=v0.1.12#3df8ca3c82f52647f952f140658cac85cd09ad11"
 dependencies = [
  "flate2",
- "inkuno-logic",
+ "inkuno-logic 0.0.1 (git+https://github.com/kolisachint/inkuno?tag=v0.1.12)",
  "libc",
  "notify",
  "objc",
@@ -3491,7 +3501,7 @@ source = "git+https://github.com/kolisachint/inkuno?tag=v0.1.12#3df8ca3c82f52647
 dependencies = [
  "gpui",
  "inkuno-figures",
- "inkuno-logic",
+ "inkuno-logic 0.0.1 (git+https://github.com/kolisachint/inkuno?tag=v0.1.12)",
  "inkuno-platform",
  "resvg",
  "serde_json",
@@ -6470,7 +6480,7 @@ version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c2499c2d826531388872b2268718aed907a39bd785ab0dcfe57fab26283f92e"
 dependencies = [
- "skrifa 0.44.0",
+ "skrifa 0.40.0",
  "yazi",
  "zeno",
 ]
