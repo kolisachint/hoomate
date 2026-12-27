@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed: a document with many formulas or diagrams no longer freezes the iPhone app (2026-12-27)
+- With more than 64 of them the viewer drew the same ones again and again, until iOS closed the app. The fix
+  is in Inkuno's viewer, now at v0.1.18 (was v0.1.12).
+
 ### Added: hoomate looks after itself (2026-12-25)
 - **Run it on this Mac**: the first page of the desktop app sets hoomate up in the background. It comes back
   after a restart, a crash and an update; the app starts it when it is down and says why when it can't.
