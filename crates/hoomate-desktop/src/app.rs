@@ -1890,18 +1890,35 @@ impl Hoomate {
                     .flex_col()
                     .gap(zpx(12.))
                     .child(gpui::img(chrome::BRAND_TILE).size(zpx(64.)))
-                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(t.text).child("Welcome to hoomate"))
-                    .child(small(format!("Your agents run on one computer that stays on. If that is {machine}, hoomate keeps running here when you close this window.")))
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text)
+                            .child("Welcome to hoomate"),
+                    )
+                    .child(small(
+                        "Your agents run on one computer that stays on.".into(),
+                    ))
                     .map(|d| {
                         if starting {
                             return d.child(small(trouble.words.clone()));
                         }
                         d.when(self.setting_up, |d| {
-                            d.child(div().text_sm().text_color(t.red).child(trouble.words.clone()))
+                            d.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(t.red)
+                                    .child(trouble.words.clone()),
+                            )
                         })
                         .child(div().flex().child(self.button(
                             "run-here",
-                            if self.setting_up { "Try again".to_string() } else { format!("Run it on {machine}") },
+                            if self.setting_up {
+                                "Try again".to_string()
+                            } else {
+                                format!("Run it on {machine}")
+                            },
                             Look::Main,
                             None,
                             cx,
@@ -1909,7 +1926,7 @@ impl Hoomate {
                         )))
                     })
                     .child(div().mt(zpx(14.)).h(px(1.)).bg(t.border))
-                    .child(small("Or paste the pairing line of the computer it runs on.".into()))
+                    .child(small("Or pair with the computer it runs on.".into()))
                     .child(
                         div()
                             .flex()
@@ -1925,8 +1942,17 @@ impl Hoomate {
                             .text_color(t.text)
                             .child(self.pair_field.clone()),
                     )
-                    .when_some(self.pair_error.clone(), |d, e| d.child(div().text_sm().text_color(t.red).child(e)))
-                    .child(div().flex().child(self.button("pair", "Pair", Look::Plain, None, cx, |this, window, cx| this.pair(window, cx)))),
+                    .when_some(self.pair_error.clone(), |d, e| {
+                        d.child(div().text_sm().text_color(t.red).child(e))
+                    })
+                    .child(div().flex().child(self.button(
+                        "pair",
+                        "Pair",
+                        Look::Plain,
+                        None,
+                        cx,
+                        |this, window, cx| this.pair(window, cx),
+                    ))),
             )
     }
 }

@@ -50,7 +50,7 @@ impl Hoomate {
         }
     }
 
-    fn hello(&self, title: impl Into<SharedString>, line: impl Into<SharedString>) -> Div {
+    fn hello(&self, title: impl Into<SharedString>, line: String) -> Div {
         let t = self.theme;
         div()
             .mt(zpx(4.))
@@ -62,13 +62,15 @@ impl Hoomate {
                     .font_weight(FontWeight::BOLD)
                     .child(title.into()),
             )
-            .child(
-                div()
-                    .mt(zpx(5.))
-                    .text_size(fs(14.))
-                    .text_color(t.muted)
-                    .child(line.into()),
-            )
+            .when(!line.is_empty(), |d| {
+                d.child(
+                    div()
+                        .mt(zpx(5.))
+                        .text_size(fs(14.))
+                        .text_color(t.muted)
+                        .child(line),
+                )
+            })
     }
 
     // ---- Home -------------------------------------------------------------------------------
@@ -236,7 +238,20 @@ impl Hoomate {
                 .cursor_pointer()
                 .hover(|s| s.bg(t.hover))
                 .child(state_mark(t, mark, self.emoji_on(cx), 13.))
-                .child(strong(turn.question.clone()).flex_1())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(strong(turn.question.clone()))
+                        // Which task asks: "OK to change notes.md?" alone doesn't say.
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(fs(12.5))
+                                .text_color(t.muted)
+                                .child(turn.title.clone()),
+                        ),
+                )
                 .child(emoji(&turn.channel_emoji, 13.))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.card = Some(key.clone());
@@ -445,12 +460,8 @@ impl Hoomate {
         let mut page = div()
             .flex()
             .flex_col()
-            .child(self.hello(
-                "Chat",
-                "Ask, or have something written. For work, use a channel.",
-            ))
             .child(if rows.is_empty() {
-                quiet(t, "No chats yet. Write below to start one.")
+                quiet(t, "No chats yet.")
             } else {
                 list(t, rows)
             })

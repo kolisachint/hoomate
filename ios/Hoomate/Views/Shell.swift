@@ -485,9 +485,14 @@ private struct NowButton: View {
                 } else {
                     Circle().stroke(Palette.border, lineWidth: 3).frame(width: 34, height: 34)
                 }
-                Text("\(running)")
-                    .font(.system(size: 14, weight: .bold).monospacedDigit())
-                    .foregroundStyle(running > 0 ? Palette.text : Palette.faint)
+                // Nothing works: no "0" that asks what it counts.
+                if running > 0 {
+                    Text("\(running)")
+                        .font(.system(size: 14, weight: .bold).monospacedDigit())
+                        .foregroundStyle(Palette.text)
+                } else {
+                    Image(systemName: "bolt.fill").font(.system(size: 13)).foregroundStyle(Palette.faint)
+                }
             }
             .frame(width: 62, height: 62)
             .floating(Circle())

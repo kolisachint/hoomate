@@ -18,7 +18,7 @@ struct ChannelView: View {
                 .framed(.channel(channelId)) {
                     MessageBox(
                         to: channel.chat ? .chat(channelId) : .channel(channelId),
-                        hint: "Message \(channel.name)", replyTo: $replyTo)
+                        hint: channel.chat ? "Message" : "Message \(channel.name)", replyTo: $replyTo)
                 }
                 .channelLinks(channelId, store: store, nav: nav)
         } else {
@@ -27,7 +27,7 @@ struct ChannelView: View {
                 PageHead(title: store.channel(channelId) == nil ? "Opening…" : "Archived")
                 OfflineLine()
                 if store.channel(channelId) != nil {
-                    QuietLine("It is archived. Settings, Channels brings it back.")
+                    QuietLine("Restore it in Settings › Channels.")
                 }
             }
             .framed(.channel(channelId))
@@ -86,7 +86,10 @@ struct ChannelView: View {
 
     private func head(_ channel: ChannelInfo) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            PageHead(title: channel.name, emoji: channel.emoji, line: channel.description)
+            // A chat's name is its first words, which stand under it, and the bar has it too.
+            if !channel.chat {
+                PageHead(title: channel.name, emoji: channel.emoji, line: channel.description)
+            }
             Button { nav.open(.context(channelId)) } label: {
                 Text(channel.contextLine)
                     .font(.subheadline)

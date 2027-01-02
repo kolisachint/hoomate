@@ -16,7 +16,7 @@ struct PairingView: View {
                 .accessibilityHidden(true)
             Text("Pair with your laptop")
                 .font(.largeTitle.bold())
-            Text("On the laptop, run `hoomate pair` and paste the line it prints. It starts with hoomate://.")
+            Text("Run `hoomate pair` on the laptop and paste its line here.")
                 .foregroundStyle(.secondary)
             TextField("hoomate://host:7466?token=…", text: $line, axis: .vertical)
                 .textInputAutocapitalization(.never)

@@ -544,9 +544,9 @@ pub(crate) fn rows_as_markdown(rows: &[Vec<String>]) -> String {
 /// The words over an empty list.
 pub fn empty(in_channel: bool) -> &'static str {
     if in_channel {
-        "Nothing here yet. What the agent makes in this channel shows here."
+        "Nothing here yet. What the agent makes shows here."
     } else {
-        "Nothing here yet. Ask for something and it shows here."
+        "Nothing here yet. What your agents make shows here."
     }
 }
 

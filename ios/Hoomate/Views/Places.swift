@@ -84,7 +84,10 @@ struct HomeView: View {
         Button { withAnimation(.easeOut(duration: 0.18)) { card = turn.key } } label: {
             HStack(spacing: 9) {
                 MarkView(mark: turn.stopped ? .stopped : .needsYou)
-                Text(turn.question).font(.callout.weight(.medium)).foregroundStyle(Palette.text).lineLimit(1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(turn.question).font(.callout.weight(.medium)).foregroundStyle(Palette.text).lineLimit(1)
+                    Text(turn.title).font(.footnote).foregroundStyle(Palette.muted).lineLimit(1)
+                }
                 Spacer(minLength: 4)
                 Text(turn.channelEmoji)
             }
@@ -132,10 +135,8 @@ struct HomeView: View {
     }
 
     @ViewBuilder private func working(_ home: HomePage) -> some View {
-        PartHead(title: "Working now")
-        if home.working.isEmpty {
-            QuietLine("No agent is working.").rowRoom().cardBack()
-        } else {
+        if !home.working.isEmpty {
+            PartHead(title: "Working now")
             CardList(items: home.working) { WorkLine(row: $0) }
             if home.moreWorking > 0 { QuietLine("\(home.moreWorking) more") }
         }
@@ -189,7 +190,7 @@ struct ChatView: View {
             }
             OfflineLine()
             if chats.isEmpty {
-                QuietLine("No chats yet. Write below to start one.").padding(.top, 8)
+                QuietLine("No chats yet").padding(.top, 8)
             } else {
                 let some = all || chats.count < 8 ? chats : Array(chats.prefix(7))
                 CardList(items: some) { line($0) }.padding(.top, 8)

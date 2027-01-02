@@ -81,7 +81,7 @@ struct TaskView: View {
                 .cardBack(edge: turn.stopped ? Palette.border : Palette.amberLine.opacity(0.55))
         } else if task.dropped {
             VStack(alignment: .leading, spacing: 10) {
-                Text("You dropped this. It can pick up where it stopped.").font(.headline)
+                Text("You dropped this.").font(.headline)
                 Button("Pick it up again") { act(.resume) }.buttonStyle(WideButton(look: .main))
             }
             .padding(14)
@@ -122,9 +122,12 @@ struct TaskView: View {
     /// How its agent is, how long it runs, and what helps with one that says nothing.
     @ViewBuilder private func alive(_ live: Live) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(live.words)
-                .foregroundStyle(live.alive == .stuck ? Palette.amber : Palette.muted)
-                .accessibilityIdentifier("task.live")
+            // Empty when the line above says what it does.
+            if !live.words.isEmpty {
+                Text(live.words)
+                    .foregroundStyle(live.alive == .stuck ? Palette.amber : Palette.muted)
+                    .accessibilityIdentifier("task.live")
+            }
             if !live.time.isEmpty {
                 Text(live.time).foregroundStyle(Palette.faint)
             }
@@ -232,14 +235,14 @@ struct ArtefactView: View {
                     if nav.asking == artefactId {
                         VStack(spacing: 6) {
                             talk(info.channelId)
-                            MessageBox(to: .artefact(artefactId), hint: "Ask, or ask for a change", takesFocus: true)
+                            MessageBox(to: .artefact(artefactId), hint: "Ask about this, or for a change", takesFocus: true)
                         }
                     }
                 }
         } else {
             PageScroll {
                 PageHead(title: "Artefact")
-                QuietLine("It was removed. Undo brings it back.")
+                QuietLine("It was removed.")
             }
             .framed(.artefact(artefactId))
         }

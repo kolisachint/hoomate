@@ -959,6 +959,7 @@ fn scenario(run: &mut Run) {
         });
     run.record("archive and restore an empty group", r, |()| String::new());
     context_and_chats(run, &ch.id, &tid);
+    helpers(run, &g1.id);
     made_things(run, &g1.id);
 
     // ---- no session ids where the person reads ----------------------------------------------
@@ -1388,6 +1389,79 @@ fn made_things(run: &mut Run, group: &str) {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// The ask that needs helpers three levels deep, for the model and for `mock_llm.py`.
+const THREE_DEEP: &str = "three-deep: this tests helpers, so do no part of it yourself and make no \
+files. Start one helper with the Agent tool, in the background. Its whole prompt: \"Start one helper \
+with the Agent tool and wait for it. Its whole prompt: 'Start one helper with the Agent tool and wait \
+for it. Its whole prompt: Name a bird that starts with H, in one word. Then answer with that one \
+word.' Then answer with that one word.\" When the word is back, answer: Bird: and the word.";
+
+/// A task whose helpers have helpers of their own, three levels deep: it says that it works with a
+/// helper while they are at it, and it is Done only when their answer is back.
+fn helpers(run: &mut Run, group: &str) {
+    let r = (|| -> Step<(usize, String, String)> {
+        run.send(ClientMessage::AddChannel {
+            group: String::new(),
+            name: "Birds".into(),
+            folder: None,
+            emoji: String::new(),
+            description: String::new(),
+            group_emoji: String::new(),
+            group_id: Some(group.into()),
+        })?;
+        let channel = run.wait("the channel", |ws| {
+            let c = ws.channels.iter().find(|c| c.name == "Birds")?;
+            Some(c.id.clone())
+        })?;
+        run.send(ClientMessage::Ask {
+            channel_id: channel.clone(),
+            text: THREE_DEEP.into(),
+            task_id: None,
+            mode: AskMode::Task,
+            attachments: Vec::new(),
+        })?;
+        let id = run.wait("the task", |ws| {
+            ws.tasks_in(&channel).next().map(|t| t.id.clone())
+        })?;
+        let said = run.wait("the words that a helper works", |ws| {
+            let t = ws.task(&id)?;
+            let words = hoomate_core::live::live(ws, t, now())?.words;
+            let line = board::line(ws, t);
+            [words, line]
+                .into_iter()
+                .find(|w| w.contains("with a helper"))
+        })?;
+        run.drive_to_done(&id)?;
+        let words = run.client.with_workspace(|ws| {
+            let t = ws.task(&id)?;
+            Some(feed::result_words(ws, t))
+        });
+        let words = words.ok_or("the task is gone")?;
+        if !words.contains("Bird") {
+            return Err(format!("the answer did not come back: {words:?}"));
+        }
+        // hoocode keeps a helper's session in a folder under the one that started it.
+        let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+        let deep = levels(&std::path::Path::new(&home).join(".hoocode/sessions"));
+        if deep < 3 {
+            return Err(format!("the helpers went {deep} levels deep, not 3"));
+        }
+        Ok((deep, said, words))
+    })();
+    run.record("helpers three levels deep", r, |(deep, said, words)| {
+        format!("{deep} levels; while they worked: {said:?}; the result: {words:?}")
+    });
+}
+
+/// How many helpers' folders (`subagents`) lie in each other under `dir`, at most.
+fn levels(dir: &std::path::Path) -> usize {
+    let list = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    list.filter(|e| e.path().is_dir())
+        .map(|e| levels(&e.path()) + usize::from(e.file_name() == "subagents"))
+        .max()
+        .unwrap_or(0)
 }
 
 /// Asks for a case in a chat, or as a task in a channel of its own. The channel, and the task.

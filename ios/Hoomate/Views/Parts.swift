@@ -290,7 +290,8 @@ struct WideButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.callout.weight(.semibold))
-            .multilineTextAlignment(.center)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
             .foregroundStyle(look == .main ? Palette.onAccent : look == .danger ? Palette.red : Palette.text)
             .padding(.horizontal, 14)
             .frame(maxWidth: wide ? .infinity : nil, minHeight: 44)

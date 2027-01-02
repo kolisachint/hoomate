@@ -278,7 +278,7 @@ impl SettingsView {
         let new_channel = field(cx, "New channel name");
         let group_name = field(cx, "Group name");
         let ntfy_server = field(cx, "https://ntfy.sh");
-        let ntfy_topic = field(cx, "Topic (your phone subscribes to it)");
+        let ntfy_topic = field(cx, "Topic");
 
         cx.subscribe_in(&name, window, |this, _, e: &FieldEvent, _, cx| {
             if let FieldEvent::Done = e {
@@ -666,7 +666,7 @@ impl SettingsView {
             s.alerts.ntfy_server = server;
             s.alerts.ntfy_topic = topic;
         });
-        self.notice = Some((true, "iPhone alerts saved.".into()));
+        self.notice = Some((true, "Phone alerts saved.".into()));
     }
 }
 
@@ -1122,15 +1122,15 @@ impl SettingsView {
         let box_ = self
             .group_box()
             .child(self.row(
-                "Channel agent starts tasks without asking",
-                Some("Off: it offers to start a task or just answer first."),
+                "Start tasks without asking",
+                None,
                 self.toggle("start", a.start_without_asking, cx, |this, on, cx| {
                     this.set_settings(cx, |s| s.agents.start_without_asking = on)
                 }),
             ))
             .child(self.row(
                 "Show",
-                Some("Final answer: each turn's last words, no code or commands."),
+                None,
                 self.segments(
                     "post",
                     vec!["Final answer".into(), "Every step".into()],
@@ -1176,32 +1176,48 @@ impl SettingsView {
                     },
                 ),
             ))
-            .child(self.row(
-                "Tasks running at once on this machine",
-                Some("No limit per channel. Tasks waiting on you or stopped free their place; the rest queue."),
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(zpx(6.))
-                    .child(self.button("run-less", "−", false, running > 1, cx, move |this, cx| {
-                        this.set_settings(cx, |s| s.agents.max_running = running - 1)
-                    }))
-                    .child(
-                        div()
-                            .w(zpx(28.))
-                            .text_center()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(self.theme.text)
-                            .child(running.to_string()),
-                    )
-                    .child(self.button("run-more", "+", false, running < 16, cx, move |this, cx| {
-                        this.set_settings(cx, |s| s.agents.max_running = running + 1)
-                    })),
-            ))
+            .child(
+                self.row(
+                    "Tasks at the same time",
+                    Some("The rest wait in line."),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(6.))
+                        .child(self.button(
+                            "run-less",
+                            "−",
+                            false,
+                            running > 1,
+                            cx,
+                            move |this, cx| {
+                                this.set_settings(cx, |s| s.agents.max_running = running - 1)
+                            },
+                        ))
+                        .child(
+                            div()
+                                .w(zpx(28.))
+                                .text_center()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(self.theme.text)
+                                .child(running.to_string()),
+                        )
+                        .child(self.button(
+                            "run-more",
+                            "+",
+                            false,
+                            running < 16,
+                            cx,
+                            move |this, cx| {
+                                this.set_settings(cx, |s| s.agents.max_running = running + 1)
+                            },
+                        )),
+                ),
+            )
             .child(self.row(
                 "Close idle sessions after",
-                Some("A closed session resumes when the task gets a message."),
+                Some("They open again with your next message."),
                 self.segments(
                     "idle",
                     IDLE.iter().map(|(_, l)| l.to_string()).collect(),
@@ -1211,20 +1227,18 @@ impl SettingsView {
                 ),
             ))
             .child(self.row(
-                "A chat archives itself after",
-                Some("Counted from its last message. Pinned chats and channels stay."),
+                "Archive a chat after",
+                Some("Pinned chats stay."),
                 self.segments(
                     "keep-chats",
                     KEEP_CHATS.iter().map(|(_, l)| l.to_string()).collect(),
                     KEEP_CHATS.iter().position(|(k, _)| *k == a.keep_chats),
                     cx,
-                    |this, i, cx| {
-                        this.set_settings(cx, |s| s.agents.keep_chats = KEEP_CHATS[i].0)
-                    },
+                    |this, i, cx| this.set_settings(cx, |s| s.agents.keep_chats = KEEP_CHATS[i].0),
                 ),
             ))
             .child(self.row(
-                "When the laptop was asleep at a schedule's time",
+                "A schedule missed while asleep",
                 None,
                 self.segments(
                     "missed",
@@ -1274,7 +1288,7 @@ impl SettingsView {
             .child(
                 self.group_box()
                     .child(self.row(
-                        "When a task wants to run a command or change files",
+                        "Before commands and file changes",
                         Some(ask_help(ap.ask)),
                         self.segments(
                             "ask",
@@ -1287,29 +1301,25 @@ impl SettingsView {
                     .child(self.row("Always ask before", None, checks))
                     .child(self.row(
                         "File access",
-                        Some("Channel folder only: edits stay in the folder; reading is not limited."),
+                        None,
                         self.segments(
                             "files",
                             FILES.iter().map(|(_, l)| l.to_string()).collect(),
                             FILES.iter().position(|(f, _)| *f == ap.files),
                             cx,
-                            |this, i, cx| {
-                                this.set_settings(cx, |s| s.approvals.files = FILES[i].0)
-                            },
+                            |this, i, cx| this.set_settings(cx, |s| s.approvals.files = FILES[i].0),
                         ),
                     )),
             )
+            .child(self.note("Agents are told to ask before these. hoocode doesn't enforce it."))
             .child(self.note(
-                "The agent is told to ask first before the steps ticked above. hoocode doesn't enforce this.",
-            ))
-            .child(self.note(
-                "File access limits what hoocode's own file edits can change. It does not limit shell commands: a command a task runs can still reach outside the channel folder.",
+                "File access limits edits, not commands: a command can still reach other folders.",
             ))
             .child(
                 div()
                     .text_xs()
                     .text_color(t.muted)
-                    .child("Channels can set their own approvals in Channels › Edit."),
+                    .child("A channel can have its own, in Channels › Edit."),
             )
     }
 
@@ -1342,7 +1352,7 @@ impl SettingsView {
         box_ = box_
             .child(self.row(
                 "Quiet hours",
-                Some("No notifications on this machine in these hours."),
+                None,
                 self.segments(
                     "quiet",
                     QUIET.iter().map(|q| quiet_label(*q)).collect(),
@@ -1351,25 +1361,32 @@ impl SettingsView {
                     |_, i, cx| DeviceSettings::update(cx, |s| s.notify.quiet = QUIET[i]),
                 ),
             ))
-            .child(self.row(
-                "Morning line in Home",
-                Some("From this hour until noon, Home starts with a line on how your tasks stand."),
-                self.segments(
-                    "morning",
-                    mornings
-                        .iter()
-                        .map(|m| m.map(hoomate_protocol::clock).unwrap_or_else(|| "Off".into()))
-                        .collect(),
-                    mornings.iter().position(|m| *m == d.morning),
-                    cx,
-                    move |_, i, cx| DeviceSettings::update(cx, |s| s.notify.morning = mornings[i]),
+            .child(
+                self.row(
+                    "Morning line in Home",
+                    Some("What finished overnight, until noon."),
+                    self.segments(
+                        "morning",
+                        mornings
+                            .iter()
+                            .map(|m| {
+                                m.map(hoomate_protocol::clock)
+                                    .unwrap_or_else(|| "Off".into())
+                            })
+                            .collect(),
+                        mornings.iter().position(|m| *m == d.morning),
+                        cx,
+                        move |_, i, cx| {
+                            DeviceSettings::update(cx, |s| s.notify.morning = mornings[i])
+                        },
+                    ),
                 ),
-            ));
+            );
         let phone = self
             .group_box()
             .child(self.row(
                 "ntfy server",
-                Some("Sent by the host. Needs you only."),
+                Some("Only when something needs you."),
                 self.input(&self.ntfy_server, 260.),
             ))
             .child(self.row("ntfy topic", None, self.input(&self.ntfy_topic, 260.)))
@@ -1386,11 +1403,11 @@ impl SettingsView {
             ))
             .child(self.row(
                 if alerts.is_on() {
-                    "iPhone alerts are on"
+                    "Phone alerts are on"
                 } else {
-                    "iPhone alerts are off"
+                    "Phone alerts are off"
                 },
-                Some("Press Enter in a box, or Save."),
+                None,
                 self.button("save-alerts", "Save", false, true, cx, |this, cx| {
                     this.save_alerts(cx)
                 }),
@@ -1398,7 +1415,7 @@ impl SettingsView {
         div()
             .child(self.heading("On this machine"))
             .child(box_)
-            .child(self.heading("iPhone alerts (ntfy)"))
+            .child(self.heading("Phone alerts (ntfy)"))
             .child(phone)
     }
 
@@ -1440,7 +1457,7 @@ impl SettingsView {
                 ))
                 .child(self.row(
                     "Show tasks in the sidebar",
-                    Some("Off: channels show how many tasks need you."),
+                    None,
                     self.toggle("tree-tasks", d.show_tasks_in_sidebar, cx, |_, on, cx| {
                         DeviceSettings::update(cx, |s| s.show_tasks_in_sidebar = on)
                     }),
@@ -1474,7 +1491,7 @@ impl SettingsView {
         let d = cx.global::<DeviceSettings>().clone();
         div().child(self.group_box().child(self.row(
             "On open, show",
-            Some("Where you were opens the last channel or chat you had open, else Home."),
+            None,
             self.segments(
                 "open-to",
                 OPEN_TO.iter().map(|o| o.to_string()).collect(),
@@ -1511,12 +1528,8 @@ impl SettingsView {
             page = page.child(self.row("Connection", None, info(why)));
         }
         div().child(
-            page.child(self.row(
-                "Version",
-                Some("\"Ask once per task\" needs hoocode 1.0.14 or newer."),
-                info(format!("hoomate {host}")),
-            ))
-            .child(self.row("Data folder", None, info("~/.hoomate".into()))),
+            page.child(self.row("Version", None, info(format!("hoomate {host}"))))
+                .child(self.row("Data folder", None, info("~/.hoomate".into()))),
         )
     }
 
@@ -1737,7 +1750,7 @@ impl SettingsView {
             if self.adding_to.as_deref() == Some(gid.as_str()) {
                 gbox = gbox.child(self.row(
                     "New channel",
-                    Some("It gets its own folder. Press Enter to add it."),
+                    Some("Press Enter to add it."),
                     self.input(&self.new_channel, 240.),
                 ));
             }
@@ -1748,7 +1761,7 @@ impl SettingsView {
                         .py(zpx(9.))
                         .text_sm()
                         .text_color(t.muted)
-                        .child("No channels. A group with none can be archived."),
+                        .child("No channels"),
                 );
             }
             for c in &live {
@@ -1957,7 +1970,7 @@ impl SettingsView {
         }
         main = main.child(self.row(
             "Folder",
-            Some("The channel agent and its tasks work here. A new folder is made if it is missing; press Enter to save."),
+            Some("Agents work here. Press Enter to save."),
             self.input(&self.folder, 320.),
         ));
         let instructions = div()
@@ -1977,16 +1990,31 @@ impl SettingsView {
                             .flex_1()
                             .flex()
                             .flex_col()
-                            .child(div().text_sm().text_color(t.text).child("Standing instructions"))
-                            .child(div().text_xs().text_color(t.muted).child(if self.instructions_path.is_empty() {
-                                "The folder's AGENTS.md: hoocode reads it in every session here.".to_string()
-                            } else {
-                                format!("{} · hoocode reads it in every session here.", self.instructions_path)
-                            })),
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(t.text)
+                                    .child("Standing instructions"),
+                            )
+                            .child(div().text_xs().text_color(t.muted).child(
+                                if self.instructions_path.is_empty() {
+                                    "Agents read these every time (AGENTS.md in the folder)."
+                                        .to_string()
+                                } else {
+                                    format!(
+                                        "{} · hoocode reads it in every session here.",
+                                        self.instructions_path
+                                    )
+                                },
+                            )),
                     )
                     .child(self.button(
                         "save-instructions",
-                        if self.instructions_dirty { "Save" } else { "Saved" },
+                        if self.instructions_dirty {
+                            "Save"
+                        } else {
+                            "Saved"
+                        },
                         false,
                         self.instructions_dirty,
                         cx,
@@ -2064,7 +2092,7 @@ impl SettingsView {
         if let Some(ap) = approvals {
             let (id_1, ap_1) = (id.clone(), ap.clone());
             main = main.child(self.row(
-                "When a task wants to run a command or change files",
+                "Before commands and file changes",
                 Some(ask_help(ap.ask)),
                 self.segments(
                     "ch-ask",
@@ -2081,7 +2109,7 @@ impl SettingsView {
             let (id_2, ap_2) = (id.clone(), ap.clone());
             main = main.child(self.row(
                 "File access",
-                Some("Channel folder only: edits stay in the folder; reading is not limited."),
+                None,
                 self.segments(
                     "ch-files",
                     FILES.iter().map(|(_, l)| l.to_string()).collect(),
@@ -2130,23 +2158,21 @@ impl SettingsView {
                         .max_w(zpx(320.))
                         .text_xs()
                         .text_color(t.muted)
-                        .child("Not started yet. It starts with the first ask in the channel."),
+                        .child("Not started yet"),
                 },
             ),
         );
         page = page.child(main);
         if !c.home {
             let id_x = id.clone();
-            page = page.child(
-                self.group_box().child(self.row(
-                    "Archive channel",
-                    Some("It leaves the sidebar. Its folder, tasks and history are kept; restore it here. A channel with a running task can't be archived."),
-                    self.button("archive", "Archive", true, true, cx, move |this, cx| {
-                        this.edit_channel(&id_x, cx, |c| c.archived = true);
-                        this.channel = None;
-                    }),
-                )),
-            );
+            page = page.child(self.group_box().child(self.row(
+                "Archive channel",
+                Some("Everything is kept, and you can restore it here."),
+                self.button("archive", "Archive", true, true, cx, move |this, cx| {
+                    this.edit_channel(&id_x, cx, |c| c.archived = true);
+                    this.channel = None;
+                }),
+            )));
         }
         page
     }
@@ -2211,9 +2237,7 @@ impl Render for SettingsView {
             Section::Channels | Section::Agents | Section::Approvals
         );
         let body = if host_owned && !self.connected {
-            div().child(self.note(
-                "Not connected to the host. These settings live on the host; connect to change them.",
-            ))
+            div().child(self.note("Not connected, so these can't be changed now."))
         } else {
             match self.section {
                 Section::Channels => self.channels(cx),
@@ -2280,15 +2304,18 @@ impl Render for SettingsView {
                             .child(emoji)
                             .child(name),
                     )
-                    .child(div().mb(zpx(14.)).text_xs().text_color(scope).child(if host_owned {
-                        "Saved on the host: every device you pair sees the same."
-                    } else if self.section == Section::Notifications {
-                        "Notifications are kept on this machine; iPhone alerts are sent by the host."
-                    } else if matches!(self.section, Section::Appearance | Section::General) {
-                        "Kept on this machine."
-                    } else {
-                        ""
-                    }))
+                    .child(
+                        div()
+                            .mb(zpx(14.))
+                            .text_xs()
+                            .text_color(scope)
+                            .children(if host_owned {
+                                Some("The same on all your devices")
+                            } else {
+                                matches!(self.section, Section::Appearance | Section::General)
+                                    .then_some("Only on this computer")
+                            }),
+                    )
                     .children(notice)
                     .child(body),
             )

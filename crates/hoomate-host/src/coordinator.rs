@@ -28,7 +28,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
 use hoomate_core::when::Zone;
-use hoomate_core::{attach, board, context, feed, told};
+use hoomate_core::{attach, board, context, feed, shown, told};
+use hoomate_engine::hoocode::RUN_A_COMMAND;
 use hoomate_engine::{
     ANSWER_ONLY, APPROVE_TASK, ASK_FIRST, DECLINE, EngineEvent, Role, TaskBrief, channel_key,
     channel_of, tools,
@@ -152,9 +153,22 @@ struct Made {
     wrote: Vec<Document>,
 }
 
+/// An approval whose agent gave no reason says what the command would do, where that is known.
+fn in_plain_words(mut ask: Ask) -> Ask {
+    if ask.question == RUN_A_COMMAND
+        && let Some(cmd) = ask.detail.strip_prefix("$ ")
+        && let Some(does) = shown::would_do(cmd.rsplit_once("\nin ").map_or(cmd, |(c, _)| c))
+    {
+        ask.question = format!("OK to {does}?");
+    }
+    ask
+}
+
 /// A task's summary while it waits in line.
 pub const WAITING_IN_LINE: &str = "Queued.";
 const STARTING: &str = "Starting.";
+/// Why a task stopped that ran, or waited for an answer, when the host ended.
+const RESTARTED: &str = "hoomate restarted while this was going on";
 /// What an agent hears when the person stopped the step that looked stuck.
 const RETRY: &str = "The person stopped the step you were on, because it looked stuck. See what it \
 left behind, then go on from there. If the same step may hang again, do it another way.";
@@ -305,9 +319,8 @@ impl Host {
             self.say(
                 Place::Channel(id),
                 Author::Coordinator,
-                "Hi, I'm hoomate. Ask me anything here. I answer small things myself and hand real \
-                 work to a task you can follow. Add a channel for each part of your life or work, \
-                 so each has its own folder and memory. For a quick question, start a chat.",
+                "Hi, I'm hoomate. Ask me for anything. Bigger work becomes a task, and its result \
+                 shows here.",
                 None,
             );
         }
@@ -328,7 +341,7 @@ impl Host {
             self.settle(
                 &Place::Channel(id),
                 None,
-                "The host restarted, so this question was dropped.",
+                "hoomate restarted, so this question was dropped.",
             );
         }
         // Nor does an agent answer now.
@@ -371,11 +384,9 @@ impl Host {
                     t.state = TaskState::Stopped;
                     t.ask = None;
                     t.queued = false;
-                    self.settle_task_item(&t, "The host restarted.");
-                    self.activity(
-                        &t.id,
-                        "The host restarted, so this worker stopped. Reply and it goes on in the same session.",
-                    );
+                    t.failure = Some(RESTARTED.into());
+                    self.settle_task_item(&t, "hoomate restarted.");
+                    self.activity(&t.id, "hoomate restarted, so this stopped.");
                     self.put(t);
                 }
                 _ => {}
@@ -1704,6 +1715,13 @@ impl Host {
         if matches!(e, EngineEvent::Finished { .. }) {
             self.turns_sent.remove(&key);
         }
+        let e = match e {
+            EngineEvent::Asks { task_id, ask } => EngineEvent::Asks {
+                task_id,
+                ask: in_plain_words(ask),
+            },
+            e => e,
+        };
         if let Some(channel) = channel_of(&key) {
             let channel = channel.to_string();
             if !self.hear(&key, &e) {

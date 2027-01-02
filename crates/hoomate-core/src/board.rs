@@ -99,24 +99,43 @@ pub fn choices(ws: &Workspace, a: &Ask) -> Vec<Choice> {
         .map(|o| Choice {
             id: o.id.clone(),
             label: o.label.clone(),
-            detail: String::new(),
+            detail: meaning(a, &o.label).unwrap_or_default(),
             suggested: a.kind != AskKind::Approval && o.style == OptionStyle::Primary,
             danger: o.style == OptionStyle::Danger,
         })
         .collect()
 }
 
+/// What an answer to a question means: the line "Garamond: easy to read" of the ask's detail.
+fn meaning(a: &Ask, label: &str) -> Option<String> {
+    if a.kind == AskKind::Approval {
+        return None;
+    }
+    a.detail
+        .lines()
+        .find_map(|l| l.strip_prefix(label)?.strip_prefix(": "))
+        .map(str::to_string)
+}
+
 /// Why a stopped task stopped.
 pub fn stop_reason(t: &Task) -> String {
     match &t.failure {
         Some(f) => {
-            let mut s = f.trim().trim_end_matches('.').to_string();
+            let mut s = without_status(f.trim()).trim_end_matches('.').to_string();
             if s.is_empty() {
                 s = "It failed".into();
             }
             format!("{s}.")
         }
         None => "You stopped it.".into(),
+    }
+}
+
+/// A provider's error without the number in front: "400 No such model" says "No such model".
+fn without_status(s: &str) -> &str {
+    match s.split_once(' ') {
+        Some((n, rest)) if n.len() == 3 && n.bytes().all(|b| b.is_ascii_digit()) => rest.trim(),
+        _ => s,
     }
 }
 
@@ -265,11 +284,25 @@ fn question(a: &Ask) -> String {
     }
 }
 
-/// What Show details opens.
+/// What Show details opens: the command or the files, or what a question says beside its answers,
+/// which have their own lines under them.
 fn detail(a: &Ask) -> String {
     match a.needs_place() {
         Some(_) => String::new(),
-        None => a.detail.clone(),
+        None if a.kind == AskKind::Approval => a.detail.clone(),
+        None => {
+            let of_an_answer = |l: &str| {
+                a.options.iter().any(|o| {
+                    l.strip_prefix(&o.label)
+                        .is_some_and(|r| r.starts_with(": "))
+                })
+            };
+            a.detail
+                .lines()
+                .filter(|l| !of_an_answer(l))
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
     }
 }
 
@@ -489,13 +522,14 @@ pub fn now_line(ws: &Workspace) -> String {
         n => parts.push(format!("{n} wait for you")),
     }
     if parts.is_empty() {
-        "All quiet. No agent is working.".into()
+        "No agent is working.".into()
     } else {
         format!("{}.", parts.join(", "))
     }
 }
 
-/// The two lines beside the Now button: "2 agents working", "Next: tomorrow, 7:00 AM".
+/// The two lines beside the Now button: "2 agents working", "Next: tomorrow, 7:00 AM". The second
+/// is empty when nothing is scheduled.
 pub fn now_button(ws: &Workspace, now: Millis, zone: &Zone) -> (String, String) {
     let stuck = ws
         .tasks()
@@ -505,40 +539,36 @@ pub fn now_button(ws: &Workspace, now: Millis, zone: &Zone) -> (String, String) 
     let first = match running(ws) {
         _ if ws.away.is_some() => "Not connected".to_string(),
         _ if stuck > 0 => format!("{} may be stuck", count_of(stuck, "agent", "agents")),
+        0 if ws.needs_you() > 0 => "Waiting for you".to_string(),
         0 => "All quiet".to_string(),
         n => format!("{} working", count_of(n, "agent", "agents")),
     };
     let second = match next_schedule(ws) {
         Some(s) => format!("Next: {}", when::moment_in_words(s.next, now, zone)),
-        None => "Nothing scheduled".into(),
+        None => String::new(),
     };
     (first, second)
 }
 
-/// The line under Home's greeting.
+/// Whether the Now button has anything to tell: what works, what may be stuck, or what comes next.
+/// With nothing of that the desktop leaves it out.
+pub fn now_says_something(ws: &Workspace) -> bool {
+    !working_tasks(ws, None).is_empty() || next_schedule(ws).is_some()
+}
+
+/// The line under Home's greeting, when its lists below don't say it: that nothing waits, or how to
+/// begin. Else empty, as when the laptop is away, which the line over the page says.
 pub fn home_line(ws: &Workspace) -> String {
     if ws.away.is_some() {
-        return "Your laptop can't be reached, so this is how it was.".into();
+        return String::new();
     }
-    let mut parts = Vec::new();
-    match ws.needs_you() {
-        0 => {}
-        1 => parts.push("1 thing needs you".to_string()),
-        n => parts.push(format!("{n} things need you")),
+    if ws.tasks().is_empty() && ws.chats().is_empty() {
+        return "Ask for something below to begin.".into();
     }
-    match fresh_tasks(ws).count() {
-        0 => {}
-        n => parts.push(count_of(n, "new result", "new results")),
+    if ws.needs_you() == 0 && fresh_tasks(ws).next().is_none() {
+        return "Nothing needs you.".into();
     }
-    match working_tasks(ws, None).len() {
-        0 => {}
-        n => parts.push(format!("{n} in progress")),
-    }
-    if parts.is_empty() {
-        "All clear. Nothing waits on you.".into()
-    } else {
-        format!("{}.", parts.join(", "))
-    }
+    String::new()
 }
 
 pub fn greeting(hour: u8) -> &'static str {
@@ -735,8 +765,7 @@ pub fn schedule_line(s: &Schedule, now: Millis, zone: &Zone) -> String {
     }
 }
 
-pub const NO_SCHEDULES: &str = "Nothing is scheduled. Write what you want and when, like “every \
-weekday at 7, make a tech digest”.";
+pub const NO_SCHEDULES: &str = "Nothing yet. Try “every weekday at 7, make a tech digest”.";
 
 /// The fields of the schedule form.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -986,15 +1015,57 @@ mod tests {
             "1 agent is working, 1 in line, 2 wait for you."
         );
         assert_eq!(overall(&ws).part(), 0.5);
-        assert_eq!(home_line(&ws), "2 things need you, 2 in progress.");
+        // Home's lists say what waits and what works: the line above them doesn't repeat it.
+        assert_eq!(home_line(&ws), "");
+        let empty = Workspace::default();
+        assert_eq!(now_line(&empty), "No agent is working.");
+        assert_eq!(home_line(&empty), "Ask for something below to begin.");
+    }
+
+    #[test]
+    fn the_now_button_never_says_quiet_while_something_waits() {
+        let mut ws = Workspace::default();
+        assert!(!now_says_something(&ws));
+        let garden = sample().channel("garden").cloned().unwrap();
+        ws.apply_unchecked(Change::Channel { channel: garden });
+        put(&mut ws, task("d", "garden", TaskState::Done, 1));
+        assert!(!now_says_something(&ws));
+        put(&mut ws, task("n", "garden", TaskState::NeedsYou, 1));
         assert_eq!(
-            now_line(&Workspace::default()),
-            "All quiet. No agent is working."
+            now_button(&ws, 0, &Zone::utc()),
+            ("Waiting for you".into(), String::new())
         );
-        assert_eq!(
-            home_line(&Workspace::default()),
-            "All clear. Nothing waits on you."
-        );
+        put(&mut ws, task("w", "garden", TaskState::Working, 1));
+        assert!(now_says_something(&ws));
+    }
+
+    #[test]
+    fn an_answer_says_what_it_means_beside_it() {
+        let ws = Workspace::default();
+        let option = |id: &str, label: &str| AskOption {
+            id: id.into(),
+            label: label.into(),
+            style: OptionStyle::Default,
+        };
+        let mut a = Ask {
+            id: "a".into(),
+            kind: AskKind::Input,
+            question: "Which font?".into(),
+            detail: "For the print.\nGaramond: easy to read\nFutura: bold".into(),
+            options: vec![option("1", "Garamond"), option("2", "Futura")],
+        };
+        let means: Vec<String> = choices(&ws, &a).into_iter().map(|c| c.detail).collect();
+        assert_eq!(means, ["easy to read", "bold"]);
+        assert_eq!(detail(&a), "For the print.");
+        // An approval's detail is its command, whatever it looks like.
+        a.kind = AskKind::Approval;
+        assert!(choices(&ws, &a).iter().all(|c| c.detail.is_empty()));
+    }
+
+    #[test]
+    fn a_failure_leaves_out_the_number() {
+        assert_eq!(without_status("400 No such model"), "No such model");
+        assert_eq!(without_status("3 of 5 tests fail"), "3 of 5 tests fail");
     }
 
     #[test]

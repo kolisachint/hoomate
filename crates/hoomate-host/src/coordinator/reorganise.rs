@@ -194,7 +194,7 @@ impl Host {
         self.say(
             Place::Channel(id),
             Author::Coordinator,
-            "Tell me what you want done here. Work happens in this channel's own folder, which its settings show.",
+            "Tell me what you want done here.",
             None,
         );
         Ok(())
