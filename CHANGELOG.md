@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A new file asks "OK to create…", not "OK to change…", and a simple command is said in words.
 - **A web search, a page or the browser asks for what it is** ("OK to search the web for “…”?"), with the tools that
   hoocode 1.0.31 brought. Before, each asked "OK to run a command on this machine?".
+- **A finished task's page shows its whole answer.** It had only the first lines, at most 160 characters, and the rest
+  could not be read anywhere. In the channel, "…" says that there is more.
 - A result names a file of its folder by its name, not by its whole path, and its first line says something. A link
   to such a file opens it in the app. Before, the agent's `file://` links did nothing.
 - A task's agent writes files itself and leaves its helpers the looking up: hoocode refuses what a helper needs

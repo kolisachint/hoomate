@@ -663,7 +663,10 @@ pub struct TaskPage {
 pub fn task_page(ws: &Workspace, task_id: &str, now: Millis, zone: &Zone) -> Option<TaskPage> {
     let t = ws.task(task_id)?;
     let mut live = live::live(ws, t, now);
-    let mut line = board::line(ws, t);
+    let mut line = match last_words(ws, t) {
+        Some(m) => shown::text(ws, m).into_owned(),
+        None => board::line(ws, t),
+    };
     if t.steps.is_empty()
         && let Some(l) = live.as_mut().filter(|l| l.alive == live::Alive::Working)
     {
@@ -732,6 +735,19 @@ pub fn task_page(ws: &Workspace, task_id: &str, now: Millis, zone: &Zone) -> Opt
     })
 }
 
+/// A done task's last words: what came out, whole. The channel's card has only their start.
+fn last_words<'a>(ws: &'a Workspace, t: &Task) -> Option<&'a Message> {
+    if t.state != TaskState::Done {
+        return None;
+    }
+    let list = ws.messages(&Place::Task(t.id.clone()));
+    shown::visible(list, shown::every_step(ws), true, false)
+        .into_iter()
+        .rev()
+        .find(|m| m.author != Author::Activity)
+        .filter(|m| m.author == Author::Worker)
+}
+
 /// The line of an approval or a question that was answered.
 fn is_an_answer(text: &str) -> bool {
     ["You approved", "You declined", "You chose", "You answered"]
@@ -757,15 +773,7 @@ fn talk(ws: &Workspace, t: &Task, now: Millis, zone: &Zone) -> Vec<Line> {
             Some(m.id.as_str()) != brief && !(m.author == Author::Activity && is_an_answer(&m.text))
         });
     }
-    let result = (t.state == TaskState::Done)
-        .then(|| {
-            list.iter()
-                .rev()
-                .find(|m| m.author != Author::Activity)
-                .filter(|m| m.author == Author::Worker)
-                .map(|m| m.id.clone())
-        })
-        .flatten();
+    let result = last_words(ws, t).map(|m| m.id.clone());
     let mut out = Vec::new();
     let mut before = 0;
     for m in list {
@@ -1092,18 +1100,28 @@ mod tests {
         });
         for m in [
             msg("1", Author::You, "Plan it", None, MIN),
-            msg("2", Author::Worker, "Six beds.", None, MIN),
+            msg(
+                "2",
+                Author::Worker,
+                "Six beds.\n\nThe first is for herbs.",
+                None,
+                MIN,
+            ),
         ] {
             ws.apply_unchecked(Change::Message {
                 place: Place::Task("n".into()),
                 message: m,
             });
         }
-        say(&mut ws, event("e", ItemKind::Result, "Six beds.", "n", MIN));
+        say(
+            &mut ws,
+            event("e", ItemKind::Result, "Six beds. …", "n", MIN),
+        );
+        // The card has the start of the answer, and the task's page all of it.
         let p = task_page(&ws, "n", 6 * MIN, &Zone::utc()).unwrap();
         assert_eq!(
             (p.word.as_str(), p.line.as_str()),
-            ("Done 5m ago", "Six beds.")
+            ("Done 5m ago", "Six beds.\n\nThe first is for herbs.")
         );
         assert_eq!(p.hint, "Ask about it, or for a change");
         let said: Vec<&str> = p.messages.iter().map(|l| l.id.as_str()).collect();

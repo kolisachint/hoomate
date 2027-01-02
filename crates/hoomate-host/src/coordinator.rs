@@ -2454,31 +2454,73 @@ fn files_for(task_folder: &str, channel_folder: &str, files: &[String]) -> Vec<S
     files.iter().map(|f| format!("{base}/{f}")).collect()
 }
 
-fn relative(path: &str, folder: &str) -> String {
+/// A folder's path, and its path without links where that is another one: on a Mac an agent in
+/// `/var/x` also says `/private/var/x`.
+fn paths_of(folder: &str) -> Vec<String> {
     let folder = folder.trim_end_matches('/');
-    match path.strip_prefix(folder).and_then(|r| r.strip_prefix('/')) {
-        Some(rest) if !folder.is_empty() && !rest.is_empty() => rest.to_string(),
-        _ => path.to_string(),
+    if folder.len() < 2 {
+        return Vec::new();
     }
+    let real = std::fs::canonicalize(folder)
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_string))
+        .filter(|real| real != folder);
+    [Some(folder.to_string()), real]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+fn relative(path: &str, folder: &str) -> String {
+    paths_of(folder)
+        .iter()
+        .find_map(|f| path.strip_prefix(f.as_str())?.strip_prefix('/'))
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(path)
+        .to_string()
+}
+
+/// `text` with `to` for each `from` that begins a path, never one inside a longer path.
+fn swap_path(text: &str, from: &str, to: &str) -> String {
+    let inside = |c: char| c.is_alphanumeric() || "/_-.~%".contains(c);
+    let mut out = String::new();
+    let mut at = 0;
+    for (i, _) in text.match_indices(from) {
+        if i < at || text[..i].chars().next_back().is_some_and(inside) {
+            continue;
+        }
+        out.push_str(&text[at..i]);
+        out.push_str(to);
+        at = i + from.len();
+    }
+    out + &text[at..]
 }
 
 /// An agent's words with the files of its folder by their own names: "Saved to owl.png", not "Saved
 /// to /Users/ann/hoomate/channels/birds/owl.png". The apps open a link by its path in the channel's
 /// folder; `elsewhere`, a task in a folder of its own, it keeps its whole path.
 fn by_name(text: &str, folder: &str, elsewhere: bool) -> String {
-    let folder = folder.trim_end_matches('/');
-    if folder.len() < 2 {
+    let paths = paths_of(folder);
+    let Some(whole) = paths.first().map(|f| format!("{f}/")) else {
         return text.to_string();
+    };
+    let mut text = text.to_string();
+    for f in &paths {
+        for from in [
+            format!("file://{}/", f.replace(' ', "%20")),
+            format!("file://{f}/"),
+            format!("{f}/"),
+        ] {
+            text = swap_path(&text, &from, &whole);
+        }
     }
-    let whole = format!("{folder}/");
-    let text = text
-        .replace(&format!("file://{}/", folder.replace(' ', "%20")), &whole)
-        .replace(&format!("file://{whole}"), &whole);
     // The folder itself keeps its path.
     let short = |text: &str| -> String {
         let mut out = String::new();
         for (i, part) in text.split(&whole).enumerate() {
-            if i > 0 && !part.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+            let named = part.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+            let inside = out.ends_with(|c: char| c.is_alphanumeric() || "/_-.~%".contains(c));
+            if i > 0 && (!named || inside) {
                 out.push_str(&whole);
             }
             out.push_str(part);
@@ -2496,28 +2538,62 @@ fn by_name(text: &str, folder: &str, elsewhere: bool) -> String {
     parts.join("](")
 }
 
+/// `text` without "Status: complete" in front: that a task is done is said beside its words.
+fn without_status(text: &str) -> &str {
+    let plain = text.trim_start_matches(['*', '_', ' ']);
+    let Some(head) = plain.get(..7).filter(|h| h.eq_ignore_ascii_case("status:")) else {
+        return text;
+    };
+    let rest = plain[head.len()..].trim_start_matches(['*', '_', ' ']);
+    let word = rest
+        .split(|c: char| !c.is_alphabetic())
+        .next()
+        .unwrap_or_default();
+    let good = ["complete", "completed", "done", "success", "successful"];
+    let after = &rest[word.len()..];
+    let ends = after
+        .trim_start_matches(['*', '_'])
+        .starts_with(['.', '\n', '—', '–', ',', ';', '!']);
+    if good.contains(&word.to_lowercase().as_str()) && (ends || after.trim_matches('*').is_empty())
+    {
+        after.trim_start_matches(|c: char| !c.is_alphanumeric() && !"[`\"“(/~$".contains(c))
+    } else {
+        text
+    }
+}
+
 /// A task's one-line summary from its worker's words: the first paragraph, without code or
 /// commands, cut short. Of a list, its first point. Words that only lead to what follows ("The
-/// report:") are left out when something does. None when nothing but code is left.
+/// report:") are left out when something does. It ends with "…" when the task's page has more. None
+/// when nothing but code is left.
 fn summary_of(text: &str) -> Option<String> {
     let text = hoomate_core::shown::prose(text);
-    let leads = |p: &String| p.trim_end().trim_end_matches(['*', '_']).ends_with(':');
-    let paras: Vec<String> = text
-        .split("\n\n")
-        .map(|p| {
-            let p = p.trim();
-            match ["- ", "* ", "• "]
-                .iter()
-                .find_map(|mark| p.strip_prefix(mark))
-            {
-                Some(list) => list.lines().next().unwrap_or(list).to_string(),
-                None => p.replace('\n', " "),
-            }
-        })
-        .filter(|p| !p.trim().is_empty())
-        .collect();
-    let para = paras.iter().find(|p| !leads(p)).or(paras.first())?;
-    Some(cut(para.trim().trim_start_matches("> "), 160))
+    let mark = |l: &str| {
+        ["- ", "* ", "• "]
+            .iter()
+            .any(|m| l.trim_start().starts_with(m))
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for p in text.split("\n\n") {
+        let p = without_status(p.trim());
+        if mark(p) {
+            parts.extend(p.lines().map(|l| {
+                let l = l.trim_start();
+                let l = l.strip_prefix(['-', '*', '•']).unwrap_or(l);
+                without_status(l.trim()).to_string()
+            }));
+        } else {
+            parts.push(p.replace('\n', " ").trim().to_string());
+        }
+    }
+    parts.retain(|p| !p.is_empty());
+    let leads = |p: &String| p.trim_end_matches(['*', '_']).ends_with(':');
+    let at = parts.iter().position(|p| !leads(p)).unwrap_or(0);
+    let short = cut(parts.get(at)?.trim_start_matches("> "), 160);
+    if at + 1 < parts.len() && !short.ends_with('…') {
+        return Some(format!("{short} …"));
+    }
+    Some(short)
 }
 
 fn cut(s: &str, max: usize) -> String {
