@@ -23,8 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Documents and tables only read.** The desktop's viewer showed a text cursor after a press, and bars that add
   rows and columns to a table. They did nothing (Inkuno's reader).
 - **A task that works with helpers says so** ("Working with 3 helpers"). Before, it said "Thinking", and after
-  ten minutes that it may be stuck. Helpers three levels deep are now part of the end-to-end check, which runs with
-  hoocode 1.0.30.
+  ten minutes that it may be stuck. Helpers three levels deep, and a Stop that
+  ends them all, are now part of the end-to-end check, which runs with hoocode 1.0.32.
 - **After a restart** a task says "hoomate restarted while this was going on." Before, it said that you
   stopped it.
 - A new file asks "OK to create…", not "OK to change…", and a simple command is said in words.

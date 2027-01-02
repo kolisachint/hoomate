@@ -116,6 +116,11 @@ HELPERS = {
     "bird-one": [helper(2, "bird-two: ask another helper", False), {"text": "heron"}, {"text": "heron"}],
     "bird-two": [helper(3, "bird-three: name a bird", False), {"text": "heron"}, {"text": "heron"}],
     "bird-three": [{"delay_s": 4, "text": "heron"}] * 2,
+    # The same, stopped while the third is at it.
+    "stop-deep": [helper(1, "heron-one: ask another helper", True)] + [{"text": "A helper is on it."}] * 2,
+    "heron-one": [helper(2, "heron-two: ask another helper", False), {"text": "heron"}],
+    "heron-two": [helper(3, "heron-three: write", False), {"text": "heron"}],
+    "heron-three": [{"delay_s": 60, "text": "heron"}],
 }
 
 CASE = re.compile(r"\b(doc|page|chart|image|pair|pick)-(chat|task)-(yes|no)")

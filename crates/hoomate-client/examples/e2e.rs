@@ -960,6 +960,7 @@ fn scenario(run: &mut Run) {
     run.record("archive and restore an empty group", r, |()| String::new());
     context_and_chats(run, &ch.id, &tid);
     helpers(run, &g1.id);
+    stop_with_helpers(run, &g1.id);
     made_things(run, &g1.id);
 
     // ---- no session ids where the person reads ----------------------------------------------
@@ -1458,6 +1459,80 @@ fn helpers(run: &mut Run, group: &str) {
     run.record("helpers three levels deep", r, |(deep, said, words)| {
         format!("{deep} levels; while they worked: {said:?}; the result: {words:?}")
     });
+}
+
+/// Stop ends the helpers too, however deep: hoocode's own Esc leaves those that work beside the
+/// agent going.
+fn stop_with_helpers(run: &mut Run, group: &str) {
+    let r = (|| -> Step<usize> {
+        let words = THREE_DEEP.replace("three-deep:", "stop-deep:").replace(
+            "Name a bird that starts with H, in one word. Then answer with that one word.",
+            "Write 1500 words about herons.",
+        );
+        run.send(ClientMessage::AddChannel {
+            group: String::new(),
+            name: "Herons".into(),
+            folder: None,
+            emoji: String::new(),
+            description: String::new(),
+            group_emoji: String::new(),
+            group_id: Some(group.into()),
+        })?;
+        let channel = run.wait("the channel", |ws| {
+            let c = ws.channels.iter().find(|c| c.name == "Herons")?;
+            Some(c.id.clone())
+        })?;
+        run.send(ClientMessage::Ask {
+            channel_id: channel.clone(),
+            text: words,
+            task_id: None,
+            mode: AskMode::Task,
+            attachments: Vec::new(),
+        })?;
+        let id = run.wait("the task", |ws| {
+            ws.tasks_in(&channel).next().map(|t| t.id.clone())
+        })?;
+        let deep = run.wait("the helpers' programs, three levels deep", |_| {
+            helper_programs().into_iter().max().filter(|d| *d >= 3)
+        })?;
+        run.send(ClientMessage::Stop {
+            task_id: id.clone(),
+        })?;
+        run.wait("stopped", |ws| {
+            ws.task(&id)
+                .filter(|t| t.state == TaskState::Stopped)
+                .map(|_| ())
+        })?;
+        for _ in 0..50 {
+            if helper_programs().is_empty() {
+                return Ok(deep);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Err(format!(
+            "{} helpers still run 10 s after Stop",
+            helper_programs().len()
+        ))
+    })();
+    run.record("stop a task and its helpers", r, |deep| {
+        format!("{deep} levels deep; none of them runs after Stop")
+    });
+}
+
+/// The helpers that run now, each by how deep it is: a helper's session file lies in as many
+/// `subagents` folders of this run's home.
+fn helper_programs() -> Vec<usize> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let list = std::process::Command::new("ps")
+        .args(["-eo", "args"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    list.lines()
+        .filter(|l| l.contains(&home))
+        .map(|l| l.matches("/subagents/").count())
+        .filter(|n| *n > 0)
+        .collect()
 }
 
 /// How many helpers' folders (`subagents`) lie in each other under `dir`, at most.
