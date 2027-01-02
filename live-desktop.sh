@@ -6,7 +6,7 @@ export DISPLAY=:7 LIBGL_ALWAYS_SOFTWARE=1 HOOCODE_OFFLINE=1
 export VK_DRIVER_FILES=$(ls /usr/share/vulkan/icd.d/lvp*.json | head -1)
 export HOME=$w/home HOOMATE_HOME=$w/hoomate; mkdir -p "$HOME/.hoocode" "$HOOMATE_HOME" "$w/app" "$HOME/.config/openbox"
 echo '{"providers":{"opencode-go":{"baseUrl":"https://opencode.ai/zen/go/v1"}}}' > "$HOME/.hoocode/models.json"
-echo '{"defaultProvider":"opencode-go","defaultModel":"muse-ember-1.1","autoNameSessions":false,"enableImage":true,"scopedModels":[{"model":"opencode-go/gpt-5.6-luna","image":"only"}]}' > "$HOME/.hoocode/settings.json"
+echo '{"defaultProvider":"opencode-go","defaultModel":"muse-ember-1.1","autoNameSessions":false,"enableImage":true,"enableWeb":true,"scopedModels":[{"model":"opencode-go/gpt-5.6-luna","image":"only"}]}' > "$HOME/.hoocode/settings.json"
 echo "{\"listen\":\"127.0.0.1:7466\",\"hoocode\":\"$(command -v hoocode)\",\"name\":\"laptop\"}" > "$HOOMATE_HOME/config.json"
 Xvfb :7 -screen 0 1280x800x24 >/dev/null 2>&1 & sleep 2
 "$repo/target/debug/hoomate" host > "$w/host.log" 2>&1 &
@@ -43,6 +43,11 @@ for i in $(seq 90); do sleep 1; tasks | grep -q "helper" && break; done; tasks |
 settle helpers 420; echo "helpers went $(deep) levels deep"; grep -ho '"modelId":"[^"]*"' -r "$HOME/.hoocode/sessions" --include='dispatch-*.jsonl' | sort | uniq -c
 ck 80 217; sleep 1; shot helpers-done; ck 600 697; sleep 2; shot helpers-open; ck 310 22
 say "Draw a small owl on a branch at night, as a picture."; sleep 15; settle owl 240; ck 80 217; sleep 1; shot owl-done; ck 600 697; sleep 2; shot owl-open; ck 310 22
+ck 80 217; say "Search the web for the newest stable version of the Rust language and tell me it, with the page you read."; sleep 12; settle web 180; ck 80 217; sleep 1; shot web-done
+say "Start a task: give one helper the job to write one line about herons into the new file heron.md. Do not write the file yourself. Then tell me exactly what the helper reported."; sleep 10; settle helperfile 240; ck 80 217; sleep 1; shot helperfile-done; find "$HOOMATE_HOME" -name "heron.md" | sed "s#$w##"
+say "Start a task: use two helpers in the background, and let each of them use a helper of its own. Each writes 1500 words about one bird. No files."
+for i in $(seq 90); do sleep 1; ps -eo args | grep -q "[/]subagents/.*/subagents/" && break; done; ck 110 246; sleep 1; shot stop-before; echo "helpers running: $(ps -eo args | grep -c "[m]ode json.*/subagents/")"
+ck 1220 182; sleep 3; shot stop-after; echo "helpers running after Stop: $(ps -eo args | grep -c "[m]ode json.*/subagents/")"; tasks | sed 's/^/    /'; ck 1254 22
 ck 50 70; sleep 1; shot home-end; ck 50 153; sleep 1; shot artefacts-end
 say "every weekday at 7 make a short tech digest"; sleep 3; shot schedule
 tasks | sed 's/^/    /'; tail -5 "$w/host.log"
