@@ -403,11 +403,17 @@ impl HoomateClient {
     ) -> Result<(), HoomateError> {
         let name = rules::clean_name(&name).ok_or_else(|| refused("Give it a name first."))?;
         let coming = self.read(|ws| ComingChannel::new(ws, &name));
+        // The first channel of all brings a group with it: nobody has to make one before.
+        let first = group_id.is_empty();
         self.send(ClientMessage::AddChannel {
-            group: String::new(),
+            group: if first {
+                "Personal".into()
+            } else {
+                String::new()
+            },
             name,
             folder: None,
-            group_id: Some(group_id),
+            group_id: (!first).then_some(group_id),
             emoji,
             description: description.trim().to_string(),
             group_emoji: String::new(),

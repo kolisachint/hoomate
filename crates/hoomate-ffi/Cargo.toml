@@ -1,6 +1,6 @@
 [package]
 name = "hoomate-ffi"
-description = "UniFFI bridge for the iPhone app: the client and the shared pages, exported to Swift as they are"
+description = "UniFFI bridge for the iPhone and Android apps: the client and the shared pages, exported to Swift and Kotlin as they are"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -25,11 +25,22 @@ bindgen = ["uniffi/bindgen"]
 hoomate-client.workspace = true
 hoomate-core.workspace = true
 hoomate-protocol.workspace = true
-# Linked only: Inkuno's Swift package InkunoMarkdown (the iPhone document viewer) calls its symbols,
-# and the app links one Rust library, this one.
-inkuno-ffi.workspace = true
 # Proc-macro mode: no build script, no UDL file. `default-features = false` drops `cargo-metadata`.
 uniffi = { version = "=0.31.2", default-features = false }
+
+# Linked only: Inkuno's Swift package InkunoMarkdown (the iPhone document viewer) calls its symbols,
+# and the app links one Rust library, this one.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+inkuno-ffi.workspace = true
+
+# Android has no InkunoMarkdown: `reader` turns a document into a page for its web view.
+[target.'cfg(target_os = "android")'.dependencies]
+inkuno-figures.workspace = true
+pulldown-cmark.workspace = true
+
+[dev-dependencies]
+inkuno-figures.workspace = true
+pulldown-cmark.workspace = true
 
 # No `[lints] workspace = true`: the UniFFI scaffolding is unsafe code by design.
 [lints]

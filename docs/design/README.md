@@ -285,6 +285,11 @@ the box, `Sheets.swift` Ask, Now and the forms.
 | 2027-01-02 | While helpers work, a task says how many it gave parts to, for the whole turn. Their own steps and depth are not shown | hoocode's app-server holds the turn open and says nothing of them meanwhile. The count is what hoomate can know |
 | 2027-01-02 | The channel's card has the start of a result, with "…" when there is more, and the task's page has all of it. The worker is told to lead with the answer | The page hid the agent's last words because the result stood above them, and that was their first 160 characters: a live run's answer could not be read anywhere |
 | 2027-01-02 | A command is put in plain words only when every part of it is on a short list of harmless, known ones. Else the question stays general, with the command behind Show details | A wrong summary of a command is worse than none |
+| 2027-01-02 | The Android app is its own Compose app over the same core, not a web view of the prototype and not one Kotlin code base for both phones | The core says what every page holds, so a phone app only draws. Two small native apps feel like their phones and need no third layer |
+| 2027-01-02 | On Android a document is a page that the core makes (`reader.rs`) and a web view shows without scripts | Inkuno has no Android viewer. This way one piece of code draws Markdown, tables, diagrams and formulas, and it can only be read |
+| 2027-01-02 | Android's web pages have an https name per channel under `.invalid`, and the app answers every request itself | Android's web view gives storage and scripts only to https names. `.invalid` leads nowhere, so a page can't reach the network even by mistake |
+| 2027-01-02 | No own notifications, no swipe on rows and no dragging on Android; alerts come through ntfy and every action is in the row's menu | Android stops a hidden app's connection, so its own alerts would be late or missing. ntfy works already, and a menu needs no discovery |
+| 2027-01-02 | The Android app is a download on the release, signed with one key that the person keeps; no Play Store | It needs no account and no review. Android updates an app only with the same key, so a lost key means installing and pairing again |
 
 ## Deferred
 

@@ -70,7 +70,8 @@ cat >"$files/bed-plan.html" <<'EOF'
 <body><h1>Bed plan</h1><p>Two beds, each 1 m by 2 m.</p>
 <p id="beds">The script did not run.</p>
 <p><button id="water">Water the beds</button> <button id="clear">Clear</button> <span id="watered">Not watered yet</span></p>
-<p><img src="beds.svg" alt="The two beds from above" width="240" height="120"></p>
+<p><img src="beds.svg" alt="The two beds from above" width="240" height="120">
+<img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='18' fill='%23e0a030'/%3E%3C/svg%3E" alt="The sun" width="40" height="40"></p>
 <p><a href="bed-notes.html">Notes on the beds</a></p>
 <p><a href="planting-calendar.md">The planting calendar</a></p>
 <p><a href="https://example.org/">More on raised beds</a></p>

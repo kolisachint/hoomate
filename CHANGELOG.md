@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: the Android app (2027-01-02)
+- **hoomate on an Android phone** (Android 8 or newer): `Hoomate-android.apk` on each release. It has the
+  iPhone's places, pages and words, in light and dark, and the phone's own Back.
+- Everything an agent makes opens to look at: documents with diagrams and formulas, tables, web pages,
+  pictures you can bring closer, and video. Share and Save a copy are there too.
+- A tap on the line from `hoomate pair` opens the app with it.
+- **This first app has to be uninstalled once before you install the next version**, and then paired again. That
+  loses only what the phone kept: the pairing, its own settings and its copies. Your laptop keeps everything.
+
 ### Changed: fewer words, and the ones that count (2027-01-02)
 - **A task's card speaks for itself.** The agent no longer announces each task above its card, and a task's
   page no longer repeats its brief, its result and your answers under Messages.
