@@ -1,14 +1,14 @@
-# Temporary: repeats one step of the iPhone walk. Deleted after the walk.
-name: walk bar
+# Temporary: the iPhone app on the live model. Deleted after the walk.
+name: walk iphone live
 on:
   push:
     branches: [walk/tools]
 permissions:
-  contents: read
+  contents: write
 jobs:
   bar:
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with: {path: tools}
@@ -17,8 +17,10 @@ jobs:
       - run: |
           rustup toolchain install
           rustup target add aarch64-apple-ios-sim
-          cat ../tools/bar.swift >> ios/HoomateUITests/HoomateWalkTests.swift
+          cat ../tools/live.swift >> ios/HoomateUITests/HoomateWalkTests.swift
           cargo build --locked -p hoomate-cli
+          npm install -g hoocode@1.0.32
+          hoocode --version
         working-directory: app
       - name: iOS | install xcodegen
         run: brew install xcodegen
@@ -66,17 +68,21 @@ jobs:
             ONLY_ACTIVE_ARCH=YES COMPILER_INDEX_STORE_ENABLE=NO \
             CODE_SIGNING_ALLOWED=NO \
             build-for-testing
-      - name: The bar, again and again
+      - name: Walk
         working-directory: app
         env:
           SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: bash ../tools/live-iphone.sh 2>&1 | python3 -u -c 'import os,re,sys; k=os.environ["OPENCODE_API_KEY"]; [sys.stdout.write(re.sub(r"wrk_\w+","***",l).replace(k,"***")) for l in sys.stdin]'
+      - name: Keep the pictures
+        if: always()
+        working-directory: tools
         run: |
-          set -euo pipefail
-          out=$(scripts/demo-host.sh "$RUNNER_TEMP/hoomate-demo")
-          host_pid=$(echo "$out" | tail -1)
-          trap 'kill "$host_pid" 2>/dev/null || true' EXIT
-          cd ios
-          TEST_RUNNER_HOOMATE_PAIRING="$(echo "$out" | head -1)" xcodebuild -project Hoomate.xcodeproj -scheme Hoomate \
-            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" -derivedDataPath build/DerivedData \
-            CODE_SIGNING_ALLOWED=NO -only-testing:HoomateUITests/HoomateWalkTests/test0Pairing \
-            -only-testing:HoomateUITests/HoomateWalkTests/testBarAgain test-without-building | grep -E "BAR|error|Test Case|TEST"
+          [ -f /tmp/limit ] && { echo "usage limit: no pictures"; exit 0; }
+          xcrun xcresulttool export attachments --path ../app/ios/build/Live.xcresult --output-path /tmp/att
+          python3 ../app/scripts/copy-ui-screenshots.py /tmp/att /tmp/live
+          git config user.name github-actions; git config user.email actions@users.noreply.github.com
+          git fetch -q origin walk/pictures && git switch -q -c walk/pictures origin/walk/pictures
+          mkdir -p iphone-live; rm -f iphone-live/*
+          for f in /tmp/live/*.png; do sips --resampleWidth 440 "$f" --out "iphone-live/$(basename "$f")" >/dev/null; done
+          git add -A iphone-live; git commit -qm "pictures of the live iPhone walk"; git push -q origin walk/pictures
