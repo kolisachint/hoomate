@@ -506,7 +506,7 @@ pub fn is_moving(ws: &Workspace, now: Millis) -> bool {
         .any(|l| l.alive == Alive::Working)
 }
 
-/// "2 agents are working, 1 in line, 1 waits for you."
+/// "2 agents are working, 1 in line." What waits has its own row under it: with only that, empty.
 pub fn now_line(ws: &Workspace) -> String {
     if ws.away.is_some() {
         return "Your laptop can't be reached, so this is how it was.".into();
@@ -522,15 +522,10 @@ pub fn now_line(ws: &Workspace) -> String {
     if all > run {
         parts.push(format!("{} in line", all - run));
     }
-    match ws.needs_you() {
-        0 => {}
-        1 => parts.push("1 waits for you".into()),
-        n => parts.push(format!("{n} wait for you")),
-    }
-    if parts.is_empty() {
-        "No agent is working.".into()
-    } else {
-        format!("{}.", parts.join(", "))
+    match parts.as_slice() {
+        [] if ws.needs_you() > 0 => String::new(),
+        [] => "No agent is working.".into(),
+        parts => format!("{}.", parts.join(", ")),
     }
 }
 
@@ -1016,10 +1011,7 @@ mod tests {
             ("Write", "1/2".into())
         );
         assert_eq!((w[1].task_id.as_str(), w[1].in_line), ("q", true));
-        assert_eq!(
-            now_line(&ws),
-            "1 agent is working, 1 in line, 2 wait for you."
-        );
+        assert_eq!(now_line(&ws), "1 agent is working, 1 in line.");
         assert_eq!(overall(&ws).part(), 0.5);
         // Home's lists say what waits and what works: the line above them doesn't repeat it.
         assert_eq!(home_line(&ws), "");
@@ -1041,6 +1033,7 @@ mod tests {
             now_button(&ws, 0, &Zone::utc()),
             ("Waiting for you".into(), String::new())
         );
+        assert_eq!(now_line(&ws), "");
         put(&mut ws, task("w", "garden", TaskState::Working, 1));
         assert!(now_says_something(&ws));
     }
