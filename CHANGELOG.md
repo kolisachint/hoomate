@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hoocode 1.0.31 brought. Before, each asked "OK to run a command on this machine?".
 - A result names a file of its folder by its name, not by its whole path, and its first line says something. A link
   to such a file opens it in the app. Before, the agent's `file://` links did nothing.
+- A task's agent writes files itself and leaves its helpers the looking up: hoocode refuses what a helper needs
+  permission for, and the person never hears of it.
 - The feed stays at its end when a task opens beside it.
 - A task whose result is a list shows its first point on the card, not all of them in one line, and a page shown as
   text has its quotes and signs (`&ldquo;`, `&times;`).

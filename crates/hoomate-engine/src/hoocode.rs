@@ -1160,7 +1160,9 @@ fn role_instructions(brief: &TaskBrief) -> String {
              each a few plain words the person would understand (\"Read the order list\", not a \
              command or a file path). Call TodoWrite again to mark each step done as you finish \
              it, even for a small task. The person sees only that plan, not your commands. When \
-             you need the person, ask one short question and stop.",
+             you need the person, ask one short question and stop. A helper (the Agent tool) \
+             cannot ask the person for permission, so what needs it fails there: let helpers look \
+             things up and think, and write files and run commands yourself.",
             brief.title, brief.folder
         ),
         Role::Coordinator => format!(
