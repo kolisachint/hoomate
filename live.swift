@@ -43,14 +43,14 @@ extension HoomateWalkTests {
         shot(app, "L02-list-started")
         settle("L03-list", 240)
         shot(app, "L04-list-done")
-        say("Start a task: use two helpers in the background, and let each of them use a helper of its own, which uses one more. Each writes 800 words about one bird. Then tell me the birds' names. No files.")
+        say("Start a task: use two helpers in the background, and let each of them use a helper of its own, which uses one more. Each writes 1500 words about one bird. Then tell me the birds' names. No files.")
         let card = any(app, "task.card")
         for _ in 1...40 {
             let now = app.buttons["bar.now"].label
             if now.contains("working") { break }
             sleep(1)
         }
-        sleep(25)
+        sleep(6)
         shot(app, "L05-helpers-feed")
         let open = app.buttons.matching(identifier: "task.open").allElementsBoundByIndex.last ?? card
         if open.exists, open.isHittable { open.tap() }
@@ -70,6 +70,11 @@ extension HoomateWalkTests {
         sleep(10)
         settle("L10-web", 180)
         shot(app, "L11-web-done")
+        let last = app.buttons.matching(identifier: "task.open").allElementsBoundByIndex.last
+        if let last, last.exists, last.isHittable { last.tap() } else { app.buttons.matching(NSPredicate(format: "label CONTAINS 'Rust'")).allElementsBoundByIndex.last?.tap() }
+        sleep(2)
+        shot(app, "L11b-web-answer")
+        app.buttons["bar.back"].tap()
         app.buttons["bar.back"].tap()
         go(app, "Home")
         sleep(2)
