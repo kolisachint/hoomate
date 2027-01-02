@@ -47,7 +47,7 @@ ck 80 217; say "Search the web for the newest stable version of the Rust languag
 say "Start a task: give one helper the job to write one line about herons into the new file heron.md. Do not write the file yourself. Then tell me exactly what the helper reported."; sleep 10; settle helperfile 240; ck 80 217; sleep 1; shot helperfile-done; find "$HOOMATE_HOME" -name "heron.md" | sed "s#$w##"
 say "Start a task: use two helpers in the background, and let each of them use a helper of its own. Each writes 1500 words about one bird. No files."
 for i in $(seq 90); do sleep 1; ps -eo args | grep -q "[/]subagents/.*/subagents/" && break; done; ck 110 246; sleep 1; shot stop-before; echo "helpers running: $(ps -eo args | grep -c "[m]ode json.*/subagents/")"
-ck 1220 182; sleep 3; shot stop-after; echo "helpers running after Stop: $(ps -eo args | grep -c "[m]ode json.*/subagents/")"; tasks | sed 's/^/    /'; ck 1254 22
+ck 1216 150; sleep 3; shot stop-after; echo "helpers running after Stop: $(ps -eo args | grep -c "[m]ode json.*/subagents/")"; tasks | sed 's/^/    /'; ck 1254 22
 ck 50 70; sleep 1; shot home-end; ck 50 153; sleep 1; shot artefacts-end
 say "every weekday at 7 make a short tech digest"; sleep 3; shot schedule
 tasks | sed 's/^/    /'; tail -5 "$w/host.log"
