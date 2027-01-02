@@ -49,6 +49,7 @@ final class HoomateWalkTests: XCTestCase {
 
         // Home: what waits first, with its answers.
         expect(any(app, "turn.card"), "what waits on Home")
+        XCTAssertTrue(app.buttons["bar.now"].label.contains("for you"), "VoiceOver hears what waits")
         shot(app, "10-home-light")
 
         // The task it belongs to; approving it there brings its result.
@@ -400,13 +401,15 @@ final class HoomateWalkTests: XCTestCase {
     }
 
     /// The bar has made room, or is back. (It slides out below the screen, and stays in the tree.)
+    /// Asked of the bar's middle: 9 times of 40 the simulator called Back not hittable with the bar back
+    /// in its place, while a tap there did go back.
     private func expectBar(
         _ app: XCUIApplication, away: Bool, _ what: String, file: StaticString = #filePath, line: UInt = #line
     ) {
         let end = Date(timeIntervalSinceNow: 10)
-        let back = app.buttons["bar.back"]
-        while back.isHittable == away, Date() < end { usleep(200_000) }
-        let right = back.isHittable != away
+        let bar = app.buttons["bar.place"]
+        while bar.isHittable == away, Date() < end { usleep(200_000) }
+        let right = bar.isHittable != away
         if !right { shot(app, "failed: \(what)") }
         XCTAssertTrue(right, "\(away ? "still there" : "missing"): \(what)", file: file, line: line)
     }

@@ -101,6 +101,8 @@ if [[ "$mode" == mock ]]; then
 }
 EOF
     provider=mock model=mock-model
+    # hoocode picks the helpers' model from this list, and a provider's own free one without it.
+    helpers='{"model": "mock/mock-model"}, '
 else
     # The key stays in the environment: hoocode reads OPENCODE_API_KEY itself.
     cat >"$HOME/.hoocode/models.json" <<'EOF'
@@ -111,10 +113,11 @@ else
 }
 EOF
     provider=opencode-go model=muse-ember-1.1
+    helpers=
 fi
 cat >"$HOME/.hoocode/settings.json" <<EOF
 {"defaultProvider": "$provider", "defaultModel": "$model", "autoNameSessions": false,
- "enableImage": true, "scopedModels": [{"model": "opencode-go/gpt-5.6-luna", "image": "only"}]}
+ "enableImage": true, "scopedModels": [$helpers{"model": "opencode-go/gpt-5.6-luna", "image": "only"}]}
 EOF
 
 if [[ "$mode" == live ]]; then

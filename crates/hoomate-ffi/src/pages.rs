@@ -45,11 +45,13 @@ pub struct HomePage {
 /// What the Now button and its sheet show.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct NowPage {
-    /// "1 agent working, 2 wait for you."
+    /// "1 agent is working, 2 in line."
     pub line: String,
-    /// Agents at work, the number on the button.
+    /// What the button says aloud: the line, with what waits.
+    pub spoken: String,
     /// An agent does something right now: then the ring is bright.
     pub moving: bool,
+    /// Agents at work, the number on the button.
     pub running: u32,
     /// How far they are together, for the ring: 0 to 1.
     pub part: f32,
@@ -185,6 +187,7 @@ impl HoomateClient {
             recent.truncate(SOME_RECENT);
             NowPage {
                 line: board::now_line(ws),
+                spoken: board::now_spoken(ws),
                 running: count(board::running(ws)),
                 moving: board::is_moving(ws, now),
                 part: board::overall(ws).part(),

@@ -339,13 +339,17 @@ impl Hoomate {
             .text_color(t.muted)
             .child(
                 div()
-                    .when(l.alive == Alive::Stuck, |d| d.text_color(t.amber))
-                    // The line under the title says "May be stuck" already.
-                    .child(l.words.clone()),
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(zpx(8.))
+                    .child(
+                        div()
+                            .when(l.alive == Alive::Stuck, |d| d.text_color(t.amber))
+                            // The line under the title says "May be stuck" already.
+                            .child(l.words.clone()),
+                    )
+                    .child(div().text_color(t.faint).child(l.time.clone())),
             )
-            .when(!l.time.is_empty(), |d| {
-                d.child(div().text_color(t.faint).child(l.time.clone()))
-            })
             .when(l.ask, |d| {
                 d.child(
                     div()
@@ -400,7 +404,7 @@ impl Hoomate {
                         .mt(zpx(4.))
                         .text_size(fs(15.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("You dropped this. It can pick up where it stopped."),
+                        .child("You dropped this."),
                 )
                 .child(div().mt(zpx(10.)).flex().child(self.button(
                     "pick-up",
@@ -457,7 +461,12 @@ impl Hoomate {
                         },
                     )),
             )
-            .when_some(p.live.as_ref(), |d, l| d.child(self.live_lines(p, l, cx)))
+            .when_some(
+                p.live
+                    .as_ref()
+                    .filter(|l| l.ask || !l.words.is_empty() || !l.time.is_empty()),
+                |d, l| d.child(self.live_lines(p, l, cx)),
+            )
             .when(!p.activity.is_empty(), |d| {
                 d.when(open, |d| {
                     d.child(
@@ -587,11 +596,6 @@ impl Hoomate {
 
     fn channel_artefacts(&self, channel: &str, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
-        let name = self
-            .ws
-            .channel(channel)
-            .map(|c| c.name.clone())
-            .unwrap_or_default();
         let to = channel.to_string();
         let accent = t.accent;
         self.artefacts_page(Some(channel), cx).child(
@@ -614,7 +618,7 @@ impl Hoomate {
                         cx.notify();
                     }),
                 )
-                .child(format!("Drop files here to add them to {name}.")),
+                .child("Drop files here to add them"),
         )
     }
 

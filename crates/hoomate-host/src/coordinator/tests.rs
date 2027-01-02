@@ -1018,7 +1018,7 @@ fn a_task_waits_is_answered_and_finishes_with_a_result() {
     );
     assert_eq!(h.store.ws.needs_you(), 0);
     let result = feed(&h, &c).last().unwrap().clone();
-    assert_eq!(result.text, "Found 3 seed kits.");
+    assert_eq!(result.text, "Found 3 seed kits. …");
     let fi = result.item.clone().unwrap();
     assert_eq!(fi.kind, ItemKind::Result);
     // hoocode named plan.md as the result, so the scratch file is left out.
@@ -2217,6 +2217,98 @@ fn a_summary_has_no_code_and_no_note() {
         Some("Fixed it:")
     );
     assert_eq!(summary_of("```\nonly code\n```"), None);
+    assert_eq!(
+        summary_of("**The helper's report:**\n\n> Wrote heron.md.\n\nThat is all.").as_deref(),
+        Some("Wrote heron.md. …")
+    );
+    // A list in one line would read "Made it. - Checked it. -…".
+    assert_eq!(
+        summary_of("- Made list.md.\n- Checked it.").as_deref(),
+        Some("Made list.md. …")
+    );
+    // That it is done stands beside it. Muse Ember's own, from live runs.
+    for (said, summary) in [
+        (
+            "**Status: complete**\n\nThe newest Rust is 1.101.0.",
+            Some("The newest Rust is 1.101.0."),
+        ),
+        (
+            "**Status: complete.** Page created: [a.html](a.html)",
+            Some("Page created: [a.html](a.html)"),
+        ),
+        (
+            "- Status: complete\n- Birds: heron and puffin",
+            Some("Birds: heron and puffin"),
+        ),
+        (
+            "- **Status:** Complete — I read the page itself.\n- **Newest:** Rust 1.101.0",
+            Some("**Newest:** Rust 1.101.0"),
+        ),
+        ("Status: complete", None),
+        (
+            "Status: **failed** — no file.",
+            Some("Status: **failed** — no file."),
+        ),
+        (
+            "Status: complete list of birds",
+            Some("Status: complete list of birds"),
+        ),
+    ] {
+        assert_eq!(summary_of(said).as_deref(), summary, "{said}");
+    }
+}
+
+#[test]
+fn a_file_of_the_folder_goes_by_its_name() {
+    let said = |text| by_name(text, "/home/ann/my work/birds/", false);
+    assert_eq!(
+        said("Saved to `/home/ann/my work/birds/owl.png`."),
+        "Saved to `owl.png`."
+    );
+    assert_eq!(
+        said("Done: [a.html](file:///home/ann/my%20work/birds/web/a.html)"),
+        "Done: [a.html](web/a.html)"
+    );
+    assert_eq!(
+        said("It is in /home/ann/other/a.md."),
+        "It is in /home/ann/other/a.md."
+    );
+    assert_eq!(by_name("See /etc/hosts", "", false), "See /etc/hosts");
+    // Inside a longer path it is another folder.
+    assert_eq!(
+        said("In /backup/home/ann/my work/birds/a.md."),
+        "In /backup/home/ann/my work/birds/a.md."
+    );
+    // A task in a folder of its own: its link says where.
+    assert_eq!(
+        by_name(
+            "Made /w/site/a.html: [a.html](file:///w/site/a.html), in /w/site/.",
+            "/w/site",
+            true
+        ),
+        "Made a.html: [a.html](/w/site/a.html), in /w/site/."
+    );
+}
+
+/// A Mac's `/var` is `/private/var`: an agent's file is one file, whichever way it names it.
+#[cfg(unix)]
+#[test]
+fn a_folder_behind_a_link_is_one_folder() {
+    let dir = std::env::temp_dir().join(format!("hoomate-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("real")).unwrap();
+    let real = dir.canonicalize().unwrap().join("real");
+    let link = real.with_file_name("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let (real, link) = (real.to_str().unwrap(), link.to_str().unwrap());
+    assert_eq!(relative(&format!("{real}/a.html"), link), "a.html");
+    assert_eq!(relative(&format!("{link}/a.html"), link), "a.html");
+    let said = format!("Ready: [a.html](file://{real}/a.html), at `{link}/a.html`.");
+    assert_eq!(
+        by_name(&said, link, false),
+        "Ready: [a.html](a.html), at `a.html`."
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

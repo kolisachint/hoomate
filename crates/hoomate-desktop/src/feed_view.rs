@@ -41,16 +41,17 @@ impl Hoomate {
         } else {
             match &self.view {
                 View::Channel(c) => match self.ws.channel(c) {
-                    Some(c) => format!("Message {}", c.name),
+                    Some(c) if !c.chat => format!("Message {}", c.name),
+                    Some(_) => "Message".into(),
                     None => "Message".into(),
                 },
-                View::Place(_) => "Ask anything, or have something written".into(),
+                View::Place(_) => "Ask anything".into(),
             }
         };
         self.composer
             .update(cx, |f, cx| f.set_placeholder(hint, cx));
         let hint = match (&self.viewer, &self.side) {
-            (Some(_), _) => "Ask about this, or ask for a change".to_string(),
+            (Some(_), _) => "Ask about this, or for a change".to_string(),
             (None, Some(Side::Task(t))) => feed::task_page(&self.ws, t, self.now(), &self.zone)
                 .map_or_else(String::new, |p| p.hint),
             _ => String::new(),
@@ -371,7 +372,7 @@ impl Hoomate {
             .text_size(fs(12.))
             .text_color(color)
             .child(icon(name, 17., color))
-            .child(n.to_string())
+            .when(n > 0, |d| d.child(n.to_string()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.toggle_side(side.clone());

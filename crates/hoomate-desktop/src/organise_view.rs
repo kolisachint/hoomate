@@ -1667,7 +1667,7 @@ impl Hoomate {
                 div()
                     .text_size(fs(13.))
                     .text_color(t.muted)
-                    .child("Everything in this chat comes along: messages, artefacts and context.")
+                    .child("Everything in this chat comes along.")
                     .into_any_element(),
             );
         }

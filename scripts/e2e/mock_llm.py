@@ -12,6 +12,7 @@ next to the run) with three scripts, picked per request:
   final line. A reply gets one more line, and the restarted session's first turn waits long
   enough for the driver to stop it.
 
+- helpers (`helpers` in the driver): a request that names "three-deep", and the helpers it leads to.
 - the things made (`made_things` in the driver): a request that names `<kind>-<chat|task>-<yes|no>`.
   Each makes its kind of file, or asks for the Image tool.
 
@@ -87,6 +88,40 @@ WORKER = [
     # hoocode, this line would show up in the task's thread after the stop.
     {"delay_s": 8, "text": "Starting over."},
 ]
+
+
+
+def helper(n: int, what: str, beside: bool) -> dict[str, Any]:
+    """Gives a part to a helper, which works beside its agent or is waited for."""
+    return {
+        "tool_calls": [
+            {
+                "id": f"call_helper_{n}",
+                "name": "Agent",
+                "arguments": {
+                    "subagent_type": "general-purpose",
+                    "description": "Find the bird",
+                    "prompt": what,
+                    "background": beside,
+                },
+            }
+        ]
+    }
+
+
+# Helpers three levels deep: the task gives a part to one, which asks a second, which asks a third.
+HELPERS = {
+    "three-deep": [helper(1, "bird-one: ask another helper", True), {"text": "A helper is on it."}]
+    + [{"text": "Bird: heron."}] * 2,
+    "bird-one": [helper(2, "bird-two: ask another helper", False), {"text": "heron"}, {"text": "heron"}],
+    "bird-two": [helper(3, "bird-three: name a bird", False), {"text": "heron"}, {"text": "heron"}],
+    "bird-three": [{"delay_s": 4, "text": "heron"}] * 2,
+    # The same, stopped while the third is at it.
+    "stop-deep": [helper(1, "heron-one: ask another helper", True)] + [{"text": "A helper is on it."}] * 2,
+    "heron-one": [helper(2, "heron-two: ask another helper", False), {"text": "heron"}],
+    "heron-two": [helper(3, "heron-three: write", False), {"text": "heron"}],
+    "heron-three": [{"delay_s": 60, "text": "heron"}],
+}
 
 CASE = re.compile(r"\b(doc|page|chart|image|pair|pick)-(chat|task)-(yes|no)")
 
@@ -183,6 +218,9 @@ def main() -> int:
                 text = c if isinstance(c, str) else str(c)
                 if "<context>" in text:
                     return "channel"
+                for name in HELPERS:
+                    if name in text:
+                        return name
                 if "day bag" in text:
                     return "chat"
                 if case := CASE.search(text):
@@ -193,7 +231,12 @@ def main() -> int:
 
     log = sys.argv[3] if len(sys.argv) > 3 else None
     provider = Routed(
-        {"channel": Route("channel", CHANNEL), "chat": Route("chat", CHAT), "worker": Route("worker", WORKER)},
+        {
+            "channel": Route("channel", CHANNEL),
+            "chat": Route("chat", CHAT),
+            "worker": Route("worker", WORKER),
+            **{name: Route(name, turns) for name, turns in HELPERS.items()},
+        },
         log_path=log,
         default="worker",
     )

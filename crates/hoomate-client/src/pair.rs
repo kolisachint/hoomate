@@ -35,11 +35,9 @@ pub enum PairError {
 impl std::fmt::Display for PairError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            PairError::NotAPairingLine => {
-                "that is not a pairing line: it starts with hoomate:// (run `hoomate pair` on the host)"
-            }
-            PairError::NoToken => "the pairing line has no token",
-            PairError::NoHost => "the pairing line has no host",
+            PairError::NotAPairingLine => "This is not a pairing line. It starts with hoomate://",
+            PairError::NoToken => "The pairing line has no token.",
+            PairError::NoHost => "The pairing line has no host.",
         })
     }
 }

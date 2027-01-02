@@ -28,7 +28,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
 use hoomate_core::when::Zone;
-use hoomate_core::{attach, board, context, feed, told};
+use hoomate_core::{attach, board, context, feed, shown, told};
+use hoomate_engine::hoocode::RUN_A_COMMAND;
 use hoomate_engine::{
     ANSWER_ONLY, APPROVE_TASK, ASK_FIRST, DECLINE, EngineEvent, Role, TaskBrief, channel_key,
     channel_of, tools,
@@ -152,9 +153,22 @@ struct Made {
     wrote: Vec<Document>,
 }
 
+/// An approval whose agent gave no reason says what the command would do, where that is known.
+fn in_plain_words(mut ask: Ask) -> Ask {
+    if ask.question == RUN_A_COMMAND
+        && let Some(cmd) = ask.detail.strip_prefix("$ ")
+        && let Some(does) = shown::would_do(cmd.rsplit_once("\nin ").map_or(cmd, |(c, _)| c))
+    {
+        ask.question = format!("OK to {does}?");
+    }
+    ask
+}
+
 /// A task's summary while it waits in line.
 pub const WAITING_IN_LINE: &str = "Queued.";
 const STARTING: &str = "Starting.";
+/// Why a task stopped that ran, or waited for an answer, when the host ended.
+const RESTARTED: &str = "hoomate restarted while this was going on";
 /// What an agent hears when the person stopped the step that looked stuck.
 const RETRY: &str = "The person stopped the step you were on, because it looked stuck. See what it \
 left behind, then go on from there. If the same step may hang again, do it another way.";
@@ -305,9 +319,8 @@ impl Host {
             self.say(
                 Place::Channel(id),
                 Author::Coordinator,
-                "Hi, I'm hoomate. Ask me anything here. I answer small things myself and hand real \
-                 work to a task you can follow. Add a channel for each part of your life or work, \
-                 so each has its own folder and memory. For a quick question, start a chat.",
+                "Hi, I'm hoomate. Ask me for anything. Bigger work becomes a task, and its result \
+                 shows here.",
                 None,
             );
         }
@@ -328,7 +341,7 @@ impl Host {
             self.settle(
                 &Place::Channel(id),
                 None,
-                "The host restarted, so this question was dropped.",
+                "hoomate restarted, so this question was dropped.",
             );
         }
         // Nor does an agent answer now.
@@ -371,11 +384,9 @@ impl Host {
                     t.state = TaskState::Stopped;
                     t.ask = None;
                     t.queued = false;
-                    self.settle_task_item(&t, "The host restarted.");
-                    self.activity(
-                        &t.id,
-                        "The host restarted, so this worker stopped. Reply and it goes on in the same session.",
-                    );
+                    t.failure = Some(RESTARTED.into());
+                    self.settle_task_item(&t, "hoomate restarted.");
+                    self.activity(&t.id, "hoomate restarted, so this stopped.");
                     self.put(t);
                 }
                 _ => {}
@@ -1704,6 +1715,13 @@ impl Host {
         if matches!(e, EngineEvent::Finished { .. }) {
             self.turns_sent.remove(&key);
         }
+        let e = match e {
+            EngineEvent::Asks { task_id, ask } => EngineEvent::Asks {
+                task_id,
+                ask: in_plain_words(ask),
+            },
+            e => e,
+        };
         if let Some(channel) = channel_of(&key) {
             let channel = channel.to_string();
             if !self.hear(&key, &e) {
@@ -1734,6 +1752,7 @@ impl Host {
             }
             EngineEvent::Said { task_id, text } => {
                 if let Some(mut t) = self.task(&task_id) {
+                    let text = by_name(&text, &self.task_folder(&t), !t.folder.is_empty());
                     self.say(Place::Task(task_id.clone()), Author::Worker, &text, None);
                     // Words that were only code leave no summary, so a result made of them reads
                     // "<title> is done." rather than older in-between words.
@@ -1967,6 +1986,7 @@ impl Host {
             }
             EngineEvent::Said { .. } if self.offered.contains(&channel.id) => {}
             EngineEvent::Said { text, .. } => {
+                let text = by_name(&text, &channel.folder, false);
                 self.answered(&channel.id, &text);
                 // One hand-over: the agent's words carry the task's card, so the channel gets
                 // one line, not two that say the same.
@@ -2057,7 +2077,7 @@ impl Host {
                     self.say(
                         place,
                         Author::Activity,
-                        &format!("I could not answer: {reason}."),
+                        &format!("I could not answer: {}.", shown::reason(&reason)),
                         None,
                     );
                 }
@@ -2434,24 +2454,147 @@ fn files_for(task_folder: &str, channel_folder: &str, files: &[String]) -> Vec<S
     files.iter().map(|f| format!("{base}/{f}")).collect()
 }
 
-fn relative(path: &str, folder: &str) -> String {
+/// A folder's path, and its path without links where that is another one: on a Mac an agent in
+/// `/var/x` also says `/private/var/x`.
+fn paths_of(folder: &str) -> Vec<String> {
     let folder = folder.trim_end_matches('/');
-    match path.strip_prefix(folder).and_then(|r| r.strip_prefix('/')) {
-        Some(rest) if !folder.is_empty() && !rest.is_empty() => rest.to_string(),
-        _ => path.to_string(),
+    if folder.len() < 2 {
+        return Vec::new();
+    }
+    let real = std::fs::canonicalize(folder)
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_string))
+        .filter(|real| real != folder);
+    [Some(folder.to_string()), real]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+fn relative(path: &str, folder: &str) -> String {
+    paths_of(folder)
+        .iter()
+        .find_map(|f| path.strip_prefix(f.as_str())?.strip_prefix('/'))
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(path)
+        .to_string()
+}
+
+/// `text` with `to` for each `from` that begins a path, never one inside a longer path.
+fn swap_path(text: &str, from: &str, to: &str) -> String {
+    let inside = |c: char| c.is_alphanumeric() || "/_-.~%".contains(c);
+    let mut out = String::new();
+    let mut at = 0;
+    for (i, _) in text.match_indices(from) {
+        if i < at || text[..i].chars().next_back().is_some_and(inside) {
+            continue;
+        }
+        out.push_str(&text[at..i]);
+        out.push_str(to);
+        at = i + from.len();
+    }
+    out + &text[at..]
+}
+
+/// An agent's words with the files of its folder by their own names: "Saved to owl.png", not "Saved
+/// to /Users/ann/hoomate/channels/birds/owl.png". The apps open a link by its path in the channel's
+/// folder; `elsewhere`, a task in a folder of its own, it keeps its whole path.
+fn by_name(text: &str, folder: &str, elsewhere: bool) -> String {
+    let paths = paths_of(folder);
+    let Some(whole) = paths.first().map(|f| format!("{f}/")) else {
+        return text.to_string();
+    };
+    let mut text = text.to_string();
+    for f in &paths {
+        for from in [
+            format!("file://{}/", f.replace(' ', "%20")),
+            format!("file://{f}/"),
+            format!("{f}/"),
+        ] {
+            text = swap_path(&text, &from, &whole);
+        }
+    }
+    // The folder itself keeps its path.
+    let short = |text: &str| -> String {
+        let mut out = String::new();
+        for (i, part) in text.split(&whole).enumerate() {
+            let named = part.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+            let inside = out.ends_with(|c: char| c.is_alphanumeric() || "/_-.~%".contains(c));
+            if i > 0 && (!named || inside) {
+                out.push_str(&whole);
+            }
+            out.push_str(part);
+        }
+        out
+    };
+    let parts: Vec<String> = text
+        .split("](")
+        .enumerate()
+        .map(|(i, part)| match part.strip_prefix(&whole) {
+            Some(rest) if i > 0 && elsewhere => format!("{whole}{}", short(rest)),
+            _ => short(part),
+        })
+        .collect();
+    parts.join("](")
+}
+
+/// `text` without "Status: complete" in front: that a task is done is said beside its words.
+fn without_status(text: &str) -> &str {
+    let plain = text.trim_start_matches(['*', '_', ' ']);
+    let Some(head) = plain.get(..7).filter(|h| h.eq_ignore_ascii_case("status:")) else {
+        return text;
+    };
+    let rest = plain[head.len()..].trim_start_matches(['*', '_', ' ']);
+    let word = rest
+        .split(|c: char| !c.is_alphabetic())
+        .next()
+        .unwrap_or_default();
+    let good = ["complete", "completed", "done", "success", "successful"];
+    let after = &rest[word.len()..];
+    let ends = after
+        .trim_start_matches(['*', '_', ' '])
+        .starts_with(['.', '\n', '—', '–', ',', ';', '!']);
+    if good.contains(&word.to_lowercase().as_str()) && (ends || after.trim_matches('*').is_empty())
+    {
+        after.trim_start_matches(|c: char| !c.is_alphanumeric() && !"[`\"“(/~$".contains(c))
+    } else {
+        text
     }
 }
 
-/// A task's one-line summary from the agent's words: plain words only, never its code.
 /// A task's one-line summary from its worker's words: the first paragraph, without code or
-/// commands, cut short. None when nothing but code is left.
+/// commands, cut short. Of a list, its first point. Words that only lead to what follows ("The
+/// report:") are left out when something does. It ends with "…" when the task's page has more. None
+/// when nothing but code is left.
 fn summary_of(text: &str) -> Option<String> {
     let text = hoomate_core::shown::prose(text);
-    let para = text
-        .split("\n\n")
-        .map(|p| p.replace('\n', " "))
-        .find(|p| !p.trim().is_empty())?;
-    Some(cut(para.trim(), 160))
+    let mark = |l: &str| {
+        ["- ", "* ", "• "]
+            .iter()
+            .any(|m| l.trim_start().starts_with(m))
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for p in text.split("\n\n") {
+        let p = without_status(p.trim());
+        if mark(p) {
+            parts.extend(p.lines().filter_map(|l| {
+                let l = l.trim_start();
+                let l = l.strip_prefix(['-', '*', '•']).unwrap_or(l).trim();
+                // A point about the status is no result.
+                (without_status(l).len() == l.len()).then(|| l.to_string())
+            }));
+        } else {
+            parts.push(p.replace('\n', " ").trim().to_string());
+        }
+    }
+    parts.retain(|p| !p.is_empty());
+    let leads = |p: &String| p.trim_end_matches(['*', '_']).ends_with(':');
+    let at = parts.iter().position(|p| !leads(p)).unwrap_or(0);
+    let short = cut(parts.get(at)?.trim_start_matches("> "), 160);
+    if at + 1 < parts.len() && !short.ends_with('…') {
+        return Some(format!("{short} …"));
+    }
+    Some(short)
 }
 
 fn cut(s: &str, max: usize) -> String {

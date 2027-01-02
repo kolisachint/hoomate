@@ -242,17 +242,6 @@ impl Hoomate {
                             .track_scroll(&self.ask.scroll)
                             .p(zpx(7.))
                             .children(drawn),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .px(zpx(16.))
-                            .py(zpx(8.))
-                            .border_t_1()
-                            .border_color(t.border)
-                            .text_size(fs(12.))
-                            .text_color(t.faint)
-                            .child("Return sends or opens. ↑ ↓ choose. Esc closes."),
                     ),
             )
             .into_any_element()
@@ -310,7 +299,7 @@ impl Hoomate {
                     }),
             )
             .when(sends, |d| {
-                d.child(self.link("ask-where", "Change channel", cx, |this, _, _| {
+                d.child(self.link("ask-where", "Change", cx, |this, _, _| {
                     this.ask.picking = !this.ask.picking
                 }))
             })
