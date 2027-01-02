@@ -8,10 +8,7 @@ export HOME=$w/home HOOMATE_HOME=$w/hoomate; mkdir -p "$HOME/.hoocode" "$HOOMATE
 echo '{"providers":{"opencode-go":{"baseUrl":"https://opencode.ai/zen/go/v1"}}}' > "$HOME/.hoocode/models.json"
 echo '{"defaultProvider":"opencode-go","defaultModel":"muse-ember-1.1","autoNameSessions":false,"enableImage":true,"scopedModels":[{"model":"opencode-go/gpt-5.6-luna","image":"only"}]}' > "$HOME/.hoocode/settings.json"
 echo "{\"listen\":\"127.0.0.1:7466\",\"hoocode\":\"$(command -v hoocode)\",\"name\":\"laptop\"}" > "$HOOMATE_HOME/config.json"
-cat > "$HOME/.config/openbox/rc.xml" <<'X'
-<?xml version="1.0"?><openbox_config xmlns="http://openbox.org/3.4/rc"><applications><application class="*"><decor>no</decor></application></applications></openbox_config>
-X
-Xvfb :7 -screen 0 1280x800x24 >/dev/null 2>&1 & sleep 1; openbox >/dev/null 2>&1 & sleep 1
+Xvfb :7 -screen 0 1280x800x24 >/dev/null 2>&1 & sleep 1; openbox --config-file "$(dirname "$0")/openbox.xml" >/dev/null 2>&1 & sleep 1
 "$repo/target/debug/hoomate" host > "$w/host.log" 2>&1 &
 for i in $(seq 100); do grep -q "listening on" "$w/host.log" && break; sleep .2; done
 pair=$("$repo/target/debug/hoomate" pair 2>/dev/null)
