@@ -31,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A web search, a page or the browser asks for what it is** ("OK to search the web for “…”?"), with the tools that
   hoocode 1.0.31 brought. Before, each asked "OK to run a command on this machine?".
 - A result names a file of its folder by its name, not by its whole path, and its first line says something. A link
-  to such a file opens it on the iPhone. Before, the agent's `file://` links did nothing there.
+  to such a file opens it in the app. Before, the agent's `file://` links did nothing.
 - The feed stays at its end when a task opens beside it.
 - A task whose result is a list shows its first point on the card, not all of them in one line, and a page shown as
   text has its quotes and signs (`&ldquo;`, `&times;`).
