@@ -39,6 +39,6 @@ jobs:
           git config user.name github-actions; git config user.email actions@users.noreply.github.com
           git fetch -q origin walk/pictures && git switch -q -c walk/pictures origin/walk/pictures
           mkdir -p desktop-live; rm -f desktop-live/*
-          for f in /tmp/live/*.png; do convert "$f" -colors 200 desktop-live/$(basename "$f"); done
+          for f in $(ls /tmp/live/*.png 2>/dev/null); do convert "$f" -colors 200 desktop-live/$(basename "$f"); done
           cp /tmp/live.txt desktop-live/
           git add -A desktop-live; git commit -qm "pictures of the live walk"; git push -q origin walk/pictures

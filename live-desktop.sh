@@ -8,12 +8,12 @@ export HOME=$w/home HOOMATE_HOME=$w/hoomate; mkdir -p "$HOME/.hoocode" "$HOOMATE
 echo '{"providers":{"opencode-go":{"baseUrl":"https://opencode.ai/zen/go/v1"}}}' > "$HOME/.hoocode/models.json"
 echo '{"defaultProvider":"opencode-go","defaultModel":"muse-ember-1.1","autoNameSessions":false,"enableImage":true,"scopedModels":[{"model":"opencode-go/gpt-5.6-luna","image":"only"}]}' > "$HOME/.hoocode/settings.json"
 echo "{\"listen\":\"127.0.0.1:7466\",\"hoocode\":\"$(command -v hoocode)\",\"name\":\"laptop\"}" > "$HOOMATE_HOME/config.json"
-Xvfb :7 -screen 0 1280x800x24 >/dev/null 2>&1 & sleep 1; openbox --config-file "$(dirname "$0")/openbox.xml" >/dev/null 2>&1 & sleep 1
+Xvfb :7 -screen 0 1280x800x24 >/dev/null 2>&1 & sleep 2
 "$repo/target/debug/hoomate" host > "$w/host.log" 2>&1 &
 for i in $(seq 100); do grep -q "listening on" "$w/host.log" && break; sleep .2; done
 pair=$("$repo/target/debug/hoomate" pair 2>/dev/null)
 HOOMATE_HOME=$w/app "$repo/target/debug/hoomate-desktop" --pair "$pair" > "$w/app.log" 2>&1 &
-sleep 6; W=$(xdotool search --onlyvisible --class Hoomate | tail -1); xdotool windowmove $W 0 0 windowsize $W 1280 800; sleep 1
+sleep 6; W=$(xdotool search --onlyvisible --class Hoomate | tail -1); xdotool windowmove $W 0 0 windowsize $W 1280 800 windowfocus $W; sleep 1
 n=0; t0=$(date +%s)
 shot() { n=$((n+1)); import -window root "$out/$(printf %02d $n)-$1.png"; echo "$(( $(date +%s)-t0 ))s $1"; }
 ck() { xdotool mousemove $1 $2; sleep .2; xdotool click 1; sleep .5; }
@@ -26,7 +26,8 @@ for t in json.load(open(sys.argv[1]))["snapshot"]["tasks"]:
 P
 }
 # Answers what waits with key 1 on Home until no task works or waits, at most $2 seconds.
-settle() { local end=$(( $(date +%s)+$2 )) last=""; while [ $(date +%s) -lt $end ]; do
+limit() { grep -q "limit reached" "$HOOMATE_HOME/state.json" && { echo "usage limit reached: the walk ends"; rm -f "$out"/*.png; kill $(jobs -p); exit 0; }; }
+settle() { limit; local end=$(( $(date +%s)+$2 )) last=""; while [ $(date +%s) -lt $end ]; do
     s=$(tasks); [ "$s" != "$last" ] && { echo "$s" | sed 's/^/    /'; last=$s; }
     if echo "$s" | grep -q " needs_you "; then ck 50 70; shot "$1-asks"; xdotool mousemove 1100 600; xdotool key 1; sleep 3; continue; fi
     echo "$s" | grep -q " working " || { [ -n "$s" ] && break; }
@@ -35,7 +36,7 @@ deep() { python3 -I -c 'import os,sys; print(max([r.count("/subagents") for r,_,
 shot first
 ck 80 217; shot general
 say "What should I check before a long bike ride? Two sentences."; sleep 20; shot answer
-say "Write a one page packing list for a weekend in the hills, as a document."; sleep 15; shot list-started; settle list 240; ck 80 217; sleep 1; shot list-done
+say "Write a one page packing list for a weekend in the hills, as a document."; sleep 12; limit; shot list-started; settle list 240; ck 80 217; sleep 1; shot list-done
 ck 600 697; sleep 2; shot list-open; ck 310 22
 say "Start a task: compare a city bike, a gravel bike and an e-bike. Use three helpers at the same time, one per bike, and let the first of them use a helper of its own, which uses one more. Then make one web page with a table."
 for i in $(seq 90); do sleep 1; tasks | grep -q "helper" && break; done; tasks | sed 's/^/    /'; shot helpers-feed; ck 110 246; sleep 1; shot helpers-page; ck 1254 22
