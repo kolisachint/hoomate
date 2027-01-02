@@ -267,6 +267,8 @@ pub fn lines(ws: &Workspace, channel_id: &str, now: Millis, zone: &Zone) -> Vec<
                             .filter(|t| t.ask_id.as_ref() == Some(ask))
                     });
                 let text = match &m.item {
+                    // Its card asks the same, with the buttons.
+                    Some(_) if turn.is_some() => String::new(),
                     Some(_) => board::question_words(&m.text).to_string(),
                     // Code in a chat is part of the answer.
                     None if chat => m.text.clone(),
@@ -1130,5 +1132,34 @@ mod tests {
         let p = task_page(&ws, "t", 2 * MIN, &Zone::utc()).unwrap();
         let said: Vec<&str> = p.messages.iter().map(|l| l.id.as_str()).collect();
         assert_eq!(said, ["3:time", "3"]);
+    }
+
+    #[test]
+    fn a_question_of_the_channels_agent_is_asked_once() {
+        let mut ws = sample();
+        let mut c = ws.channel("garden").cloned().unwrap();
+        c.ask = Some(hoomate_protocol::Ask {
+            id: "a".into(),
+            kind: hoomate_protocol::AskKind::Input,
+            question: "Which bed?".into(),
+            detail: String::new(),
+            options: vec![],
+        });
+        ws.apply_unchecked(Change::Channel { channel: c });
+        let mut m = msg("1", Author::Coordinator, "Which bed?", None, MIN);
+        m.item = Some(FeedItem {
+            kind: ItemKind::Ask,
+            ask_id: Some("a".into()),
+            documents: vec![],
+            settled: None,
+        });
+        say(&mut ws, m);
+        let all = lines(&ws, "garden", MIN, &Zone::utc());
+        let LineKind::Say { text, turn, .. } = &all[1].kind else {
+            panic!("{all:?}");
+        };
+        // The card under the line has the words.
+        assert_eq!(text, "");
+        assert_eq!(turn.as_ref().unwrap().question, "Which bed?");
     }
 }
