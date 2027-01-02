@@ -16,7 +16,7 @@ unset OPENCODE_API_KEY
 cd ios
 TEST_RUNNER_HOOMATE_PAIRING="$pair" xcodebuild -project Hoomate.xcodeproj -scheme Hoomate \
   -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" -derivedDataPath build/DerivedData -resultBundlePath build/Live.xcresult \
-  CODE_SIGNING_ALLOWED=NO -only-testing:HoomateUITests/HoomateWalkTests/testLive test-without-building 2>&1 | grep -vE "^ +t =|Checking|Requesting" | sed "s#$pair#PAIR#g"
+  CODE_SIGNING_ALLOWED=NO -only-testing:HoomateUITests/HoomateWalkTests/testLive test-without-building 2>&1 | grep -vE "Checking|Requesting" | sed "s#$pair#PAIR#g"
 grep -q "limit reached" "$HOOMATE_HOME/state.json" && { echo "usage limit reached"; touch /tmp/limit; }
 python3 -I - "$HOOMATE_HOME/state.json" <<'P'
 import json,sys
