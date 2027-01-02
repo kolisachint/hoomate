@@ -160,23 +160,22 @@ fn only_starts(text: &str) -> bool {
     // A dot inside a name ("packing.md") ends no sentence.
     for s in text.split(". ").flat_map(|s| s.split("! ")) {
         let s = s.trim().trim_end_matches(['.', '!']);
-        if has(s, &["task"])
-            && has(
-                s,
-                &[
-                    "start",
-                    "set up",
-                    "kicked off",
-                    "created",
-                    "opened",
-                    "handed",
-                    "running",
-                ],
-            )
-        {
+        let begins = [
+            "start",
+            "set up",
+            "kicked off",
+            "created",
+            "opened",
+            "handed",
+        ];
+        // Anything more than that it starts is for the person to read.
+        if has(s, &["n't", " not ", "fail", "because", " but ", "already"]) {
+            return false;
+        }
+        if has(s, &["task"]) && has(s, &begins) {
             starts = true;
         } else if !(["on it", "sure", "ok", "okay", "got it", "will do"].contains(&s)
-            || has(s, &["result", "when it is done", "when it's done"]))
+            || has(s, &["result"]) && has(s, &["will", "when"]))
         {
             return false;
         }
@@ -1077,6 +1076,9 @@ mod tests {
         for said in [
             "You have three tasks running.\nThe oldest is the font one.",
             "I've started a task. Do you want it in French?",
+            "The font task is still running.",
+            "I couldn't start the task.",
+            "I've started a task. The result of the last one was 42.",
             "I've started a task for the list. Rain is likely, so pack a coat.",
             "It rains on Monday.",
         ] {

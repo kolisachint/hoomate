@@ -145,9 +145,11 @@ pub fn would_do(cmd: &str) -> Option<String> {
         "du",
     ];
     let plain = cmd.replace("2>&1", "").replace("2>/dev/null", "");
-    // A command in a command, a file written or read by the shell, another user, force.
+    // A command in a command, a file written or read by the shell, another user, force, and a
+    // backslash, which can hide where a command ends.
     let more = [
         "$(",
+        "\\",
         "`",
         ">",
         "<",
@@ -166,9 +168,21 @@ pub fn would_do(cmd: &str) -> Option<String> {
         if ["cd", "pwd", "echo", "true"].contains(&first) {
             continue;
         }
+        let has = |w: &[&str]| {
+            part.split_whitespace()
+                .any(|x| w.iter().any(|w| x.starts_with(w)))
+        };
         if LOOKS.contains(&first) {
+            // `sort -o` writes a file, `rg --pre` runs a program.
+            if has(&["-o", "--output", "--pre"]) {
+                return None;
+            }
             looks = true;
             continue;
+        }
+        // `FOO=1 npm test`: what is set can change what runs.
+        if first.contains('=') {
+            return None;
         }
         let (_, words) = command_words(part)?;
         let words = match words.strip_prefix("Ran the script ") {
@@ -180,6 +194,11 @@ pub fn would_do(cmd: &str) -> Option<String> {
             && ["-delete", "-exec", "-ok", "-fprint"]
                 .iter()
                 .any(|x| part.contains(x))
+        {
+            return None;
+        }
+        // A push can also delete or replace what is there.
+        if words == "push the changes" && has(&["-d", "--delete", "--mirror", "--prune", ":", "+"])
         {
             return None;
         }
@@ -583,6 +602,13 @@ mod tests {
             "echo hi > ~/.bashrc",
             "ls $(rm -rf x)",
             "git push --force",
+            "git push origin :main",
+            "git push origin --delete main",
+            "FOO=1 npm test",
+            "cargo test \\\"; mystery \\\"",
+            "cargo test & mystery",
+            "sort -o notes.md notes.md",
+            "rg --pre ./run.sh x",
             "sudo cargo test",
             "find . -delete",
             "find . -name '*.md' -exec rm {} +",
