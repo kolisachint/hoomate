@@ -121,7 +121,7 @@ fn meaning(a: &Ask, label: &str) -> Option<String> {
 pub fn stop_reason(t: &Task) -> String {
     match &t.failure {
         Some(f) => {
-            let mut s = without_status(f.trim()).trim_end_matches('.').to_string();
+            let mut s = crate::shown::reason(f).to_string();
             if s.is_empty() {
                 s = "It failed".into();
             }
@@ -134,14 +134,6 @@ pub fn stop_reason(t: &Task) -> String {
             format!("{s}.")
         }
         None => "You stopped it.".into(),
-    }
-}
-
-/// A provider's error without the number in front: "400 No such model" says "No such model".
-fn without_status(s: &str) -> &str {
-    match s.split_once(' ') {
-        Some((n, rest)) if n.len() == 3 && n.bytes().all(|b| b.is_ascii_digit()) => rest.trim(),
-        _ => s,
     }
 }
 
@@ -1062,7 +1054,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_leaves_out_the_number() {
+    fn a_stops_reason_begins_with_a_capital() {
         let mut t = task("t", "garden", TaskState::Stopped, 1);
         for (why, said) in [
             ("you declined the change", "You declined the change."),
@@ -1071,8 +1063,6 @@ mod tests {
             t.failure = Some(why.into());
             assert_eq!(stop_reason(&t), said);
         }
-        assert_eq!(without_status("400 No such model"), "No such model");
-        assert_eq!(without_status("3 of 5 tests fail"), "3 of 5 tests fail");
     }
 
     #[test]

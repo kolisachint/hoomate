@@ -105,11 +105,13 @@ jobs:
           OPENCODE_API_KEY: ${{ matrix.mode == 'live' && secrets.OPENCODE_API_KEY || '' }}
         run: |
           set +e
-          # The report is posted on the PR, so the key is taken out of it before it is saved.
+          # The report is posted on the PR, so the key and the name of the OpenCode workspace, which
+          # its errors show, are taken out of it before it is saved.
           scripts/e2e/run.sh "$MODE" 2>&1 \
-            | python3 -u -c 'import os, sys
+            | python3 -u -c 'import os, re, sys
           key = os.environ.get("OPENCODE_API_KEY", "")
           for line in sys.stdin:
+              line = re.sub(r"wrk_\w+", "***", line)
               sys.stdout.write(line.replace(key, "***") if key else line)' \
             | tee e2e-report.txt
           status=${PIPESTATUS[0]}

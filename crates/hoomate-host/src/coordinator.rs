@@ -2075,7 +2075,7 @@ impl Host {
                     self.say(
                         place,
                         Author::Activity,
-                        &format!("I could not answer: {reason}."),
+                        &format!("I could not answer: {}.", shown::reason(&reason)),
                         None,
                     );
                 }

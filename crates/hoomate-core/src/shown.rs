@@ -500,12 +500,28 @@ fn strip<'a>(text: &'a str, note: Option<&'static str>) -> Cow<'a, str> {
     Cow::Owned(tidy.join("\n"))
 }
 
+/// An error as a person needs it: its first sentence, without the number in front. "429 Usage limit
+/// reached (5-hour, resets in 35m). To keep going, an owner can …" says "Usage limit reached (5-hour,
+/// resets in 35m)". All of it is in the error's own line, with Every step.
+pub fn reason(error: &str) -> &str {
+    let s = error.trim();
+    let s = match s.split_once(' ') {
+        Some((n, rest)) if n.len() == 3 && n.bytes().all(|b| b.is_ascii_digit()) => rest.trim(),
+        _ => s,
+    };
+    let first = s.split(['\n', '\r']).next().unwrap_or(s);
+    let first = first.split(". ").next().unwrap_or(first);
+    first.trim_end_matches('.').trim()
+}
+
 /// Whether an activity line is about the agents' tool work, shown with Every step only. The
 /// host marks such lines ([`Message::step`]); lines saved before it did are known by their form:
 /// in a task the engine's "Ran …", "Declined: …" and "Changed …", in a channel a task's step.
 fn is_step(m: &Message, in_task: bool) -> bool {
     m.author == Author::Activity
         && (m.step
+            // The stop, or "I could not answer", says it for the person.
+            || m.text.starts_with("Error: ")
             || if in_task {
                 ["Ran ", "Declined: ", "Changed "]
                     .iter()
@@ -909,5 +925,41 @@ mod tests {
             ids(visible(&list, true, true, true)),
             ["1", "2", "4", "5", "6"]
         );
+    }
+
+    #[test]
+    fn an_error_is_said_once_and_shortly() {
+        for (error, said) in [
+            ("400 No such model", "No such model"),
+            ("3 of 5 tests fail.", "3 of 5 tests fail"),
+            (
+                "429 Go usage limit reached (5-hour, resets in 35m). To keep going, turn on Use \
+                 balance at https://example.com/x. (the provider asked to wait 34m)",
+                "Go usage limit reached (5-hour, resets in 35m)",
+            ),
+            ("hoocode ended\nstack …", "hoocode ended"),
+            ("", ""),
+        ] {
+            assert_eq!(reason(error), said);
+        }
+        let list = [
+            m("1", Author::You, "Hi"),
+            m(
+                "2",
+                Author::Activity,
+                "Error: 429 Go usage limit reached. To keep going, …",
+            ),
+            m(
+                "3",
+                Author::Activity,
+                "I could not answer: Go usage limit reached.",
+            ),
+        ];
+        let ids = |every| -> Vec<String> {
+            let seen = visible(&list, every, false, false);
+            seen.into_iter().map(|m| m.id.clone()).collect()
+        };
+        assert_eq!(ids(false), ["1", "3"]);
+        assert_eq!(ids(true), ["1", "2", "3"]);
     }
 }

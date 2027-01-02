@@ -16,7 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Questions say what each answer means** beside it, without Show details.
 - **Settings, hints and empty pages** are a few words each, on the desktop and the iPhone. A chat on the
   iPhone no longer repeats its first words as a title.
-- Reasons of a provider lose the error number in front.
+- **An error is said once, in its first sentence**: "Go usage limit reached (5-hour, resets in 35m)". All of it
+  is there with Every step.
 
 ### Fixed (2027-01-02)
 - **Documents and tables only read.** The desktop's viewer showed a text cursor after a press, and bars that add
