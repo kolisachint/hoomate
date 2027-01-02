@@ -52,7 +52,7 @@ extension HoomateWalkTests {
         }
         sleep(25)
         shot(app, "L05-helpers-feed")
-        let open = app.buttons.matching(identifier: "task.card").allElementsBoundByIndex.last ?? card
+        let open = app.buttons.matching(identifier: "task.open").allElementsBoundByIndex.last ?? card
         if open.exists, open.isHittable { open.tap() }
         sleep(2)
         shot(app, "L06-helpers-task")
