@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: the Android app (2027-01-02)
+- **hoomate on an Android phone** (Android 8 or newer): `Hoomate-android.apk` on each release. It has the
+  iPhone's places, pages and words, in light and dark, and the phone's own Back.
+- Everything an agent makes opens to look at: documents with diagrams and formulas, tables, web pages,
+  pictures you can bring closer, and video. Share and Save a copy are there too.
+- A tap on the line from `hoomate pair` opens the app with it.
+- **This first app has to be uninstalled once before you install the next version**, and then paired again. That
+  loses only what the phone kept: the pairing, its own settings and its copies. Your laptop keeps everything.
+
+### Changed: fewer words, and the ones that count (2027-01-02)
+- **A task's card speaks for itself.** The agent no longer announces each task above its card, and a task's
+  page no longer repeats its brief, its result and your answers under Messages.
+- **Home** shows what waits, with the task's name on every row, and says nothing when its lists say it. Empty
+  lists are gone. Now shows only when something works or is scheduled, and never says "All quiet" while you
+  are waited for.
+- **Questions say what each answer means** beside it, without Show details.
+- **Settings, hints and empty pages** are a few words each, on the desktop and the iPhone. A chat on the
+  iPhone no longer repeats its first words as a title.
+- **An error is said once, in its first sentence**: "Go usage limit reached (5-hour, resets in 35m)". All of it
+  is there with Every step.
+
+### Fixed (2027-01-02)
+- **Documents and tables only read.** The desktop's viewer showed a text cursor after a press, and bars that add
+  rows and columns to a table. They did nothing (Inkuno's reader).
+- **A task that works with helpers says so** ("Working with 3 helpers"). Before, it said "Thinking", and after
+  ten minutes that it may be stuck. Helpers three levels deep, and a Stop that ends them all, are now part of the
+  end-to-end check, which runs with hoocode 1.0.32.
+- **After a restart** a task says "hoomate restarted while this was going on." Before, it said that you
+  stopped it.
+- A new file asks "OK to create…", not "OK to change…", and a simple command is said in words.
+- **A web search, a page or the browser asks for what it is** ("OK to search the web for “…”?"), with the tools that
+  hoocode 1.0.31 brought. Before, each asked "OK to run a command on this machine?".
+- **A finished task's page shows its whole answer.** It had only the first lines, at most 160 characters, and the rest
+  could not be read anywhere. In the channel, "…" says that there is more.
+- A result names a file of its folder by its name, not by its whole path, and its first line says something. A link
+  to such a file opens it in the app. Before, the agent's `file://` links did nothing.
+- A task's agent writes files itself and leaves its helpers the looking up: hoocode refuses what a helper needs
+  permission for, and the person never hears of it.
+- The feed stays at its end when a task opens beside it.
+- A task whose result is a list shows its first point on the card, not all of them in one line, and a page shown as
+  text has its quotes and signs (`&ldquo;`, `&times;`).
+
 ### Fixed: a document with many formulas or diagrams no longer freezes the iPhone app (2026-12-27)
 - With more than 64 of them the viewer drew the same ones again and again, until iOS closed the app. The fix
   is in Inkuno's viewer, now at v0.1.18 (was v0.1.12).

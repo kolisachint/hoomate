@@ -71,7 +71,7 @@ fn inkuno_theme(t: Theme, zoom: f32) -> inkuno_ui::theme::Theme {
     let mut prefs = inkuno_logic::prefs::Prefs::parse("");
     prefs.size = (prefs.size * zoom).clamp(11., 32.);
     inkuno_ui::theme::Theme {
-        // A page to read, not a file to edit.
+        // A page to read, not a file to edit: what was pressed shows no text cursor.
         line_numbers: false,
         ..inkuno_ui::theme::Theme::of(&prefs, appearance)
     }

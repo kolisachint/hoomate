@@ -505,6 +505,17 @@ fn entities(text: &str) -> String {
         .replace("&mdash;", "—")
         .replace("&ndash;", "–")
         .replace("&hellip;", "…")
+        .replace("&ldquo;", "“")
+        .replace("&rdquo;", "”")
+        .replace("&lsquo;", "‘")
+        .replace("&rsquo;", "’")
+        .replace("&middot;", "·")
+        .replace("&bull;", "•")
+        .replace("&times;", "×")
+        .replace("&deg;", "°")
+        .replace("&euro;", "€")
+        .replace("&pound;", "£")
+        .replace("&copy;", "©")
         .replace("&amp;", "&")
 }
 
@@ -546,12 +557,12 @@ mod html_tests {
     #[test]
     fn a_page_reads_as_markdown() {
         let html = r#"<!doctype html><html><head><title>T</title><style>p{color:red}</style></head>
-<body><h1>Seed kits</h1><p>Three kits <b>fit</b> the beds &amp; the budget.</p>
+<body><h1>Seed kits</h1><p>Three kits <b>fit</b> the beds &amp; the &ldquo;budget&rdquo;.</p>
 <ul><li>Kit A</li><li><a href="https://a.example">Kit B</a></li></ul>
 <ol><li>Order</li><li>Plant</li></ol><script>alert(1)</script><pre>a  b</pre></body></html>"#;
         assert_eq!(
             html_as_markdown(html),
-            "# Seed kits\n\nThree kits **fit** the beds & the budget.\n\n- Kit A\n- [Kit B](https://a.example)\n\n1. Order\n2. Plant\n\n```\na  b\n```\n"
+            "# Seed kits\n\nThree kits **fit** the beds & the “budget”.\n\n- Kit A\n- [Kit B](https://a.example)\n\n1. Order\n2. Plant\n\n```\na  b\n```\n"
         );
     }
 

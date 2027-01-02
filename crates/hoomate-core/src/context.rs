@@ -65,13 +65,13 @@ pub fn page(ws: &Workspace, channel_id: &str, now: Millis, zone: &Zone) -> Conte
     talk.reverse();
     ContextPage {
         about: if talk.is_empty() {
-            "This is a clean slate. Pinned things and instructions are all the agent has."
+            "A clean slate."
         } else {
-            "Start fresh clears “This conversation”. Pinned things and your messages stay."
+            "Start fresh clears what is not pinned. Your messages stay."
         }
         .into(),
         pin_hint: format!(
-            "Pin {} and it stays when you start fresh.",
+            "Pin {} to keep it when you start fresh.",
             if c.chat {
                 "an answer or an artefact"
             } else {

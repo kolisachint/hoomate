@@ -121,7 +121,7 @@ struct AskSheet: View {
                 }
             }
         } label: {
-            Text("Change channel")
+            Text("Change")
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(Palette.accent)
                 .frame(minHeight: 34)
@@ -404,9 +404,9 @@ struct ScheduleSheet: View {
             DatePicker("Time", selection: time, displayedComponents: .hourAndMinute)
                 .accessibilityIdentifier("schedule.time")
             HStack {
-                Text("Where the result goes")
+                Text("Channel")
                 Spacer()
-                Picker("Where the result goes", selection: $form.channelId) {
+                Picker("Channel", selection: $form.channelId) {
                     ForEach(store.read([]) { $0.workChannels() }, id: \.id) { Text($0.label).tag($0.id) }
                 }
                 .accessibilityIdentifier("schedule.channel")
@@ -647,7 +647,7 @@ struct NewSheet: View {
             run: create
         ) {
             if chat != nil {
-                QuietLine("Everything in this chat comes along: messages, artefacts and context.")
+                QuietLine("Everything in this chat comes along.")
             }
             Field(name: "Name") {
                 TextField(channel ? "e.g. Garden" : "e.g. Side projects", text: $name)

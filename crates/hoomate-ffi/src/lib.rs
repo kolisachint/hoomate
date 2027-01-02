@@ -1,4 +1,5 @@
-//! The hoomate client and the shared pages, exported to Swift through UniFFI (proc-macro mode).
+//! The hoomate client and the shared pages, exported to Swift and Kotlin through UniFFI
+//! (proc-macro mode).
 //!
 //! The iPhone app (`ios/`) links `HoomateCore.xcframework` built from this crate and imports the
 //! Swift module `HoomateCore` generated into `ios/Generated/` (`scripts/build-ios-core.sh`). The
@@ -9,6 +10,10 @@
 //! - `pages`: the reads, one call a page.
 //! - `acts`: what the person does: write, answer, schedule, the menus, and Undo.
 //! - `settings`: the Settings pages.
+//! - `reader` (Android): a Markdown document as a page for the web view.
+//!
+//! The Android app (`android/`) loads the same crate as `libhoomate_ffi.so`, with its Kotlin
+//! bindings in the package `dev.hoomate.core` (`scripts/build-android-core.sh`).
 //!
 //! Every call is cheap and returns plain records: the app reads again when its listener hears
 //! `on_changed`. The listener is called on the client's own thread, so Swift hops to the main
@@ -25,6 +30,8 @@ use hoomate_protocol::ClientMessage;
 
 mod acts;
 mod pages;
+#[cfg(any(target_os = "android", test))]
+mod reader;
 mod settings;
 mod views;
 pub use acts::{BoxTime, FileToSend, QuickTime, Said, WhoDecides};
@@ -33,6 +40,7 @@ pub use settings::*;
 
 // Inkuno's core, linked into this library for Inkuno's Swift package (the document viewer), which
 // calls it through its own bindings. Nothing here uses it, so name it to keep it linked.
+#[cfg(not(target_os = "android"))]
 use inkuno_ffi as _;
 
 uniffi::setup_scaffolding!();
@@ -433,7 +441,8 @@ impl HoomateClient {
 
     /// What the phone itself needs, then what the laptop does. The phone can't allow the laptop's.
     pub fn needs(&self) -> Vec<NeedRow> {
-        let local = self.client.pairing().is_local();
+        // Android lets an app reach the local network without asking.
+        let local = cfg!(not(target_os = "android")) && self.client.pairing().is_local();
         let reached = self.client.status().is_connected();
         self.client.with_workspace(|ws| {
             needs::phone(ws, local, reached)

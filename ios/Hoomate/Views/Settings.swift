@@ -116,7 +116,7 @@ private struct WorkstationPage: View {
                         Button("Pair again", role: .destructive) { store.unpair() }
                     }
             } footer: {
-                Text("Forgets this laptop on the phone. Paste a new line from `hoomate pair` to pair again.")
+                Text("Needs a new line from `hoomate pair`.")
             }
         }
     }
@@ -136,7 +136,7 @@ private struct PermissionsPage: View {
     var body: some View {
         Section {
             if store.needs.isEmpty {
-                Text("hoomate needs nothing from this iPhone or your laptop now.")
+                Text("Nothing to allow.")
                     .foregroundStyle(Palette.muted)
                     .accessibilityIdentifier("settings.needs")
             }
@@ -172,8 +172,6 @@ private struct AboutPage: View {
                 InfoRow(label: "This app", value: "hoomate-ios \(Store.version)")
                 InfoRow(label: "hoomate host", value: store.hostVersions.host.isEmpty ? "Not known yet" : store.hostVersions.host)
                 InfoRow(label: "hoocode", value: store.hostVersions.hoocode.isEmpty ? "Not known yet" : store.hostVersions.hoocode)
-            } footer: {
-                Text("Settings that apply to every device are saved on the host.")
             }
         }
     }
@@ -276,7 +274,7 @@ private struct AppearancePage: View {
                 }
                 .accessibilityIdentifier("settings.emoji")
             } footer: {
-                Text("These are kept on this phone only.")
+                Text("Only on this phone.")
             }
         }
     }
@@ -341,16 +339,11 @@ private struct HostSettingsPage: View {
     @ViewBuilder private func agents(_ s: HostSettings) -> some View {
         Section {
             Toggle(isOn: bind(\.startWithoutAsking)) {
-                Labelled("Channel agent starts tasks without asking", help: "Off: it offers to start a task or just answer first.")
+                Text("Start tasks without asking")
             }
             .accessibilityIdentifier("settings.autostart")
             HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Show")
-                    Text("Final answer: each turn's last words, no code or commands.")
-                        .font(.footnote)
-                        .foregroundStyle(Palette.muted)
-                }
+                Text("Show")
                 Spacer()
                 Picker("Show", selection: bind(\.postEveryStep)) {
                     Text("Final answer").tag(false)
@@ -379,13 +372,13 @@ private struct HostSettingsPage: View {
         }
         Section {
             Stepper(value: bind(\.maxRunning), in: 1...16) {
-                Labelled("Tasks running at once: \(s.maxRunning)", help: "No limit per channel. Tasks waiting on you or stopped free their place; the rest queue.")
+                Labelled("Tasks at the same time: \(s.maxRunning)", help: "The rest wait in line.")
             }
             .accessibilityIdentifier("settings.running")
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Close idle sessions after")
-                    Text("A closed session resumes when the task gets a message.")
+                    Text("They open again with your next message.")
                         .font(.footnote)
                         .foregroundStyle(Palette.muted)
                 }
@@ -401,7 +394,7 @@ private struct HostSettingsPage: View {
                     Text(label).tag(UInt32(index))
                 }
             } label: {
-                Labelled("A chat archives itself after", help: "Counted from its last message. Nothing in it is lost.")
+                Labelled("Archive a chat after")
             }
             .pickerStyle(.menu)
             .accessibilityIdentifier("settings.keepchats")
@@ -410,7 +403,7 @@ private struct HostSettingsPage: View {
                     Text(label).tag(UInt32(index))
                 }
             } label: {
-                Labelled("When the laptop was asleep at a scheduled time")
+                Labelled("A schedule missed while asleep")
             }
             .pickerStyle(.menu)
             .accessibilityIdentifier("settings.missed")
@@ -419,7 +412,7 @@ private struct HostSettingsPage: View {
 
     @ViewBuilder private func approvals(_ s: HostSettings) -> some View {
         Section {
-            Picker("When a task wants to run a command or change files", selection: bind(\.ask)) {
+            Picker("Before commands and file changes", selection: bind(\.ask)) {
                 ForEach(askChoices(), id: \.label) { c in Text(c.label).tag(c.choice) }
             }
             .pickerStyle(.inline)
@@ -439,14 +432,14 @@ private struct HostSettingsPage: View {
         } header: {
             Text("Always ask before").textCase(nil)
         } footer: {
-            Text("The agent is told to ask first before these steps. hoocode doesn't enforce this.")
+            Text("Agents are told to ask. hoocode doesn't enforce it.")
         }
         Section {
             Picker("File access", selection: bind(\.files)) {
                 ForEach(filesChoices(), id: \.label) { c in Text(c.label).tag(c.choice) }
             }
         } footer: {
-            Text("File access limits what hoocode's own file edits can change. It does not limit shell commands. Channels can set their own approvals on the Mac.")
+            Text("File access limits edits, not commands: a command can still reach other folders.")
         }
     }
 
@@ -458,14 +451,14 @@ private struct HostSettingsPage: View {
                 .autocorrectionDisabled()
                 .onSubmit(save)
                 .accessibilityIdentifier("settings.ntfyserver")
-            TextField("Topic (your phone subscribes to it)", text: edit(\.ntfyTopic))
+            TextField("Topic", text: edit(\.ntfyTopic))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .onSubmit(save)
         } header: {
             Text("Phone alerts through ntfy").textCase(nil)
         } footer: {
-            Text("Sent by your laptop when a task needs you. Anyone who knows the topic can read the alerts, so pick a long random one. Press Return to save.")
+            Text("Only when something needs you. Anyone who knows the topic can read them, so pick a long random one.")
         }
         Section {
             Toggle("Quiet hours", isOn: Binding(
@@ -490,7 +483,7 @@ private struct HostSettingsPage: View {
                 }
             }
         } footer: {
-            Text("No phone alerts between these times, on your laptop's clock.")
+            Text("No alerts in these hours.")
         }
     }
 
@@ -514,7 +507,7 @@ private struct MorningLineSection: View {
             }
             .accessibilityIdentifier("settings.morning")
         } footer: {
-            Text("Home starts with how your tasks stand, from this time until noon. Kept on this phone only.")
+            Text("What finished overnight, until noon.")
         }
     }
 }
@@ -632,7 +625,7 @@ struct ChannelSettingsView: View {
                     } header: {
                         Text("Open in hoocode").textCase(nil)
                     } footer: {
-                        Text("For people who use hoocode in a terminal.")
+                        Text("For use in a terminal.")
                     }
                 }
                 Section {
@@ -648,11 +641,11 @@ struct ChannelSettingsView: View {
                     }
                 } footer: {
                     if can(.archive, lines) {
-                        Text("Archive keeps everything, and Settings, Channels brings it back.")
+                        Text("Everything is kept, and you can restore it.")
                     }
                 }
             } else {
-                Text("It is archived. Settings, Channels brings it back.").foregroundStyle(Palette.muted)
+                Text("Restore it in Settings › Channels.").foregroundStyle(Palette.muted)
             }
         }
         .onAppear {

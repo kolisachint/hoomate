@@ -22,12 +22,15 @@ serde_json = "1"
 # the core that Inkuno's Swift package InkunoMarkdown calls (inkuno-ffi). Every Inkuno crate is pinned to
 # the same Inkuno commit or tag, and scripts/fetch-inkuno-package.sh reads the pin from inkuno-ffi's line
 # to fetch the Swift package at that same commit, so the Swift bindings match the linked Rust code.
-inkuno-markdown = { git = "https://github.com/kolisachint/inkuno", tag = "v0.1.18" }
+inkuno-markdown = { git = "https://github.com/kolisachint/inkuno", rev = "173ac9830937b4f93a90f72a1f6955216d8b02c0" }
 # Inkuno's native HTML viewer (wry webview served from one folder): the desktop reader's pages.
-inkuno-view = { git = "https://github.com/kolisachint/inkuno", tag = "v0.1.18" }
-inkuno-ui = { git = "https://github.com/kolisachint/inkuno", tag = "v0.1.18" }
-inkuno-logic = { git = "https://github.com/kolisachint/inkuno", tag = "v0.1.18" }
-inkuno-ffi = { git = "https://github.com/kolisachint/inkuno", tag = "v0.1.18" }
+inkuno-view = { git = "https://github.com/kolisachint/inkuno", rev = "173ac9830937b4f93a90f72a1f6955216d8b02c0" }
+inkuno-ui = { git = "https://github.com/kolisachint/inkuno", rev = "173ac9830937b4f93a90f72a1f6955216d8b02c0" }
+inkuno-logic = { git = "https://github.com/kolisachint/inkuno", rev = "173ac9830937b4f93a90f72a1f6955216d8b02c0" }
+inkuno-ffi = { git = "https://github.com/kolisachint/inkuno", rev = "173ac9830937b4f93a90f72a1f6955216d8b02c0" }
+# Mermaid diagrams and formulas as SVG, for the pages that Android's reader shows.
+inkuno-figures = { git = "https://github.com/kolisachint/inkuno", rev = "173ac9830937b4f93a90f72a1f6955216d8b02c0" }
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

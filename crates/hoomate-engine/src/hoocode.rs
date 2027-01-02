@@ -154,6 +154,9 @@ struct Book {
     told: HashMap<String, Instant>,
     /// task id -> the steps that run now, oldest first: the item's id and its words.
     steps: HashMap<String, Vec<(String, String)>>,
+    /// task id -> how many helpers (hoocode's subagents) its running turn sent off to work beside
+    /// it. hoocode holds the turn open until they are back, and says nothing of them meanwhile.
+    helpers: HashMap<String, usize>,
     /// Tasks whose running turn was interrupted because a new one takes over at once.
     replaced: HashSet<String>,
     /// Turns given up on without their end (they would not stop): task id -> turn ids. Their
@@ -307,6 +310,23 @@ impl Book {
         late
     }
 
+    /// What a task's agent does right now, in the past tense of an activity line: its newest step,
+    /// else the helpers it gave parts to. Empty: it thinks. How many of them are back is not
+    /// known, so the words hold for the whole turn.
+    fn doing(&self, task_id: &str) -> String {
+        let steps = self.steps.get(task_id).map_or(&[][..], Vec::as_slice);
+        let helps = |w: &str| w.starts_with(GAVE_A_PART);
+        if let Some((_, words)) = steps.iter().rev().find(|(_, w)| !helps(w)) {
+            return words.clone();
+        }
+        let waited_for = steps.iter().filter(|(_, w)| helps(w)).count();
+        match waited_for + self.helpers.get(task_id).copied().unwrap_or(0) {
+            0 => String::new(),
+            1 => "Worked with a helper".into(),
+            n => format!("Worked with {n} helpers"),
+        }
+    }
+
     fn touch(&mut self, task_id: &str) {
         self.used.insert(task_id.to_string(), Instant::now());
     }
@@ -340,6 +360,7 @@ impl Book {
         }
         self.heard.remove(task_id);
         self.steps.remove(task_id);
+        self.helpers.remove(task_id);
     }
 
     /// Open sessions with nothing running or waiting that were last used before `before`.
@@ -364,6 +385,7 @@ impl Book {
         self.heard.remove(task_id);
         self.told.remove(task_id);
         self.steps.remove(task_id);
+        self.helpers.remove(task_id);
         self.replaced.remove(task_id);
         self.let_go.remove(task_id);
         self.drawing.remove(task_id);
@@ -1138,7 +1160,9 @@ fn role_instructions(brief: &TaskBrief) -> String {
              each a few plain words the person would understand (\"Read the order list\", not a \
              command or a file path). Call TodoWrite again to mark each step done as you finish \
              it, even for a small task. The person sees only that plan, not your commands. When \
-             you need the person, ask one short question and stop.",
+             you need the person, ask one short question and stop. A helper (the Agent tool) \
+             cannot ask the person for permission, so what needs it fails there: let helpers look \
+             things up and think, and write files and run commands yourself.",
             brief.title, brief.folder
         ),
         Role::Coordinator => format!(
@@ -1147,7 +1171,8 @@ fn role_instructions(brief: &TaskBrief) -> String {
              Answer questions and small asks yourself, in a few plain sentences. You may read files \
              in this folder, but you cannot change anything. When the person wants real work done \
              (changing files, research that takes many steps, anything that runs for a while), \
-             start a task with the task_start tool and tell the person in one sentence. Each \
+             start a task with the task_start tool. The person sees the task's card at once, so \
+             answer only “On it.”, unless you have something else to tell them. Each \
              message carries a list of the channel's tasks: where each one stands, its step, what \
              it did last, what it waits for and what it made. Use it to answer questions about \
              them, and call task_look for more on one. Work that can be done apart goes in tasks \
@@ -1463,11 +1488,14 @@ fn on_incoming(
                     let item = params.get("item").unwrap_or(&Value::Null);
                     if let Some(EngineEvent::Did { text, .. }) = describe_item(&task_id, item) {
                         let id = item["id"].as_str().unwrap_or_default().to_string();
-                        lock(book)
-                            .steps
-                            .entry(task_id.clone())
-                            .or_default()
-                            .push((id.clone(), text.clone()));
+                        let text = {
+                            let mut b = lock(book);
+                            b.steps
+                                .entry(task_id.clone())
+                                .or_default()
+                                .push((id.clone(), text));
+                            b.doing(&task_id)
+                        };
                         if item["type"] == "commandExecution" {
                             note_processes(book, folder, &task_id, &id);
                         }
@@ -1480,12 +1508,15 @@ fn on_incoming(
                     let left = {
                         let id = item["id"].as_str().unwrap_or_default().to_string();
                         let mut b = lock(book);
-                        b.steps.get_mut(&task_id).and_then(|steps| {
+                        if works_beside(item) {
+                            *b.helpers.entry(task_id.clone()).or_default() += 1;
+                        }
+                        let ended = b.steps.get_mut(&task_id).is_some_and(|steps| {
                             let before = steps.len();
                             steps.retain(|(i, _)| *i != id);
-                            (steps.len() != before)
-                                .then(|| steps.last().map(|(_, w)| w.clone()).unwrap_or_default())
-                        })
+                            steps.len() != before
+                        });
+                        ended.then(|| b.doing(&task_id))
                     };
                     if let Some(text) = left {
                         send(EngineEvent::Doing {
@@ -1542,6 +1573,7 @@ fn on_incoming(
                             b.turns.remove(&task_id);
                             b.heard.remove(&task_id);
                             b.steps.remove(&task_id);
+                            b.helpers.remove(&task_id);
                             b.replaced.remove(&task_id)
                         };
                         b.touch(&task_id);
@@ -2036,6 +2068,10 @@ fn asks_for_video(params: &Value) -> bool {
 /// How long a prompt, shortened for an approval's question, may be.
 const PROMPT_IN_QUESTION: usize = 120;
 
+/// An approval's question when the agent gave no reason. The host puts the command in plain words
+/// instead where it can.
+pub const RUN_A_COMMAND: &str = "OK to run a command on this machine?";
+
 /// A command approval's question and detail. The detail sits behind Show details (closed by
 /// default on both apps) and the question is plain. The Image tool is the exception: its
 /// reason says which tool it is, never the command text alone, and the question carries a
@@ -2047,15 +2083,56 @@ fn command_approval(params: &Value, cmd: &str) -> (String, String) {
     if asks_for_video(params) {
         return video_approval(cmd);
     }
+    if let Some(tool) = tool_asked(params) {
+        return tool_approval(tool, cmd);
+    }
     let mut detail = format!("$ {cmd}");
     if let Some(cwd) = params.get("cwd").and_then(Value::as_str) {
         detail.push_str(&format!("\nin {cwd}"));
     }
     let question = match reason_of(params) {
         Some(r) => format!("{r}: OK to run a command for this?"),
-        None => "OK to run a command on this machine?".to_string(),
+        None => RUN_A_COMMAND.to_string(),
     };
     (question, detail)
+}
+
+/// The tool an approval is for, where it is not the shell: hoocode sends each one as a command whose
+/// reason is "hoocode tool `WebFetch`".
+fn tool_asked(params: &Value) -> Option<&str> {
+    let reason = params.get("reason").and_then(Value::as_str)?;
+    let tool = reason.strip_prefix("hoocode tool `")?.strip_suffix('`')?;
+    (tool != "Shell").then_some(tool)
+}
+
+/// Another tool's approval: what it would do, and hoocode's own line about the call as the detail.
+fn tool_approval(tool: &str, cmd: &str) -> (String, String) {
+    let rest = cmd.strip_prefix(tool).unwrap_or(cmd).trim();
+    let question = match tool {
+        "WebSearch" => {
+            let words = short_one_line(rest.trim_matches('"'), PROMPT_IN_QUESTION);
+            format!("OK to search the web for “{words}”?")
+        }
+        "WebFetch" => match site(rest) {
+            Some(site) => format!("OK to read a page on {site}?"),
+            None => "OK to read a web page?".into(),
+        },
+        "browser_open" | "browser_nav" => "OK to open a page in the browser?".into(),
+        "browser_act" => "OK to click or type in the browser?".into(),
+        "browser_eval" => "OK to run a script in the browser's page?".into(),
+        t if t.starts_with("browser_") => "OK to look at the browser's page?".into(),
+        t => format!("OK to use the tool {}?", short_one_line(t, 60)),
+    };
+    let detail = if rest.is_empty() { cmd } else { rest };
+    (question, detail.to_string())
+}
+
+/// The site of a web address, as the browser would read it: `https://a.example@b.example/` is b's.
+fn site(url: &str) -> Option<&str> {
+    let (_, rest) = url.split_once("://")?;
+    let host = rest.split(['/', '?', '#', '\\']).next()?;
+    let host = host.rsplit('@').next()?;
+    (!host.is_empty()).then_some(host)
 }
 
 /// A file-change approval's question and detail. hoocode's own reason for a Write or Edit
@@ -2063,8 +2140,11 @@ fn command_approval(params: &Value, cmd: &str) -> (String, String) {
 /// path itself is the detail. Any other reason keeps the agent's words as the question and
 /// the folder (or grant root) as the detail, as before.
 fn file_change_approval(params: &Value, folder: &str) -> (String, String) {
-    if let Some(path) = allow_path(params) {
-        return (format!("OK to change {}?", base_name(&path)), path);
+    if let Some((writes, path)) = allow_path(params) {
+        // A file that is not there yet is created, not changed.
+        let fresh = writes && !std::path::Path::new(folder).join(&path).exists();
+        let does = if fresh { "create" } else { "change" };
+        return (format!("OK to {does} {}?", base_name(&path)), path);
     }
     let detail = match params.get("grantRoot").and_then(Value::as_str) {
         Some(root) => format!("Files under {root}"),
@@ -2079,13 +2159,13 @@ fn file_change_approval(params: &Value, folder: &str) -> (String, String) {
 
 /// The path in an "Allow: Write <path>" / "Allow: Edit <path>" reason, if that is the
 /// reason and the path is a real one.
-fn allow_path(params: &Value) -> Option<String> {
+fn allow_path(params: &Value) -> Option<(bool, String)> {
     let reason = params.get("reason").and_then(Value::as_str)?.trim();
-    let path = reason
-        .strip_prefix("Allow: Write ")
+    let whole = reason.strip_prefix("Allow: Write ");
+    let path = whole
         .or_else(|| reason.strip_prefix("Allow: Edit "))?
         .trim();
-    (!path.is_empty() && path != "(unknown)").then(|| path.to_string())
+    (!path.is_empty() && path != "(unknown)").then(|| (whole.is_some(), path.to_string()))
 }
 
 /// A path's file name: what follows its last `/`.
@@ -2252,12 +2332,44 @@ fn plan_steps(params: &Value) -> Option<Vec<hoomate_protocol::Step>> {
     )
 }
 
+/// How the line of a part given to a helper begins.
+const GAVE_A_PART: &str = "Gave a helper a part: ";
+
+/// Whether a finished item is a helper sent off to work beside the agent: its call ends at once,
+/// and the helper goes on.
+fn works_beside(item: &Value) -> bool {
+    item["type"] == "dynamicToolCall"
+        && item["tool"] == "Agent"
+        && item["success"] != false
+        && item["contentItems"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c["text"].as_str())
+            .any(|t| t.contains(" started in the background."))
+}
+
+/// An agent's words without a system note it made up in front of them: asked to say nothing, Muse
+/// Ember answers "<system>Success.</system>".
+fn own_words(text: &str) -> &str {
+    let mut text = text.trim();
+    for (open, close) in [
+        ("<system>", "</system>"),
+        ("<system-reminder>", "</system-reminder>"),
+    ] {
+        while let Some((_, rest)) = text.strip_prefix(open).and_then(|t| t.split_once(close)) {
+            text = rest.trim_start();
+        }
+    }
+    text
+}
+
 /// A finished item as one line for the task's thread.
 fn describe_item(task_id: &str, item: &Value) -> Option<EngineEvent> {
     let task_id = task_id.to_string();
     match item.get("type").and_then(Value::as_str)? {
         "agentMessage" => {
-            let text = item.get("text").and_then(Value::as_str)?.trim();
+            let text = own_words(item.get("text").and_then(Value::as_str)?);
             (!text.is_empty()).then(|| EngineEvent::Said {
                 task_id,
                 text: text.to_string(),
@@ -2291,10 +2403,15 @@ fn describe_item(task_id: &str, item: &Value) -> Option<EngineEvent> {
                 .iter()
                 .map(|p| p.rsplit('/').next().unwrap_or(p))
                 .collect();
+            // Declined or failed: the file is as it was.
+            let did = match item["status"].as_str() {
+                Some("declined" | "failed") => "Did not change",
+                _ => "Changed",
+            };
             let text = match names.len() {
-                0 => "Changed files".to_string(),
-                1 => format!("Changed {}", names[0]),
-                n => format!("Changed {n} files: {}", names.join(", ")),
+                0 => format!("{did} files"),
+                1 => format!("{did} {}", names[0]),
+                n => format!("{did} {n} files: {}", names.join(", ")),
             };
             Some(EngineEvent::Did { task_id, text })
         }
@@ -2327,9 +2444,10 @@ fn tool_words(item: &Value) -> Option<String> {
             let host = url.split("//").last()?.split('/').next()?.to_string();
             format!("Read a page on {host}")
         }
-        "Agent" => format!("Gave a helper a part: {}", arg("description")?),
+        "Agent" => format!("{GAVE_A_PART}{}", arg("description")?),
         "Image" => "Started on a picture".into(),
         "Video" => "Started on a video".into(),
+        t if t.starts_with("browser_") => "Used the browser".into(),
         _ => {
             // A tool of a connected service: its name says who did it.
             let server = item.pointer("/origin/server").and_then(Value::as_str)?;
@@ -2439,6 +2557,48 @@ mod tests {
     }
 
     #[test]
+    fn another_tool_is_never_called_a_command() {
+        for (tool, cmd, question, detail) in [
+            (
+                "WebSearch",
+                "WebSearch \"rust latest version\"",
+                "OK to search the web for “rust latest version”?",
+                "\"rust latest version\"",
+            ),
+            (
+                "WebFetch",
+                "WebFetch https://good.example@bad.example/a?b=1",
+                "OK to read a page on bad.example?",
+                "https://good.example@bad.example/a?b=1",
+            ),
+            (
+                "WebFetch",
+                "WebFetch (unknown)",
+                "OK to read a web page?",
+                "(unknown)",
+            ),
+            (
+                "browser_open",
+                "browser_open",
+                "OK to open a page in the browser?",
+                "browser_open",
+            ),
+            (
+                "mcp__mail__send",
+                "mcp__mail__send",
+                "OK to use the tool mcp__mail__send?",
+                "mcp__mail__send",
+            ),
+        ] {
+            let asked = json!({"reason": format!("hoocode tool `{tool}`"), "cwd": "/w"});
+            assert_eq!(
+                super::command_approval(&asked, cmd),
+                (question.to_string(), detail.to_string())
+            );
+        }
+    }
+
+    #[test]
     fn an_image_prompt_in_a_question_is_one_short_line() {
         let long = "é".repeat(200);
         let cmd = format!("Image create\nPrompt  {long} and\n  more\nModel   x/y");
@@ -2484,7 +2644,7 @@ mod tests {
             &json!({"reason": "Allow: Write /w/garden/hoo-config.json"}),
             "/w/garden",
         );
-        assert_eq!(question, "OK to change hoo-config.json?");
+        assert_eq!(question, "OK to create hoo-config.json?");
         assert_eq!(detail, "/w/garden/hoo-config.json");
         let (question, detail) = super::file_change_approval(
             &json!({"reason": "Allow: Edit /w/garden/beds.md"}),
@@ -3624,6 +3784,13 @@ mod tests {
             })
         );
         assert_eq!(
+            d(json!({"type":"fileChange","status":"declined","changes":[{"path":"/w/a.md"}]})),
+            Some(EngineEvent::Did {
+                task_id: "t".into(),
+                text: "Did not change a.md".into()
+            })
+        );
+        assert_eq!(
             d(
                 json!({"type":"commandExecution","command":"cargo test","status":"failed","exitCode":101})
             ),
@@ -3667,6 +3834,14 @@ mod tests {
             ("file", "notes.txt")
         );
         assert_eq!(d(json!({"type":"agentMessage","text":"  "})), None);
+        let made_up = json!({"type":"agentMessage","text":"<system>Success.</system>"});
+        assert_eq!(d(made_up), None);
+        assert_eq!(
+            super::own_words("<system>Success.</system>\n\nIt rains on Monday."),
+            "It rains on Monday."
+        );
+        let asked = "Use a `<system>` tag for that.";
+        assert_eq!(super::own_words(asked), asked);
     }
 
     #[test]

@@ -27,7 +27,7 @@ pub struct Live {
     pub word: String,
     /// What it does, or why it says nothing: one sentence, no full stop when it is a step.
     pub words: String,
-    /// "8 min so far, usually about 12 min". Empty when that is not known.
+    /// "8 min so far, usually about 12 min". Empty when that is not known, or it just started.
     pub time: String,
     /// Check and Retry help here.
     pub ask: bool,
@@ -63,7 +63,9 @@ pub fn live(ws: &Workspace, t: &Task, now: Millis) -> Option<Live> {
     }
     let on_it = now - w.since;
     let silent = now - w.heard;
-    let step = if w.since > 0 && on_it >= SHORT {
+    // A step that took nearly all of the time so far: the time beside it says it.
+    let all_of_it = w.began > 0 && w.since - w.began < 2 * SHORT;
+    let step = if w.since > 0 && on_it >= SHORT && !all_of_it {
         format!("{doing} for {}", span(on_it))
     } else {
         doing.to_string()
@@ -101,11 +103,10 @@ fn time(ws: &Workspace, t: &Task, w: &Work, now: Millis) -> String {
         return String::new();
     }
     let so_far = now - w.began;
-    let mut words = if so_far < SHORT {
-        "Just started".to_string()
-    } else {
-        format!("{} so far", span(so_far))
-    };
+    if so_far < SHORT {
+        return String::new();
+    }
+    let mut words = format!("{} so far", span(so_far));
     if let Some(usual) = usual(ws, t) {
         words.push_str(&format!(", usually about {}", span(usual)));
     } else if w.pulse == Pulse::Working

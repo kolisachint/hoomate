@@ -145,7 +145,9 @@ impl Hoomate {
                         t,
                     )),
             )
-            .child(self.now_bar(cx))
+            .when(board::now_says_something(&self.ws) || self.now_open, |d| {
+                d.child(self.now_bar(cx))
+            })
             .child(self.laptop_row(cx))
     }
 
@@ -225,10 +227,8 @@ impl Hoomate {
                 this.show_place(p);
                 cx.notify();
             }));
-        Self::tip(
-            el,
-            format!("{}  {}", p.name(), key(&format!("⌘{}", p.number()))),
-        )
+        // No tip: it would say the name again, over the next row.
+        el
     }
 
     fn tree_row(&self, i: usize, row: &Row, on: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -360,19 +360,23 @@ impl Hoomate {
                     t.muted
                 }),
             )))
-            .child(
+            // Nothing works: no "0" that asks what it counts.
+            .child(if n > 0 {
                 div()
                     .text_size(fs(12.))
                     .font_weight(FontWeight::BOLD)
-                    .child(n.to_string()),
-            )
+                    .child(n.to_string())
+                    .into_any_element()
+            } else {
+                icon("clock-l.svg", size * 0.45, t.muted).into_any_element()
+            })
     }
 
     /// Now, at the foot of the sidebar: what runs and what runs next.
     fn now_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let (first, second) = board::now_button(&self.ws, self.now(), &self.zone);
-        let el = div()
+        div()
             .id("now")
             .mx(zpx(8.))
             .mb(zpx(6.))
@@ -404,20 +408,21 @@ impl Hoomate {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(first),
                     )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(fs(12.))
-                            .text_color(t.muted)
-                            .child(second),
-                    ),
+                    .when(!second.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .truncate()
+                                .text_size(fs(12.))
+                                .text_color(t.muted)
+                                .child(second),
+                        )
+                    }),
             )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.toggle_now();
                 cx.notify();
-            }));
-        Self::tip(el, format!("Now  {}", key("⌘6")))
+            }))
     }
 
     /// The laptop and whether it answers. A click opens its settings.

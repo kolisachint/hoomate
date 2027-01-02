@@ -16,10 +16,10 @@ pub fn ask_help(ask: AskWhen) -> &'static str {
     match ask {
         AskWhen::Always => "Every command and file change waits for your yes.",
         AskWhen::Once => {
-            "The first step that would ask waits for your yes; after one yes the task runs on. A change to hoocode's own settings still asks. Needs hoocode 1.0.14 or newer; older hoocode asks for risky steps."
+            "One yes lets the whole task run. A change to hoocode's own settings still asks."
         }
         AskWhen::Risky => "Safe steps run; risky ones wait for your yes.",
-        AskWhen::Never => "Nothing waits for you. Changes to hoocode's own settings are blocked.",
+        AskWhen::Never => "Nothing waits for you.",
     }
 }
 

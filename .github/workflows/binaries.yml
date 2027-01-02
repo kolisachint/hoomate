@@ -6,7 +6,7 @@ name: Build binaries
 # also by hand for a tag. apple-packages.yml adds Hoomate.app for the Mac (signed
 # ad hoc, not notarized) and the unsigned iPhone .ipa; both are attached here.
 # Notarized Mac builds, TestFlight and the App Store need a paid Apple developer
-# account and are deferred.
+# account and are deferred. android.yml adds Hoomate-android.apk the same way.
 
 on:
   workflow_call:
@@ -160,8 +160,44 @@ jobs:
           echo "::error::gh release upload failed after 5 attempts"
           exit 1
 
+  # The Android app, walked on an emulator before it is attached (Hoomate-android.apk).
+  android:
+    uses: ./.github/workflows/android.yml
+    with:
+      ref: ${{ inputs.tag }}
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+
+  android-upload:
+    needs: android
+    if: inputs.upload || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name android-app --dir android
+          ls -l android
+          for attempt in 1 2 3 4 5; do
+            echo "gh release upload attempt $attempt/5"
+            if gh release upload "$TAG" android/* --clobber; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 5 ]; then
+              sleep $((5 * 2 ** (attempt - 1)))
+            fi
+          done
+          echo "::error::gh release upload failed after 5 attempts"
+          exit 1
+
   checksums:
-    needs: [build, apple-upload]
+    needs: [build, apple-upload, android-upload]
     if: ${{ !cancelled() && (inputs.upload || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     permissions:

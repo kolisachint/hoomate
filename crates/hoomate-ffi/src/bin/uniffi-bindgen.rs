@@ -1,12 +1,12 @@
-//! The bindings generator: `uniffi-bindgen generate --language swift --out-dir DIR [--config FILE]
-//! [--no-format] LIBRARY`, where LIBRARY is the built `libhoomate_ffi.a` (its metadata is read from it).
+//! The bindings generator: `uniffi-bindgen generate --language swift|kotlin --out-dir DIR [--config
+//! FILE] [--no-format] LIBRARY`, where LIBRARY is the built `libhoomate_ffi.a` or `.so` (its metadata is read from it).
 //!
 //! It is uniffi's `generate` command without its CLI: uniffi's `cli` feature brings clap with its
 //! derive and a much bigger dependency tree. Copied from Inkuno's crates/inkuno-ffi (MIT, same author).
 
 use uniffi::{GenerateOptions, TargetLanguage};
 
-const USAGE: &str = "usage: uniffi-bindgen generate --language swift --out-dir DIR \
+const USAGE: &str = "usage: uniffi-bindgen generate --language swift|kotlin --out-dir DIR \
 [--config FILE] [--no-format] [--library] LIBRARY";
 
 fn main() {
@@ -45,7 +45,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         return Err(USAGE.to_string());
     };
     if languages.is_empty() {
-        return Err("give at least one --language (swift)".to_string());
+        return Err("give at least one --language (swift or kotlin)".to_string());
     }
     uniffi::generate(GenerateOptions {
         languages,
@@ -64,6 +64,9 @@ fn run(args: Vec<String>) -> Result<(), String> {
 fn language(name: &str) -> Result<TargetLanguage, String> {
     match name {
         "swift" => Ok(TargetLanguage::Swift),
-        other => Err(format!("only swift is generated here, not {other}")),
+        "kotlin" => Ok(TargetLanguage::Kotlin),
+        other => Err(format!(
+            "only swift and kotlin are generated here, not {other}"
+        )),
     }
 }

@@ -6,7 +6,7 @@
 //!   decisions and messages.
 //! - [`checklist`]: a task's steps with hoocode's glyphs (✓ ◉ ○ ⊗).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hoomate_protocol::{
     Author, ContextKind, Document, ItemKind, Message, Millis, Note, Place, Pulse, Step, Task,
@@ -126,12 +126,117 @@ fn only_card(text: &str) -> bool {
         || text.starts_with("I passed that to the task: ")
 }
 
+/// The channel agent's words that only say that it starts a task ([`only_starts`]), in an answer that
+/// did start one: the card under them says it.
+fn announced(ws: &Workspace, list: &[&Message]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for turn in list.split(|m| m.author == Author::You) {
+        let started = turn.iter().any(|m| {
+            m.item.is_none() && m.task_id.as_deref().is_some_and(|t| ws.task(t).is_some())
+        });
+        if started {
+            let said = turn.iter().filter(|m| {
+                m.author == Author::Coordinator
+                    && m.task_id.is_none()
+                    && m.item.is_none()
+                    && m.note.is_none()
+                    && m.documents.is_empty()
+                    && only_starts(&m.text)
+            });
+            out.extend(said.map(|m| m.id.clone()));
+        }
+    }
+    out
+}
+
+/// "I've started a task to write the list. Its result will show here.", "Making your list now.", and
+/// nothing else: every sentence says that work begins. Anything more is for the person to read.
+fn only_starts(text: &str) -> bool {
+    const MORE: [&str; 8] = [
+        "n't", " not ", "fail", "because", " but ", "already", "however", " need",
+    ];
+    const BEGINS: [&str; 6] = [
+        "start",
+        "set up",
+        "kicked off",
+        "created",
+        "opened",
+        "handed",
+    ];
+    const MADE: [&str; 6] = [
+        "being prepared",
+        "being made",
+        "being written",
+        "being built",
+        "being drawn",
+        "being created",
+    ];
+    const DOING: [&str; 22] = [
+        "making",
+        "creating",
+        "building",
+        "writing",
+        "drafting",
+        "preparing",
+        "putting",
+        "comparing",
+        "looking",
+        "finding",
+        "searching",
+        "working",
+        "starting",
+        "setting",
+        "drawing",
+        "generating",
+        "planning",
+        "researching",
+        "checking",
+        "gathering",
+        "collecting",
+        "painting",
+    ];
+    const YES: [&str; 6] = ["on it", "sure", "ok", "okay", "got it", "will do"];
+    let text = text.trim().to_lowercase().replace('*', "");
+    // A figure is something to read.
+    let figure = text.contains(|c: char| c.is_ascii_digit());
+    if figure || text.contains(['?', '\n']) || text.chars().count() > 260 {
+        return false;
+    }
+    let has = |s: &str, words: &[&str]| words.iter().any(|w| s.contains(w));
+    // A dot inside a name ("packing.md") ends no sentence.
+    for s in text.split(". ").flat_map(|s| s.split("! ")) {
+        let s = s.trim().trim_end_matches(['.', '!']);
+        if has(s, &MORE) {
+            return false;
+        }
+        // "Planning a trip is cheaper in May" tells something: it has a verb of its own.
+        let doing = DOING.contains(&s.split(' ').next().unwrap_or(""))
+            && !has(
+                s,
+                &[" is ", " are ", " was ", " were ", " costs ", " takes "],
+            );
+        let coming = s.ends_with("coming up") || s.contains("your ") && s.contains("on its way");
+        if doing || coming || has(s, &MADE) || s.contains("task") && has(s, &BEGINS) {
+            continue;
+        }
+        if !(YES.contains(&s) || s.contains("result") && has(s, &["will", "when"])) {
+            return false;
+        }
+    }
+    !text.is_empty()
+}
+
 /// A channel's or chat's feed, oldest first.
 pub fn lines(ws: &Workspace, channel_id: &str, now: Millis, zone: &Zone) -> Vec<Line> {
     let place = Place::Channel(channel_id.into());
     let all = ws.messages(&place);
     let chat = ws.is_chat(channel_id);
-    let list = shown::visible(all, shown::every_step(ws), false, false);
+    let every = shown::every_step(ws);
+    let mut list = shown::visible(all, every, false, false);
+    if !every && !chat {
+        let said = announced(ws, &list);
+        list.retain(|m| !said.contains(&m.id));
+    }
     // The last mention of each task carries its card.
     let mut last: HashMap<&str, &str> = HashMap::new();
     for m in list.iter().filter(|m| !m.step) {
@@ -189,7 +294,11 @@ pub fn lines(ws: &Workspace, channel_id: &str, now: Millis, zone: &Zone) -> Vec<
                 },
             ),
             // A task's event: its card says it, wherever the card is.
-            (_, _) if m.task_id.is_some() && (m.item.is_some() || only_card(&m.text)) => {}
+            (_, _)
+                if m.task_id.is_some()
+                    && (m.item.is_some()
+                        || only_card(&m.text)
+                        || !every && only_starts(&m.text)) => {}
             (_, _) => {
                 let turn = m
                     .item
@@ -201,6 +310,8 @@ pub fn lines(ws: &Workspace, channel_id: &str, now: Millis, zone: &Zone) -> Vec<
                             .filter(|t| t.ask_id.as_ref() == Some(ask))
                     });
                 let text = match &m.item {
+                    // Its card asks the same, with the buttons.
+                    Some(_) if turn.is_some() => String::new(),
                     Some(_) => board::question_words(&m.text).to_string(),
                     // Code in a chat is part of the answer.
                     None if chat => m.text.clone(),
@@ -440,9 +551,9 @@ fn card_line(ws: &Workspace, t: &Task, now: Millis, own: bool) -> Line {
 /// What an empty feed says.
 pub fn empty(chat: bool) -> &'static str {
     if chat {
-        "Ask anything. Answers and artefacts come back here."
+        "Ask anything."
     } else {
-        "Ask something, or give this channel some work."
+        "Ask something, or give it some work."
     }
 }
 
@@ -531,7 +642,7 @@ pub struct TaskPage {
     /// The step it is on, or its whole result.
     pub line: String,
     pub progress: Progress,
-    /// How its agent is, while it runs.
+    /// How its agent is, while it runs. Its words are empty when `line` says them.
     pub live: Option<Live>,
     pub artefacts: Vec<ArtefactRow>,
     /// What the worker did last since the person spoke ("Ran the tests"), oldest first. Empty when
@@ -551,7 +662,17 @@ pub struct TaskPage {
 
 pub fn task_page(ws: &Workspace, task_id: &str, now: Millis, zone: &Zone) -> Option<TaskPage> {
     let t = ws.task(task_id)?;
-    let live = live::live(ws, t, now);
+    let mut live = live::live(ws, t, now);
+    let mut line = match last_words(ws, t) {
+        Some(m) => shown::text(ws, m).into_owned(),
+        None => board::line(ws, t),
+    };
+    if t.steps.is_empty()
+        && let Some(l) = live.as_mut().filter(|l| l.alive == live::Alive::Working)
+    {
+        // Without a plan the step it does is all there is to say, and it is said once.
+        line = std::mem::take(&mut l.words);
+    }
     let schedule = t.schedule_id.as_deref().and_then(|s| ws.schedule(s));
     let place = Place::Task(t.id.clone());
     let list = ws.messages(&place);
@@ -585,7 +706,7 @@ pub fn task_page(ws: &Workspace, task_id: &str, now: Millis, zone: &Zone) -> Opt
             .unwrap_or_default(),
         turn: board::turn(ws, t, now),
         dropped: t.closed && t.state == TaskState::Stopped,
-        line: board::line(ws, t),
+        line,
         progress: Progress::of(t),
         live,
         artefacts,
@@ -607,27 +728,52 @@ pub fn task_page(ws: &Workspace, task_id: &str, now: Millis, zone: &Zone) -> Opt
             (Some(a), _) if a.kind == hoomate_protocol::AskKind::Input => {
                 "Answer in your own words"
             }
-            (_, TaskState::Done) => "Ask about it, or ask for a change",
+            (_, TaskState::Done) => "Ask about it, or for a change",
             _ => "Message this task",
         }
         .into(),
     })
 }
 
+/// A done task's last words: what came out, whole. The channel's card has only their start.
+fn last_words<'a>(ws: &'a Workspace, t: &Task) -> Option<&'a Message> {
+    if t.state != TaskState::Done {
+        return None;
+    }
+    let list = ws.messages(&Place::Task(t.id.clone()));
+    shown::visible(list, shown::every_step(ws), true, false)
+        .into_iter()
+        .rev()
+        .find(|m| m.author != Author::Activity)
+        .filter(|m| m.author == Author::Worker)
+}
+
+/// The line of an approval or a question that was answered.
+fn is_an_answer(text: &str) -> bool {
+    ["You approved", "You declined", "You chose", "You answered"]
+        .iter()
+        .any(|a| text.starts_with(a))
+}
+
 /// A task's messages. Its newest result shows above them, so it is not said twice.
 fn talk(ws: &Workspace, t: &Task, now: Millis, zone: &Zone) -> Vec<Line> {
     let place = Place::Task(t.id.clone());
     let every = shown::every_step(ws);
-    let list = shown::visible(ws.messages(&place), every, true, shown::working(ws, &place));
-    let result = (t.state == TaskState::Done)
-        .then(|| {
-            list.iter()
-                .rev()
-                .find(|m| m.author != Author::Activity)
-                .filter(|m| m.author == Author::Worker)
-                .map(|m| m.id.clone())
-        })
-        .flatten();
+    let all = ws.messages(&place);
+    let mut list = shown::visible(all, every, true, shown::working(ws, &place));
+    if !every {
+        // What the channel's agent told the worker at the start: the title says it to the person.
+        // And the answers they gave, which stand under Decisions.
+        let brief = all
+            .iter()
+            .find(|m| m.author != Author::Activity)
+            .filter(|m| m.author == Author::Coordinator)
+            .map(|m| m.id.as_str());
+        list.retain(|m| {
+            Some(m.id.as_str()) != brief && !(m.author == Author::Activity && is_an_answer(&m.text))
+        });
+    }
+    let result = last_words(ws, t).map(|m| m.id.clone());
     let mut out = Vec::new();
     let mut before = 0;
     for m in list {
@@ -954,21 +1100,142 @@ mod tests {
         });
         for m in [
             msg("1", Author::You, "Plan it", None, MIN),
-            msg("2", Author::Worker, "Six beds.", None, MIN),
+            msg(
+                "2",
+                Author::Worker,
+                "Six beds.\n\nThe first is for herbs.",
+                None,
+                MIN,
+            ),
         ] {
             ws.apply_unchecked(Change::Message {
                 place: Place::Task("n".into()),
                 message: m,
             });
         }
-        say(&mut ws, event("e", ItemKind::Result, "Six beds.", "n", MIN));
+        say(
+            &mut ws,
+            event("e", ItemKind::Result, "Six beds. …", "n", MIN),
+        );
+        // The card has the start of the answer, and the task's page all of it.
         let p = task_page(&ws, "n", 6 * MIN, &Zone::utc()).unwrap();
         assert_eq!(
             (p.word.as_str(), p.line.as_str()),
-            ("Done 5m ago", "Six beds.")
+            ("Done 5m ago", "Six beds.\n\nThe first is for herbs.")
         );
-        assert_eq!(p.hint, "Ask about it, or ask for a change");
+        assert_eq!(p.hint, "Ask about it, or for a change");
         let said: Vec<&str> = p.messages.iter().map(|l| l.id.as_str()).collect();
         assert_eq!(said, ["1:time", "1"]);
+    }
+
+    #[test]
+    fn the_card_says_that_a_task_started() {
+        for said in [
+            "I've started a task to write packing.md. Its result will show here.",
+            "On it. I've started a task for that.",
+            "On it.",
+            // Muse Ember's own, from a live run.
+            "Making your one-page hills packing list as a document.",
+            "Done — your list is being prepared as a document.",
+            "**Comparing your three bikes** — city, gravel, and e-bike side by side in one table.",
+            "A small owl on a branch at night, coming up.",
+            "Your owl picture is on its way — a little owl on a branch under a night sky.",
+        ] {
+            assert!(only_starts(said), "{said}");
+        }
+        for said in [
+            "You have three tasks running.\nThe oldest is the font one.",
+            "I've started a task. Do you want it in French?",
+            "The font task is still running.",
+            "I couldn't start the task.",
+            "I've started a task. The result of the last one was 42.",
+            "I've started a task for the list. Rain is likely, so pack a coat.",
+            "It rains on Monday.",
+            "Nothing is planned for Monday.",
+            "Spring planting starts in March.",
+            "A storm is on its way.",
+            "Your bus is being replaced by a train.",
+            "Planning a trip is cheaper in May.",
+            "Comparing them, the blue one costs $40.",
+            "Making it now. It rains on Monday, so pack a coat.",
+            "Starting on it, but the folder is empty.",
+        ] {
+            assert!(!only_starts(said), "{said}");
+        }
+        let mut ws = sample();
+        ws.apply_unchecked(Change::Task {
+            task: task("t", "garden", TaskState::Working, MIN),
+        });
+        let c = Author::Coordinator;
+        say(&mut ws, msg("1", Author::You, "Write a list", None, MIN));
+        say(
+            &mut ws,
+            msg("2", c, "I've started a task for that.", None, MIN),
+        );
+        // Nothing started in this answer: the words stay, or the person would see none.
+        assert_eq!(draw(&ws, MIN).len(), 3);
+        say(
+            &mut ws,
+            msg(
+                "3",
+                c,
+                "I've started a task. Its result will show here.",
+                Some("t"),
+                MIN,
+            ),
+        );
+        let drawn = draw(&ws, MIN).join("\n");
+        assert!(!drawn.contains("started a task"), "{drawn}");
+    }
+
+    #[test]
+    fn a_task_page_leaves_out_its_brief_and_the_answers_given() {
+        let mut ws = sample();
+        ws.apply_unchecked(Change::Task {
+            task: task("t", "garden", TaskState::Working, MIN),
+        });
+        let c = Author::Coordinator;
+        for m in [
+            msg("1", c, "Write packing.md with ten items.", None, MIN),
+            msg("2", Author::Activity, "You approved this.", None, MIN),
+            msg("3", Author::You, "Add socks", None, MIN),
+        ] {
+            ws.apply_unchecked(Change::Message {
+                place: Place::Task("t".into()),
+                message: m,
+            });
+        }
+        let p = task_page(&ws, "t", 2 * MIN, &Zone::utc()).unwrap();
+        let said: Vec<&str> = p.messages.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(said, ["3:time", "3"]);
+    }
+
+    #[test]
+    fn a_question_of_the_channels_agent_is_asked_once() {
+        let mut ws = sample();
+        let mut c = ws.channel("garden").cloned().unwrap();
+        c.ask = Some(hoomate_protocol::Ask {
+            id: "a".into(),
+            kind: hoomate_protocol::AskKind::Input,
+            question: "Which bed?".into(),
+            detail: String::new(),
+            options: vec![],
+        });
+        ws.apply_unchecked(Change::Channel { channel: c });
+        let mut m = msg("1", Author::Coordinator, "Which bed?", None, MIN);
+        m.item = Some(FeedItem {
+            kind: ItemKind::Ask,
+            ask_id: Some("a".into()),
+            documents: vec![],
+            settled: None,
+        });
+        say(&mut ws, m);
+        let all = lines(&ws, "garden", MIN, &Zone::utc());
+        let LineKind::Say { text, turn, .. } = &all[1].kind else {
+            panic!("{all:?}");
+        };
+        // The card under the line has the words.
+        assert_eq!(text, "");
+        assert_eq!(turn.as_ref().unwrap().question, "Which bed?");
     }
 }
