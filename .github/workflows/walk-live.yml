@@ -1,0 +1,44 @@
+# Temporary: walks the real desktop app on the live model and keeps its pictures. Deleted after the walk.
+name: walk live
+on:
+  push:
+    branches: [walk/live]
+permissions:
+  contents: write
+jobs:
+  walk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with: {path: tools}
+      - uses: actions/checkout@v7
+        with: {ref: fix/clear-words, path: app}
+      - uses: actions/setup-node@v7
+        with: {node-version: 22}
+      - run: npm install -g hoocode@1.0.30
+      - run: >-
+          sudo apt-get update -q >/dev/null; sudo apt-get install -y -q xvfb openbox xdotool imagemagick
+          mesa-vulkan-drivers fonts-noto-color-emoji libfontconfig-dev libfreetype-dev libwayland-dev
+          libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev >/dev/null
+      - run: rustup toolchain install
+        working-directory: app
+      - uses: Swatinem/rust-cache@v2
+        with: {workspaces: app, key: walk}
+      - run: cargo build -q -p hoomate-desktop -p hoomate-cli
+        working-directory: app
+      - name: Walk
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          bash tools/live-desktop.sh "$PWD/app" /tmp/live 2>&1 | python3 -u -c 'import os,sys; k=os.environ["OPENCODE_API_KEY"]; [sys.stdout.write(l.replace(k,"***")) for l in sys.stdin]' | tee /tmp/live.txt
+      - name: Keep the pictures
+        if: always()
+        working-directory: tools
+        run: |
+          git config user.name github-actions; git config user.email actions@users.noreply.github.com
+          git fetch -q origin walk/pictures && git switch -q -c walk/pictures origin/walk/pictures
+          mkdir -p desktop-live; rm -f desktop-live/*
+          for f in /tmp/live/*.png; do convert "$f" -colors 200 desktop-live/$(basename "$f"); done
+          cp /tmp/live.txt desktop-live/
+          git add -A desktop-live; git commit -qm "pictures of the live walk"; git push -q origin walk/pictures
