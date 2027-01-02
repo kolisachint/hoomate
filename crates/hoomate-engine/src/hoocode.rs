@@ -2346,10 +2346,15 @@ fn describe_item(task_id: &str, item: &Value) -> Option<EngineEvent> {
                 .iter()
                 .map(|p| p.rsplit('/').next().unwrap_or(p))
                 .collect();
+            // Declined or failed: the file is as it was.
+            let did = match item["status"].as_str() {
+                Some("declined" | "failed") => "Did not change",
+                _ => "Changed",
+            };
             let text = match names.len() {
-                0 => "Changed files".to_string(),
-                1 => format!("Changed {}", names[0]),
-                n => format!("Changed {n} files: {}", names.join(", ")),
+                0 => format!("{did} files"),
+                1 => format!("{did} {}", names[0]),
+                n => format!("{did} {n} files: {}", names.join(", ")),
             };
             Some(EngineEvent::Did { task_id, text })
         }
@@ -3676,6 +3681,13 @@ mod tests {
             Some(EngineEvent::Did {
                 task_id: "t".into(),
                 text: "Changed 2 files: a.md, b.md".into()
+            })
+        );
+        assert_eq!(
+            d(json!({"type":"fileChange","status":"declined","changes":[{"path":"/w/a.md"}]})),
+            Some(EngineEvent::Did {
+                task_id: "t".into(),
+                text: "Did not change a.md".into()
             })
         );
         assert_eq!(

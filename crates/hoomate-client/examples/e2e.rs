@@ -1250,7 +1250,12 @@ impl Asked {
                 )
             })
             .collect();
-        format!("state {:?}, newest first {last:?}", state.map(|t| t.state))
+        let work = state.and_then(|t| t.work.as_ref());
+        format!(
+            "state {:?}, work {:?}, newest first {last:?}",
+            state.map(|t| t.state),
+            work.map(|w| (w.pulse, &w.doing, &w.why))
+        )
     }
 
     /// Its artefacts, by path.
