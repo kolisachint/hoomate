@@ -499,7 +499,7 @@ private struct NowButton: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Now: \(now?.line ?? "")")
+        .accessibilityLabel("Now: \(now?.spoken ?? "")")
         .accessibilityIdentifier("bar.now")
     }
 }

@@ -521,6 +521,21 @@ pub fn now_line(ws: &Workspace) -> String {
     }
 }
 
+/// What the Now button says aloud: a screen reader has no row under it, so what waits is in the line.
+pub fn now_spoken(ws: &Workspace) -> String {
+    let line = now_line(ws);
+    let waits = match ws.needs_you() {
+        0 => return line,
+        1 => "1 waits for you.".to_string(),
+        n => format!("{n} wait for you."),
+    };
+    if running(ws) == 0 && ws.away.is_none() {
+        waits
+    } else {
+        format!("{line} {waits}")
+    }
+}
+
 /// The two lines beside the Now button: "2 agents working", "Next: tomorrow, 7:00 AM". The second
 /// is empty when nothing is scheduled.
 pub fn now_button(ws: &Workspace, now: Millis, zone: &Zone) -> (String, String) {
@@ -1009,6 +1024,7 @@ mod tests {
         assert_eq!(home_line(&ws), "");
         let empty = Workspace::default();
         assert_eq!(now_line(&empty), "No agent is working.");
+        assert_eq!(now_spoken(&empty), "No agent is working.");
         assert_eq!(home_line(&empty), "Ask for something below to begin.");
     }
 
@@ -1026,7 +1042,10 @@ mod tests {
             ("Waiting for you".into(), String::new())
         );
         assert_eq!(now_line(&ws), "");
+        // A screen reader still hears what waits.
+        assert_eq!(now_spoken(&ws), "1 waits for you.");
         put(&mut ws, task("w", "garden", TaskState::Working, 1));
+        assert_eq!(now_spoken(&ws), "1 agent is working. 1 waits for you.");
         assert!(now_says_something(&ws));
     }
 

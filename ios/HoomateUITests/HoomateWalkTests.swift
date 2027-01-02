@@ -49,6 +49,7 @@ final class HoomateWalkTests: XCTestCase {
 
         // Home: what waits first, with its answers.
         expect(any(app, "turn.card"), "what waits on Home")
+        XCTAssertTrue(app.buttons["bar.now"].label.contains("for you"), "VoiceOver hears what waits")
         shot(app, "10-home-light")
 
         // The task it belongs to; approving it there brings its result.
