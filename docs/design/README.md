@@ -280,6 +280,10 @@ the box, `Sheets.swift` Ask, Now and the forms.
 | 2026-12-25 | May be stuck means: hoocode doesn't answer, says twice that it does nothing, thinks for 10 minutes with no word, or runs a command for 30 minutes that uses no computing time | Each is something the host can see. It is a guess, so it only tells |
 | 2026-12-25 | Folders that macOS guards open only after Allow on the Mac; the work waits as a question of its task. One list of needs in the core for setup, Settings and warnings | The system's question came up at night with nobody there, and held the task. The ideas are Jisuno's: nothing is asked at launch, never again for what works, and after a refusal the button opens System Settings |
 | 2026-12-25 | Finished tasks no longer alert by default | The person asked to hear only when needed or when something looks stuck |
+| 2027-01-02 | The screen says a thing once. What a card, a badge or a list shows is not said again in a bubble, a subtitle, a hint or a tooltip, and an empty list or an idle Now takes no room | The owner: hoomate is chat based and needs fewer words. Walked as a user, each task came with two bubbles, and Home, Now and the sidebar counted the same things |
+| 2027-01-02 | Files only read, in the apps. A change is asked for in words, and an agent makes it | The owner: editing Markdown, pages, pictures or video is not an option here. Inkuno's reader lost its text cursor and its table bars |
+| 2027-01-02 | While helpers work, a task says how many it gave parts to, for the whole turn. Their own steps and depth are not shown | hoocode's app-server holds the turn open and says nothing of them meanwhile. The count is what hoomate can know |
+| 2027-01-02 | A command is put in plain words only when every part of it is on a short list of harmless, known ones. Else the question stays general, with the command behind Show details | A wrong summary of a command is worse than none |
 
 ## Deferred
 

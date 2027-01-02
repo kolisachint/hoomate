@@ -770,8 +770,19 @@ impl Hoomate {
             return false;
         };
         let place = Place::Channel(c.clone());
+        new.messages(&place).len() != self.ws.messages(&place).len() && self.at_feed_end()
+    }
+
+    fn at_feed_end(&self) -> bool {
         let (h, max) = (self.feed_scroll.offset().y, self.feed_scroll.max_offset().y);
-        new.messages(&place).len() != self.ws.messages(&place).len() && -h > max - zpx(80.)
+        -h > max - zpx(80.)
+    }
+
+    /// Before the side opens or closes: the feed gets another width, and its end stays on screen.
+    fn keep_feed_end(&self) {
+        if self.at_feed_end() {
+            self.feed_scroll.scroll_to_bottom();
+        }
     }
 
     fn now(&self) -> i64 {
@@ -1110,6 +1121,9 @@ impl Hoomate {
         if self.side != Some(Side::Task(id.clone())) {
             self.side_scroll.set_offset(gpui::point(px(0.), px(0.)));
         }
+        if self.side.is_none() {
+            self.keep_feed_end();
+        }
         self.side = Some(Side::Task(id));
         self.viewer = None;
         if self.alone == Some(Alone::Main) {
@@ -1121,6 +1135,7 @@ impl Hoomate {
     /// Shows the open channel's artefacts or context on the right, or closes them.
     fn toggle_side(&mut self, side: Side) {
         self.close_layers();
+        self.keep_feed_end();
         self.viewer = None;
         self.side = if self.side.as_ref() == Some(&side) {
             None
@@ -1926,7 +1941,9 @@ impl Hoomate {
                         )))
                     })
                     .child(div().mt(zpx(14.)).h(px(1.)).bg(t.border))
-                    .child(small("Or pair with the computer it runs on.".into()))
+                    .child(small(
+                        "Or run `hoomate pair` where it runs, and paste its line here.".into(),
+                    ))
                     .child(
                         div()
                             .flex()

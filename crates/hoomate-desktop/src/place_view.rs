@@ -159,15 +159,20 @@ impl Hoomate {
                 .take(SOME_WORK)
                 .map(|w| self.work_row("home", w, true, cx))
                 .collect();
-            if working.is_empty() {
-                rows.push(self.plain_row("No agent is working."));
-            } else if working.len() > SOME_WORK {
+            if working.len() > SOME_WORK {
                 rows.push(self.plain_row(format!("{} more", working.len() - SOME_WORK)));
             }
             rows.extend(self.next_row("home", cx));
             page = page.child(
                 part(first)
-                    .child(heading(t, "Working now"))
+                    .child(heading(
+                        t,
+                        if working.is_empty() {
+                            "Scheduled"
+                        } else {
+                            "Working now"
+                        },
+                    ))
                     .child(list(t, rows)),
             );
             first = false;

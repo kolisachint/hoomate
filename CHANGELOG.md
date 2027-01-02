@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed: fewer words, and the ones that count (2027-01-02)
+- **A task's card speaks for itself.** The agent no longer announces each task above its card, and a task's
+  page no longer repeats its brief, its result and your answers under Messages.
+- **Home** shows what waits, with the task's name on every row, and says nothing when its lists say it. Empty
+  lists are gone. Now shows only when something works or is scheduled, and never says "All quiet" while you
+  are waited for.
+- **Questions say what each answer means** beside it, without Show details.
+- **Settings, hints and empty pages** are a few words each, on the desktop and the iPhone. A chat on the
+  iPhone no longer repeats its first words as a title.
+- Reasons of a provider lose the error number in front.
+
+### Fixed (2027-01-02)
+- **Documents and tables only read.** The desktop's viewer showed a text cursor after a press, and bars that add
+  rows and columns to a table. They did nothing (Inkuno's reader).
+- **A task that works with helpers says so** ("Working with 3 helpers"). Before, it said "Thinking", and after
+  ten minutes that it may be stuck. Helpers three levels deep are now part of the end-to-end check, which runs with
+  hoocode 1.0.30.
+- **After a restart** a task says "hoomate restarted while this was going on." Before, it said that you
+  stopped it.
+- A new file asks "OK to create…", not "OK to change…", and a simple command is said in words.
+- The feed stays at its end when a task opens beside it.
+
 ### Fixed: a document with many formulas or diagrams no longer freezes the iPhone app (2026-12-27)
 - With more than 64 of them the viewer drew the same ones again and again, until iOS closed the app. The fix
   is in Inkuno's viewer, now at v0.1.18 (was v0.1.12).
