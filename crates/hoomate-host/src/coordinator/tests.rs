@@ -2230,7 +2230,7 @@ fn a_summary_has_no_code_and_no_note() {
 
 #[test]
 fn a_file_of_the_folder_goes_by_its_name() {
-    let said = |text| by_name(text, "/home/ann/my work/birds/");
+    let said = |text| by_name(text, "/home/ann/my work/birds/", false);
     assert_eq!(
         said("Saved to `/home/ann/my work/birds/owl.png`."),
         "Saved to `owl.png`."
@@ -2243,7 +2243,16 @@ fn a_file_of_the_folder_goes_by_its_name() {
         said("It is in /home/ann/other/a.md."),
         "It is in /home/ann/other/a.md."
     );
-    assert_eq!(by_name("See /etc/hosts", ""), "See /etc/hosts");
+    assert_eq!(by_name("See /etc/hosts", "", false), "See /etc/hosts");
+    // A task in a folder of its own: its link says where.
+    assert_eq!(
+        by_name(
+            "Made /w/site/a.html: [a.html](file:///w/site/a.html), in /w/site/.",
+            "/w/site",
+            true
+        ),
+        "Made a.html: [a.html](/w/site/a.html), in /w/site/."
+    );
 }
 
 #[test]
