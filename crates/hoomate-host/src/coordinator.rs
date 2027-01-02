@@ -1752,6 +1752,7 @@ impl Host {
             }
             EngineEvent::Said { task_id, text } => {
                 if let Some(mut t) = self.task(&task_id) {
+                    let text = by_name(&text, &self.task_folder(&t));
                     self.say(Place::Task(task_id.clone()), Author::Worker, &text, None);
                     // Words that were only code leave no summary, so a result made of them reads
                     // "<title> is done." rather than older in-between words.
@@ -1985,6 +1986,7 @@ impl Host {
             }
             EngineEvent::Said { .. } if self.offered.contains(&channel.id) => {}
             EngineEvent::Said { text, .. } => {
+                let text = by_name(&text, &channel.folder);
                 self.answered(&channel.id, &text);
                 // One hand-over: the agent's words carry the task's card, so the channel gets
                 // one line, not two that say the same.
@@ -2460,11 +2462,25 @@ fn relative(path: &str, folder: &str) -> String {
     }
 }
 
+/// An agent's words with the files of its folder by their own names: "Saved to owl.png", not "Saved
+/// to /Users/ann/hoomate/channels/birds/owl.png". A link to one keeps working: it is read from there.
+fn by_name(text: &str, folder: &str) -> String {
+    let folder = folder.trim_end_matches('/');
+    if folder.len() < 2 {
+        return text.to_string();
+    }
+    text.replace(&format!("file://{}/", folder.replace(' ', "%20")), "")
+        .replace(&format!("file://{folder}/"), "")
+        .replace(&format!("{folder}/"), "")
+}
+
 /// A task's one-line summary from its worker's words: the first paragraph, without code or
-/// commands, cut short. Of a list, its first point. None when nothing but code is left.
+/// commands, cut short. Of a list, its first point. Words that only lead to what follows ("The
+/// report:") are left out when something does. None when nothing but code is left.
 fn summary_of(text: &str) -> Option<String> {
     let text = hoomate_core::shown::prose(text);
-    let para = text
+    let leads = |p: &String| p.trim_end().trim_end_matches(['*', '_']).ends_with(':');
+    let paras: Vec<String> = text
         .split("\n\n")
         .map(|p| {
             let p = p.trim();
@@ -2476,8 +2492,10 @@ fn summary_of(text: &str) -> Option<String> {
                 None => p.replace('\n', " "),
             }
         })
-        .find(|p| !p.trim().is_empty())?;
-    Some(cut(para.trim(), 160))
+        .filter(|p| !p.trim().is_empty())
+        .collect();
+    let para = paras.iter().find(|p| !leads(p)).or(paras.first())?;
+    Some(cut(para.trim().trim_start_matches("> "), 160))
 }
 
 fn cut(s: &str, max: usize) -> String {

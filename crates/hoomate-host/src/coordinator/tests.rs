@@ -2217,11 +2217,33 @@ fn a_summary_has_no_code_and_no_note() {
         Some("Fixed it:")
     );
     assert_eq!(summary_of("```\nonly code\n```"), None);
+    assert_eq!(
+        summary_of("**The helper's report:**\n\n> Wrote heron.md.\n\nThat is all.").as_deref(),
+        Some("Wrote heron.md.")
+    );
     // A list in one line would read "Made it. - Checked it. -…".
     assert_eq!(
         summary_of("- Made list.md.\n- Checked it.").as_deref(),
         Some("Made list.md.")
     );
+}
+
+#[test]
+fn a_file_of_the_folder_goes_by_its_name() {
+    let said = |text| by_name(text, "/home/ann/my work/birds/");
+    assert_eq!(
+        said("Saved to `/home/ann/my work/birds/owl.png`."),
+        "Saved to `owl.png`."
+    );
+    assert_eq!(
+        said("Done: [a.html](file:///home/ann/my%20work/birds/web/a.html)"),
+        "Done: [a.html](web/a.html)"
+    );
+    assert_eq!(
+        said("It is in /home/ann/other/a.md."),
+        "It is in /home/ann/other/a.md."
+    );
+    assert_eq!(by_name("See /etc/hosts", ""), "See /etc/hosts");
 }
 
 #[test]

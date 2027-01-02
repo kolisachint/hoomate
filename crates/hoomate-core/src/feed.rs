@@ -203,7 +203,6 @@ fn only_starts(text: &str) -> bool {
         return false;
     }
     let has = |s: &str, words: &[&str]| words.iter().any(|w| s.contains(w));
-    let mut starts = false;
     // A dot inside a name ("packing.md") ends no sentence.
     for s in text.split(". ").flat_map(|s| s.split("! ")) {
         let s = s.trim().trim_end_matches(['.', '!']);
@@ -218,12 +217,13 @@ fn only_starts(text: &str) -> bool {
             );
         let coming = s.ends_with("coming up") || s.contains("your ") && s.contains("on its way");
         if doing || coming || has(s, &MADE) || s.contains("task") && has(s, &BEGINS) {
-            starts = true;
-        } else if !(YES.contains(&s) || s.contains("result") && has(s, &["will", "when"])) {
+            continue;
+        }
+        if !(YES.contains(&s) || s.contains("result") && has(s, &["will", "when"])) {
             return false;
         }
     }
-    starts
+    !text.is_empty()
 }
 
 /// A channel's or chat's feed, oldest first.
@@ -1115,6 +1115,7 @@ mod tests {
         for said in [
             "I've started a task to write packing.md. Its result will show here.",
             "On it. I've started a task for that.",
+            "On it.",
             // Muse Ember's own, from a live run.
             "Making your one-page hills packing list as a document.",
             "Done — your list is being prepared as a document.",

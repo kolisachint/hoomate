@@ -1170,8 +1170,7 @@ fn role_instructions(brief: &TaskBrief) -> String {
              in this folder, but you cannot change anything. When the person wants real work done \
              (changing files, research that takes many steps, anything that runs for a while), \
              start a task with the task_start tool. The person sees the task's card at once, so \
-             never say that you start or started one: end your turn without a word, unless you have \
-             something else to tell them. Each \
+             answer only “On it.”, unless you have something else to tell them. Each \
              message carries a list of the channel's tasks: where each one stands, its step, what \
              it did last, what it waits for and what it made. Use it to answer questions about \
              them, and call task_look for more on one. Work that can be done apart goes in tasks \
@@ -2348,12 +2347,27 @@ fn works_beside(item: &Value) -> bool {
             .any(|t| t.contains(" started in the background."))
 }
 
+/// An agent's words without a system note it made up in front of them: asked to say nothing, Muse
+/// Ember answers "<system>Success.</system>".
+fn own_words(text: &str) -> &str {
+    let mut text = text.trim();
+    for (open, close) in [
+        ("<system>", "</system>"),
+        ("<system-reminder>", "</system-reminder>"),
+    ] {
+        while let Some((_, rest)) = text.strip_prefix(open).and_then(|t| t.split_once(close)) {
+            text = rest.trim_start();
+        }
+    }
+    text
+}
+
 /// A finished item as one line for the task's thread.
 fn describe_item(task_id: &str, item: &Value) -> Option<EngineEvent> {
     let task_id = task_id.to_string();
     match item.get("type").and_then(Value::as_str)? {
         "agentMessage" => {
-            let text = item.get("text").and_then(Value::as_str)?.trim();
+            let text = own_words(item.get("text").and_then(Value::as_str)?);
             (!text.is_empty()).then(|| EngineEvent::Said {
                 task_id,
                 text: text.to_string(),
@@ -3818,6 +3832,14 @@ mod tests {
             ("file", "notes.txt")
         );
         assert_eq!(d(json!({"type":"agentMessage","text":"  "})), None);
+        let made_up = json!({"type":"agentMessage","text":"<system>Success.</system>"});
+        assert_eq!(d(made_up), None);
+        assert_eq!(
+            super::own_words("<system>Success.</system>\n\nIt rains on Monday."),
+            "It rains on Monday."
+        );
+        let asked = "Use a `<system>` tag for that.";
+        assert_eq!(super::own_words(asked), asked);
     }
 
     #[test]
