@@ -11,7 +11,7 @@ repository.workspace = true
 hoomate-protocol.workspace = true
 serde.workspace = true
 # Local time: when a schedule runs, and the times people type.
-jiff = "0.2.46"
+jiff = "1.1.1"
 
 [lints]
 workspace = true
