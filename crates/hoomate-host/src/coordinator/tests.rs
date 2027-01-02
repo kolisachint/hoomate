@@ -2217,6 +2217,11 @@ fn a_summary_has_no_code_and_no_note() {
         Some("Fixed it:")
     );
     assert_eq!(summary_of("```\nonly code\n```"), None);
+    // A list in one line would read "Made it. - Checked it. -…".
+    assert_eq!(
+        summary_of("- Made list.md.\n- Checked it.").as_deref(),
+        Some("Made list.md.")
+    );
 }
 
 #[test]

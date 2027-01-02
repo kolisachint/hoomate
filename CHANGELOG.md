@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stopped it.
 - A new file asks "OK to create…", not "OK to change…", and a simple command is said in words.
 - The feed stays at its end when a task opens beside it.
+- A task whose result is a list shows its first point on the card, not all of them in one line, and a page shown as
+  text has its quotes and signs (`&ldquo;`, `&times;`).
 
 ### Fixed: a document with many formulas or diagrams no longer freezes the iPhone app (2026-12-27)
 - With more than 64 of them the viewer drew the same ones again and again, until iOS closed the app. The fix

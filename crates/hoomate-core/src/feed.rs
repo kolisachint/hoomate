@@ -126,8 +126,8 @@ fn only_card(text: &str) -> bool {
         || text.starts_with("I passed that to the task: ")
 }
 
-/// The channel agent's words that only say that it starts a task: the card under them says it. Only
-/// in an answer that did start one.
+/// The channel agent's words that only say that it starts a task ([`only_starts`]), in an answer that
+/// did start one: the card under them says it.
 fn announced(ws: &Workspace, list: &[&Message]) -> HashSet<String> {
     let mut out = HashSet::new();
     for turn in list.split(|m| m.author == Author::You) {
@@ -149,10 +149,32 @@ fn announced(ws: &Workspace, list: &[&Message]) -> HashSet<String> {
     out
 }
 
-/// "I've started a task to write the list. Its result will show here." and nothing else.
+/// "I've started a task to write the list. Its result will show here.", "Making your list now.", and
+/// nothing else: every sentence says that work begins. Anything more is for the person to read.
 fn only_starts(text: &str) -> bool {
-    let text = text.trim().to_lowercase();
-    if text.contains('?') || text.contains('\n') || text.chars().count() > 260 {
+    const MORE: [&str; 8] = [
+        "n't", " not ", "fail", "because", " but ", "already", "however", " need",
+    ];
+    const BEGINS: [&str; 6] = [
+        "start",
+        "set up",
+        "kicked off",
+        "created",
+        "opened",
+        "handed",
+    ];
+    const UNDER_WAY: [&str; 6] = [
+        " is being ",
+        " are being ",
+        "on its way",
+        "on the way",
+        "coming up",
+        "under way",
+    ];
+    const NO_VERB: [&str; 5] = ["nothing", "everything", "something", "anything", "morning"];
+    const YES: [&str; 6] = ["on it", "sure", "ok", "okay", "got it", "will do"];
+    let text = text.trim().to_lowercase().replace('*', "");
+    if text.contains(['?', '\n']) || text.chars().count() > 260 {
         return false;
     }
     let has = |s: &str, words: &[&str]| words.iter().any(|w| s.contains(w));
@@ -160,23 +182,14 @@ fn only_starts(text: &str) -> bool {
     // A dot inside a name ("packing.md") ends no sentence.
     for s in text.split(". ").flat_map(|s| s.split("! ")) {
         let s = s.trim().trim_end_matches(['.', '!']);
-        let begins = [
-            "start",
-            "set up",
-            "kicked off",
-            "created",
-            "opened",
-            "handed",
-        ];
-        // Anything more than that it starts is for the person to read.
-        if has(s, &["n't", " not ", "fail", "because", " but ", "already"]) {
+        if has(s, &MORE) {
             return false;
         }
-        if has(s, &["task"]) && has(s, &begins) {
+        let first = s.split(' ').next().unwrap_or("");
+        let doing = first.len() > 5 && first.ends_with("ing") && !NO_VERB.contains(&first);
+        if doing || has(s, &UNDER_WAY) || s.contains("task") && has(s, &BEGINS) {
             starts = true;
-        } else if !(["on it", "sure", "ok", "okay", "got it", "will do"].contains(&s)
-            || has(s, &["result"]) && has(s, &["will", "when"]))
-        {
+        } else if !(YES.contains(&s) || s.contains("result") && has(s, &["will", "when"])) {
             return false;
         }
     }
@@ -1072,6 +1085,12 @@ mod tests {
         for said in [
             "I've started a task to write packing.md. Its result will show here.",
             "On it. I've started a task for that.",
+            // Muse Ember's own, from a live run.
+            "Making your one-page hills packing list as a document.",
+            "Done — your list is being prepared as a document.",
+            "**Comparing your three bikes** — city, gravel, and e-bike side by side in one table.",
+            "A small owl on a branch at night, coming up.",
+            "Your owl picture is on its way — a little owl on a branch under a night sky.",
         ] {
             assert!(only_starts(said), "{said}");
         }
@@ -1083,6 +1102,9 @@ mod tests {
             "I've started a task. The result of the last one was 42.",
             "I've started a task for the list. Rain is likely, so pack a coat.",
             "It rains on Monday.",
+            "Nothing is planned for Monday.",
+            "Making it now. It rains on Monday, so pack a coat.",
+            "Starting on it, but the folder is empty.",
         ] {
             assert!(!only_starts(said), "{said}");
         }

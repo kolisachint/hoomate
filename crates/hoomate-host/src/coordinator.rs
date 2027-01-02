@@ -2460,14 +2460,22 @@ fn relative(path: &str, folder: &str) -> String {
     }
 }
 
-/// A task's one-line summary from the agent's words: plain words only, never its code.
 /// A task's one-line summary from its worker's words: the first paragraph, without code or
-/// commands, cut short. None when nothing but code is left.
+/// commands, cut short. Of a list, its first point. None when nothing but code is left.
 fn summary_of(text: &str) -> Option<String> {
     let text = hoomate_core::shown::prose(text);
     let para = text
         .split("\n\n")
-        .map(|p| p.replace('\n', " "))
+        .map(|p| {
+            let p = p.trim();
+            match ["- ", "* ", "• "]
+                .iter()
+                .find_map(|mark| p.strip_prefix(mark))
+            {
+                Some(list) => list.lines().next().unwrap_or(list).to_string(),
+                None => p.replace('\n', " "),
+            }
+        })
         .find(|p| !p.trim().is_empty())?;
     Some(cut(para.trim(), 160))
 }
