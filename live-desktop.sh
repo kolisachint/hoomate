@@ -52,3 +52,4 @@ ck 50 70; sleep 1; shot home-end; ck 50 153; sleep 1; shot artefacts-end
 say "every weekday at 7 make a short tech digest"; sleep 3; shot schedule
 tasks | sed 's/^/    /'; tail -5 "$w/host.log"
 kill $(jobs -p) 2>/dev/null; true
+# again, for 1.0.32 and results that lead with the answer
