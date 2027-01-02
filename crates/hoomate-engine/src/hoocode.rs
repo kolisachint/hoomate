@@ -2082,6 +2082,9 @@ fn command_approval(params: &Value, cmd: &str) -> (String, String) {
     if asks_for_video(params) {
         return video_approval(cmd);
     }
+    if let Some(tool) = tool_asked(params) {
+        return tool_approval(tool, cmd);
+    }
     let mut detail = format!("$ {cmd}");
     if let Some(cwd) = params.get("cwd").and_then(Value::as_str) {
         detail.push_str(&format!("\nin {cwd}"));
@@ -2091,6 +2094,44 @@ fn command_approval(params: &Value, cmd: &str) -> (String, String) {
         None => RUN_A_COMMAND.to_string(),
     };
     (question, detail)
+}
+
+/// The tool an approval is for, where it is not the shell: hoocode sends each one as a command whose
+/// reason is "hoocode tool `WebFetch`".
+fn tool_asked(params: &Value) -> Option<&str> {
+    let reason = params.get("reason").and_then(Value::as_str)?;
+    let tool = reason.strip_prefix("hoocode tool `")?.strip_suffix('`')?;
+    (tool != "Shell").then_some(tool)
+}
+
+/// Another tool's approval: what it would do, and hoocode's own line about the call as the detail.
+fn tool_approval(tool: &str, cmd: &str) -> (String, String) {
+    let rest = cmd.strip_prefix(tool).unwrap_or(cmd).trim();
+    let question = match tool {
+        "WebSearch" => {
+            let words = short_one_line(rest.trim_matches('"'), PROMPT_IN_QUESTION);
+            format!("OK to search the web for “{words}”?")
+        }
+        "WebFetch" => match site(rest) {
+            Some(site) => format!("OK to read a page on {site}?"),
+            None => "OK to read a web page?".into(),
+        },
+        "browser_open" | "browser_nav" => "OK to open a page in the browser?".into(),
+        "browser_act" => "OK to click or type in the browser?".into(),
+        "browser_eval" => "OK to run a script in the browser's page?".into(),
+        t if t.starts_with("browser_") => "OK to look at the browser's page?".into(),
+        t => format!("OK to use the tool {}?", short_one_line(t, 60)),
+    };
+    let detail = if rest.is_empty() { cmd } else { rest };
+    (question, detail.to_string())
+}
+
+/// The site of a web address, as the browser would read it: `https://a.example@b.example/` is b's.
+fn site(url: &str) -> Option<&str> {
+    let (_, rest) = url.split_once("://")?;
+    let host = rest.split(['/', '?', '#', '\\']).next()?;
+    let host = host.rsplit('@').next()?;
+    (!host.is_empty()).then_some(host)
 }
 
 /// A file-change approval's question and detail. hoocode's own reason for a Write or Edit
@@ -2390,6 +2431,7 @@ fn tool_words(item: &Value) -> Option<String> {
         "Agent" => format!("{GAVE_A_PART}{}", arg("description")?),
         "Image" => "Started on a picture".into(),
         "Video" => "Started on a video".into(),
+        t if t.starts_with("browser_") => "Used the browser".into(),
         _ => {
             // A tool of a connected service: its name says who did it.
             let server = item.pointer("/origin/server").and_then(Value::as_str)?;
@@ -2496,6 +2538,48 @@ mod tests {
             (files[0].path.as_str(), files[0].kind.as_str()),
             (path, "video")
         );
+    }
+
+    #[test]
+    fn another_tool_is_never_called_a_command() {
+        for (tool, cmd, question, detail) in [
+            (
+                "WebSearch",
+                "WebSearch \"rust latest version\"",
+                "OK to search the web for “rust latest version”?",
+                "\"rust latest version\"",
+            ),
+            (
+                "WebFetch",
+                "WebFetch https://good.example@bad.example/a?b=1",
+                "OK to read a page on bad.example?",
+                "https://good.example@bad.example/a?b=1",
+            ),
+            (
+                "WebFetch",
+                "WebFetch (unknown)",
+                "OK to read a web page?",
+                "(unknown)",
+            ),
+            (
+                "browser_open",
+                "browser_open",
+                "OK to open a page in the browser?",
+                "browser_open",
+            ),
+            (
+                "mcp__mail__send",
+                "mcp__mail__send",
+                "OK to use the tool mcp__mail__send?",
+                "mcp__mail__send",
+            ),
+        ] {
+            let asked = json!({"reason": format!("hoocode tool `{tool}`"), "cwd": "/w"});
+            assert_eq!(
+                super::command_approval(&asked, cmd),
+                (question.to_string(), detail.to_string())
+            );
+        }
     }
 
     #[test]
