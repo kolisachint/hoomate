@@ -1,0 +1,75 @@
+name: Android dev walk
+# Temporary, never merged: walks an app that an earlier run built. Commit message: "walk RUN" or "live RUN".
+on:
+  push:
+    branches: [android-walk-dev]
+concurrency:
+  group: android-dev-${{ startsWith(github.event.head_commit.message, 'live') && 'live' || startsWith(github.event.head_commit.message, 'old') && 'old' || 'walk' }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+  actions: read
+env:
+  HOOCODE_VERSION: "1.0.32"
+  CARGO_INCREMENTAL: "0"
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: android-walk
+      - run: cargo build --locked -p hoomate-cli
+      - name: The app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          read -r mode run steps <<< "$(head -1 <<< "$MSG")"
+          echo "STEPS=$steps" >> "$GITHUB_ENV"
+          echo "MODE=$mode" >> "$GITHUB_ENV"
+          case "$run" in
+            v*)
+              # The download itself, as a person gets it.
+              gh release download "$run" --pattern Hoomate-android.apk --pattern SHA256SUMS --dir dist
+              (cd dist && ls -l && grep Hoomate-android.apk SHA256SUMS | sha256sum -c -)
+              tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+              "$tools/apksigner" verify --print-certs dist/Hoomate-android.apk
+              "$tools/aapt2" dump badging dist/Hoomate-android.apk | grep -E "^package|dkVersion|native-code"
+              ;;
+            *) gh run download "$run" --name android-app --dir dist ;;
+          esac
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: actions/setup-node@v7
+        if: env.MODE == 'live'
+        with:
+          node-version: 22
+      - if: env.MODE == 'live'
+        run: npm install -g "hoocode@$HOOCODE_VERSION"
+      - if: env.MODE == 'walk'
+        run: android/walk/emulator.sh 36 android/walk/demo.sh dist/Hoomate-android.apk shots $STEPS
+      - if: env.MODE == 'old'
+        run: android/walk/emulator.sh 26 android/walk/demo.sh dist/Hoomate-android.apk shots pairing page picture settings
+      - if: env.MODE == 'live'
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: android/walk/emulator.sh 36 android/walk/live.sh dist/Hoomate-android.apk shots $STEPS
+      - name: Pictures in the log
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get install -y -qq python3-pil >/dev/null 2>&1
+          python3 - <<'PY'
+          import base64, glob, io, os
+          from PIL import Image
+          for f in sorted(glob.glob("shots/*.png")):
+              try: i = Image.open(f).convert("RGB")
+              except Exception as e: print("bad", f, e); continue
+              i.thumbnail((540, 1200)); b = io.BytesIO(); i.save(b, "JPEG", quality=62)
+              print(f"@@PIC {os.path.basename(f)} {base64.b64encode(b.getvalue()).decode()}")
+          PY
