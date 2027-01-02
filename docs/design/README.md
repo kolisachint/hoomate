@@ -283,6 +283,7 @@ the box, `Sheets.swift` Ask, Now and the forms.
 | 2027-01-02 | The screen says a thing once. What a card, a badge or a list shows is not said again in a bubble, a subtitle, a hint or a tooltip, and an empty list or an idle Now takes no room | The owner: hoomate is chat based and needs fewer words. Walked as a user, each task came with two bubbles, and Home, Now and the sidebar counted the same things |
 | 2027-01-02 | Files only read, in the apps. A change is asked for in words, and an agent makes it | The owner: editing Markdown, pages, pictures or video is not an option here. Inkuno's reader lost its text cursor and its table bars |
 | 2027-01-02 | While helpers work, a task says how many it gave parts to, for the whole turn. Their own steps and depth are not shown | hoocode's app-server holds the turn open and says nothing of them meanwhile. The count is what hoomate can know |
+| 2027-01-02 | The channel's card has the start of a result, with "…" when there is more, and the task's page has all of it. The worker is told to lead with the answer | The page hid the agent's last words because the result stood above them, and that was their first 160 characters: a live run's answer could not be read anywhere |
 | 2027-01-02 | A command is put in plain words only when every part of it is on a short list of harmless, known ones. Else the question stays general, with the command behind Show details | A wrong summary of a command is worse than none |
 
 ## Deferred

@@ -2240,6 +2240,10 @@ fn a_summary_has_no_code_and_no_note() {
             "- Status: complete\n- Birds: heron and puffin",
             Some("Birds: heron and puffin"),
         ),
+        (
+            "- **Status:** Complete — I read the page itself.\n- **Newest:** Rust 1.101.0",
+            Some("**Newest:** Rust 1.101.0"),
+        ),
         ("Status: complete", None),
         (
             "Status: **failed** — no file.",

@@ -1162,7 +1162,9 @@ fn role_instructions(brief: &TaskBrief) -> String {
              it, even for a small task. The person sees only that plan, not your commands. When \
              you need the person, ask one short question and stop. A helper (the Agent tool) \
              cannot ask the person for permission, so what needs it fails there: let helpers look \
-             things up and think, and write files and run commands yourself.",
+             things up and think, and write files and run commands yourself. \
+             The first sentence of your last message is all the person sees in their chat: make it \
+             the answer, or what you made, in plain words, with no status line and no folder path.",
             brief.title, brief.folder
         ),
         Role::Coordinator => format!(

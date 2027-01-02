@@ -2552,7 +2552,7 @@ fn without_status(text: &str) -> &str {
     let good = ["complete", "completed", "done", "success", "successful"];
     let after = &rest[word.len()..];
     let ends = after
-        .trim_start_matches(['*', '_'])
+        .trim_start_matches(['*', '_', ' '])
         .starts_with(['.', '\n', '—', '–', ',', ';', '!']);
     if good.contains(&word.to_lowercase().as_str()) && (ends || after.trim_matches('*').is_empty())
     {
@@ -2577,10 +2577,11 @@ fn summary_of(text: &str) -> Option<String> {
     for p in text.split("\n\n") {
         let p = without_status(p.trim());
         if mark(p) {
-            parts.extend(p.lines().map(|l| {
+            parts.extend(p.lines().filter_map(|l| {
                 let l = l.trim_start();
-                let l = l.strip_prefix(['-', '*', '•']).unwrap_or(l);
-                without_status(l.trim()).to_string()
+                let l = l.strip_prefix(['-', '*', '•']).unwrap_or(l).trim();
+                // A point about the status is no result.
+                (without_status(l).len() == l.len()).then(|| l.to_string())
             }));
         } else {
             parts.push(p.replace('\n', " ").trim().to_string());
