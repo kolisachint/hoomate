@@ -2119,14 +2119,26 @@ fn tool_approval(tool: &str, cmd: &str) -> (String, String) {
             Some(site) => format!("OK to read a page on {site}?"),
             None => "OK to read a web page?".into(),
         },
-        "browser_open" | "browser_nav" => "OK to open a page in the browser?".into(),
-        "browser_act" => "OK to click or type in the browser?".into(),
-        "browser_eval" => "OK to run a script in the browser's page?".into(),
-        t if t.starts_with("browser_") => "OK to look at the browser's page?".into(),
+        "BrowserOpen" | "browser_open" => match site(rest) {
+            Some(site) => format!("OK to open a page on {site} in the browser?"),
+            None => "OK to open a page in the browser?".into(),
+        },
+        "BrowserNav" | "browser_nav" => "OK to go to another page in the browser?".into(),
+        "BrowserAct" | "browser_act" => "OK to click or type in the browser?".into(),
+        "BrowserEval" | "browser_eval" => "OK to run a script in the browser's page?".into(),
+        t if is_browser(t) => "OK to look at the browser's page?".into(),
         t => format!("OK to use the tool {}?", short_one_line(t, 60)),
     };
     let detail = if rest.is_empty() { cmd } else { rest };
     (question, detail.to_string())
+}
+
+/// hoocode's browser tools: `BrowserOpen`, and `browser_open` before hoocode 1.0.33.
+fn is_browser(tool: &str) -> bool {
+    tool.starts_with("browser_")
+        || tool
+            .strip_prefix("Browser")
+            .is_some_and(|t| t.starts_with(|c: char| c.is_ascii_uppercase()))
 }
 
 /// The site of a web address, as the browser would read it: `https://a.example@b.example/` is b's.
@@ -2449,7 +2461,7 @@ fn tool_words(item: &Value) -> Option<String> {
         "Agent" => format!("{GAVE_A_PART}{}", arg("description")?),
         "Image" => "Started on a picture".into(),
         "Video" => "Started on a video".into(),
-        t if t.starts_with("browser_") => "Used the browser".into(),
+        t if is_browser(t) => "Used the browser".into(),
         _ => {
             // A tool of a connected service: its name says who did it.
             let server = item.pointer("/origin/server").and_then(Value::as_str)?;
@@ -2584,6 +2596,18 @@ mod tests {
                 "browser_open",
                 "OK to open a page in the browser?",
                 "browser_open",
+            ),
+            (
+                "BrowserOpen",
+                "BrowserOpen https://example.com/a",
+                "OK to open a page on example.com in the browser?",
+                "https://example.com/a",
+            ),
+            (
+                "BrowserAct",
+                "BrowserAct fill e8 \"Sam\"",
+                "OK to click or type in the browser?",
+                "fill e8 \"Sam\"",
             ),
             (
                 "mcp__mail__send",
