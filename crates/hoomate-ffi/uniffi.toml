@@ -3,3 +3,11 @@
 [bindings.swift]
 module_name = "HoomateCore"
 ffi_module_name = "HoomateCoreFFI"
+
+# Kotlin bindings of the Android app: package `dev.hoomate.core`, over libhoomate_ffi.so
+# (see scripts/build-android-core.sh).
+[bindings.kotlin]
+package_name = "dev.hoomate.core"
+cdylib_name = "hoomate_ffi"
+android = true
+generate_immutable_records = true

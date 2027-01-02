@@ -30,12 +30,17 @@ app and walks every screen against a demo host. The screenshots are uploaded as 
 `ios-screenshots` artifact, pass or fail. Add the label when a change touches `ios/`,
 `hoomate-ffi` or macOS-only code. This repo is private, so a macOS minute costs ten Linux minutes.
 
+`android.yml` runs when a change touches `android/`, the crates the phones use or its scripts. It
+builds the core for arm64 and x86_64 and the release app, then walks every screen on an emulator
+against a demo host (`android/walk`). The screenshots are the `android-screenshots` artifact.
+
 ## Releases
 
 Maintainers label a PR `release:patch`, `release:minor` or `release:major`. When it merges,
 `merge-release.yml` calls `release.yml`: it bumps the version (`scripts/bump_versions.py`, which
 also sets the iPhone app's version), tags, makes the GitHub release, and `binaries.yml` attaches
-the CLI and the desktop app for Linux x86_64 and arm64 and macOS arm64, with SHA256SUMS. The label
+the CLI and the desktop app for Linux x86_64 and arm64 and macOS arm64, the iPhone app and the
+Android app, with SHA256SUMS. The Android version follows `Cargo.toml` by itself. The label
 `release:gates` runs the CI gates first. Don't bump versions by hand.
 
 ## Rules

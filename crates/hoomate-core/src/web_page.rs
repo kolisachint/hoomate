@@ -142,6 +142,40 @@ pub fn route(url: &str, page: &str, tapped: bool) -> Route {
     }
 }
 
+/// Android's web view keeps what a page remembers, and lets it load its own files, only for an
+/// `https` address. So there a page has one of its own, which leads nowhere: the app answers every
+/// request itself. `.invalid` names never resolve, and each channel's pages have their own.
+pub fn https_host(channel_id: &str) -> String {
+    // FNV-1a: an address has no room for every letter an id may have.
+    let hash = channel_id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("c{hash:016x}.hoomate.invalid")
+}
+
+/// A page's address over `host`; any other address stays as it is.
+pub fn to_https(url: &str, host: &str) -> String {
+    match url.strip_prefix(&format!("{SCHEME}://{HOST}")) {
+        Some(rest) => format!("https://{host}{rest}"),
+        None => url.to_string(),
+    }
+}
+
+/// The page address that an address over `host` stands for; any other stays as it is.
+pub fn from_https(url: &str, host: &str) -> String {
+    match url.strip_prefix(&format!("https://{host}")) {
+        Some(rest) if rest.is_empty() || rest.starts_with(['/', '?', '#']) => {
+            format!("{SCHEME}://{HOST}{rest}")
+        }
+        _ => url.to_string(),
+    }
+}
+
+/// [`POLICY`] for a page over `host`.
+pub fn https_policy(host: &str) -> String {
+    POLICY.replace(&format!("{SCHEME}:"), &format!("https://{host}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,5 +244,26 @@ mod tests {
     fn files_have_their_types() {
         assert_eq!(content_type("a/App.MJS"), "text/javascript; charset=utf-8");
         assert_eq!(content_type("a.b/page"), "application/octet-stream");
+    }
+
+    #[test]
+    fn a_page_over_https_stays_in_its_channel() {
+        let host = https_host("c-1");
+        assert_ne!(host, https_host("c-2"));
+        assert!(host.ends_with(".hoomate.invalid") && host.len() < 63);
+        let url = to_https(&url_of("plans/bed plan.html"), &host);
+        assert_eq!(url, format!("https://{host}/plans/bed%20plan.html"));
+        assert_eq!(from_https(&url, &host), url_of("plans/bed plan.html"));
+        // Another name that starts the same is the outside.
+        let other = format!("https://{host}.example.org/x");
+        assert_eq!(from_https(&other, &host), other);
+        assert_eq!(super::route(&other, "bed plan.html", true), Route::Ask);
+        assert_eq!(
+            from_https("https://example.org/", &host),
+            "https://example.org/"
+        );
+        let policy = https_policy(&host);
+        assert!(!policy.contains("hoomate-page:"));
+        assert!(policy.contains(&format!("connect-src https://{host} data: blob:")));
     }
 }

@@ -1,0 +1,206 @@
+name: Android
+
+# The Android app: the shared core for both processors, the release build of the app, its lint and
+# tests, then a walk through every screen on an emulator against a demo host (android/walk), whose
+# pictures are kept pass or fail. Called by binaries.yml for a release, which attaches the app.
+#
+# A release is signed with the key in the secrets ANDROID_KEYSTORE_BASE64 and
+# ANDROID_KEYSTORE_PASSWORD (scripts/android-key.sh makes them). Everything else, a pull request
+# included, is signed with a key made for that run.
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - android/**
+      - crates/hoomate-client/**
+      - crates/hoomate-core/**
+      - crates/hoomate-ffi/**
+      - crates/hoomate-protocol/**
+      - assets/brand/android/**
+      - scripts/build-android-core.sh
+      - scripts/demo-host.sh
+      - Cargo.lock
+      - .github/workflows/android.yml
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Commit or tag to build"
+        required: true
+        type: string
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
+        required: false
+
+# Another label (ci:macos, release:patch) must not cancel a run, so a label event gets its own group.
+concurrency:
+  group: android-${{ github.workflow }}-${{ github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name || 'code' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+  HOOCODE_VERSION: "1.0.32"
+
+jobs:
+  app:
+    if: github.event.action != 'labeled' || github.event.label.name == 'e2e:live'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      built: ${{ steps.kept.outputs.artifact-id != '' }}
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Toolchain (rust-toolchain.toml)
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-linux-android x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: android
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-targets: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - name: The shared core
+        run: scripts/build-android-core.sh release
+      - name: The signing key
+        if: github.event_name != 'pull_request'
+        env:
+          KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEY" ]; then
+            (umask 077; printf %s "$KEY" | base64 -d > "$RUNNER_TEMP/release.p12")
+            echo "ANDROID_KEYSTORE=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret: this app is signed with a key of this run only, so the next one can't update it."
+          fi
+      - name: Build and test the app
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: ./gradlew --console=plain --no-daemon assembleRelease testReleaseUnitTest
+      - name: Package
+        run: |
+          mkdir dist
+          cp android/app/build/outputs/apk/release/app-release.apk dist/Hoomate-android.apk
+          ls -l dist
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/apksigner" verify --print-certs dist/Hoomate-android.apk
+          "$tools/zipalign" -c -P 16 4 dist/Hoomate-android.apk
+      - uses: actions/upload-artifact@v7
+        id: kept
+        with:
+          name: android-app
+          path: dist
+          retention-days: 14
+          overwrite: true
+      - name: Lint
+        working-directory: android
+        run: |
+          ./gradlew --console=plain --no-daemon -q lintRelease || {
+            cat app/build/reports/lint-results-release.txt app/build/intermediates/lint_intermediate_text_report/release/lintReportRelease/*.txt 2>/dev/null | cut -c1-300
+            exit 1
+          }
+      - run: sccache --show-stats
+        if: always()
+
+  walk:
+    needs: app
+    if: ${{ !cancelled() && needs.app.outputs.built == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: android-walk
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --locked -p hoomate-cli
+      - uses: actions/download-artifact@v8
+        with:
+          name: android-app
+          path: dist
+      - name: Let the emulator use the processor
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Walk every screen on an emulator
+        run: android/walk/emulator.sh 36 android/walk/demo.sh dist/Hoomate-android.apk shots
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: android-screenshots
+          path: shots
+          retention-days: 14
+          if-no-files-found: ignore
+          overwrite: true
+
+  # The same app as its owner would use it on the first day, against the real hoocode with OpenCode
+  # Go. It spends model credit: only with the label e2e:live, or by hand.
+  live:
+    needs: app
+    if: >-
+      inputs.ref == '' && (github.event_name == 'workflow_dispatch'
+      || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'e2e:live')
+      && github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: android-walk
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --locked -p hoomate-cli
+      - uses: actions/download-artifact@v8
+        with:
+          name: android-app
+          path: dist
+      - name: Let the emulator use the processor
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm install -g "hoocode@$HOOCODE_VERSION"
+      - name: Use the app on an emulator with the real model
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: android/walk/emulator.sh 36 android/walk/live.sh dist/Hoomate-android.apk shots
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: android-live-screenshots
+          path: shots
+          retention-days: 14
+          if-no-files-found: ignore
+          overwrite: true
