@@ -1,112 +1,116 @@
-1s first
+0s first
 1s general
-24s answer
-39s list-started
-    t6 working | Weekend hills packing list |  |  | Making your printable one-page hill packing list — first planning it, then building and checking it fits a single page.
-    t6 needs_you | Weekend hills packing list |  | OK to create weekend-hills-packing-list.html? | Making your printable one-page hill packing list — first planning it, then building and checking it fits a single page.
-48s list-asks
-    t6 needs_you | Weekend hills packing list |  | OK to run a command on this machine? | Making your printable one-page hill packing list — first planning it, then building and checking it fits a single page.
-52s list-asks
-56s list-asks
-    t6 working | Weekend hills packing list | Using chromium |  | Making your printable one-page hill packing list — first planning it, then building and checking it fits a single page.
-    t6 working | Weekend hills packing list |  |  | Making your printable one-page hill packing list — first planning it, then building and checking it fits a single page.
-    t6 needs_you | Weekend hills packing list |  | OK to run a command on this machine? | Making your printable one-page hill packing list — first planning it, then building and checking it fits a single page.
-73s list-asks
-    t6 working | Weekend hills packing list |  |  | Making your printable one-page hill packing list — first planning it, then building and checking it fits a single page.
-    t6 working | Weekend hills packing list |  |  | Done: [weekend-hills-packing-list.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/weekend-hills-packing-list.html)
-    t6 done | Weekend hills packing list |  |  | Done: [weekend-hills-packing-list.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/weekend-hills-packing-list.html)
-80s list-done
-83s list-open
-    t29 working | Compare city, gravel and e-bikes | Working with 3 helpers |  | Comparing your three bikes — I'll research each type, then build the comparison page.
-    t6 done | Weekend hills packing list |  |  | Done: [weekend-hills-packing-list.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/weekend-hills-packing-list.html)
-93s helpers-feed
-95s helpers-page
-    t29 working | Compare city, gravel and e-bikes | Working with 3 helpers |  | Research is underway for all three bikes, including the nested city-bike chain.
-    t6 done | Weekend hills packing list |  |  | Done: [weekend-hills-packing-list.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/weekend-hills-packing-list.html)
-    t29 working | Compare city, gravel and e-bikes | Working with 3 helpers |  | All three bikes are researched — now I'll build your comparison page.
-    t6 done | Weekend hills packing list |  |  | Done: [weekend-hills-packing-list.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/weekend-hills-packing-list.html)
-    t29 needs_you | Compare city, gravel and e-bikes |  | OK to create compare-city-gravel-ebike.html? | All three bikes are researched — now I'll build your comparison page.
-    t6 done | Weekend hills packing list |  |  | Done: [weekend-hills-packing-list.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/weekend-hills-packing-list.html)
-132s helpers-asks
-    t29 needs_you | Compare city, gravel and e-bikes |  | OK to run a command on this machine? | All three bikes are researched — now I'll build your comparison page.
-    t6 done | Weekend hills packing list |  |  | Done: [weekend-hills-packing-list.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/weekend-hills-packing-list.html)
-136s helpers-asks
-    t29 done | Compare city, gravel and e-bikes |  |  | Page: [compare-city-gravel-ebike.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/compare-city-gravel-ebike.html) — comparison table plus “pick X if…”…
-    t6 done | Weekend hills packing list |  |  | Done: [weekend-hills-packing-list.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/weekend-hills-packing-list.html)
+23s answer
+38s list-started
+    t7 needs_you | Weekend hills packing list |  | OK to create packing-list.md? | Making your one-page hills packing list — starting with a quick plan, then the checklist itself.
+39s list-asks
+    t7 working | Weekend hills packing list |  |  | Making your one-page hills packing list — starting with a quick plan, then the checklist itself.
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+45s list-done
+48s list-open
+    t22 working | Compare city, gravel and e-bikes | Working with 3 helpers |  | Comparing your three bikes and building the one-page table — starting with parallel research on each type, including a nested city-bike deep dive.
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+61s helpers-feed
+63s helpers-page
+    t22 working | Compare city, gravel and e-bikes | Working with 3 helpers |  | Comparing your three bikes and building the one-page table — starting with parallel research on each type, including a nested city-bike deep dive.
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+    t22 working | Compare city, gravel and e-bikes | Working with 2 helpers |  | Comparing your three bikes and building the one-page table — starting with parallel research on each type, including a nested city-bike deep dive.
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+    t22 working | Compare city, gravel and e-bikes | Working with a helper |  | Comparing your three bikes and building the one-page table — starting with parallel research on each type, including a nested city-bike deep dive.
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+    t22 working | Compare city, gravel and e-bikes |  |  | Comparing your three bikes and building the one-page table — starting with parallel research on each type, including a nested city-bike deep dive.
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+    t22 working | Compare city, gravel and e-bikes |  |  | All three helpers reported — city via its nested chain, gravel and e-bike directly. Now synthesising them into the page.
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+    t22 needs_you | Compare city, gravel and e-bikes |  | OK to create bike-comparison.html? | All three helpers reported — city via its nested chain, gravel and e-bike directly. Now synthesising them into the page.
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+107s helpers-asks
+    t22 needs_you | Compare city, gravel and e-bikes |  | OK to run a command on this machine? | All three helpers reported — city via its nested chain, gravel and e-bike directly. Now synthesising them into the page.
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+111s helpers-asks
+115s helpers-asks
+119s helpers-asks
+    t22 working | Compare city, gravel and e-bikes | Using chromium |  | All three helpers reported — city via its nested chain, gravel and e-bike directly. Now synthesising them into the page.
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+    t22 working | Compare city, gravel and e-bikes |  |  | All three helpers reported — city via its nested chain, gravel and e-bike directly. Now synthesising them into the page.
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+    t22 done | Compare city, gravel and e-bikes |  |  | **Status: complete.** Page created: [bike-comparison.html](bike-comparison.html) — verified it parses cleanly and renders in Chromium at desktop and mobile…
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
 helpers went 3 levels deep
       5 "modelId":"muse-ember-1.1"
-141s helpers-done
-144s helpers-open
-    t50 needs_you | Draw owl on branch at night |  | OK to make an image? "a small owl perched on a tree branch at night, full moon and stars in a deep blue night sky, soft moonlight, gentle pain…" | Drawing your owl picture — I'll create it and check it before saving.
-    t29 done | Compare city, gravel and e-bikes |  |  | Page: [compare-city-gravel-ebike.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/compare-city-gravel-ebike.html) — comparison table plus “pick X if…”…
-    t6 done | Weekend hills packing list |  |  | Done: [weekend-hills-packing-list.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/weekend-hills-packing-list.html)
-163s owl-asks
-    t50 working | Draw owl on branch at night |  |  | Your owl picture is being created now.
-    t29 done | Compare city, gravel and e-bikes |  |  | Page: [compare-city-gravel-ebike.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/compare-city-gravel-ebike.html) — comparison table plus “pick X if…”…
-    t6 done | Weekend hills packing list |  |  | Done: [weekend-hills-packing-list.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/weekend-hills-packing-list.html)
-    t50 needs_you | Draw owl on branch at night |  | OK to copy files? | Your owl picture is being created now.
-    t29 done | Compare city, gravel and e-bikes |  |  | Page: [compare-city-gravel-ebike.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/compare-city-gravel-ebike.html) — comparison table plus “pick X if…”…
-    t6 done | Weekend hills packing list |  |  | Done: [weekend-hills-packing-list.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/weekend-hills-packing-list.html)
-204s owl-asks
-    t50 working | Draw owl on branch at night |  |  | Your owl picture is being created now.
-    t29 done | Compare city, gravel and e-bikes |  |  | Page: [compare-city-gravel-ebike.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/compare-city-gravel-ebike.html) — comparison table plus “pick X if…”…
-    t6 done | Weekend hills packing list |  |  | Done: [weekend-hills-packing-list.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/weekend-hills-packing-list.html)
-    t50 done | Draw owl on branch at night |  |  | Saved to `/tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/owl-on-branch-at-night.png`
-    t29 done | Compare city, gravel and e-bikes |  |  | Page: [compare-city-gravel-ebike.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/compare-city-gravel-ebike.html) — comparison table plus “pick X if…”…
-    t6 done | Weekend hills packing list |  |  | Done: [weekend-hills-packing-list.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/weekend-hills-packing-list.html)
-210s owl-done
-214s owl-open
-    t66 needs_you | Find newest stable Rust version |  | OK to read a page on lite.duckduckgo.com? | Finding the newest stable Rust release — I'll check official sources and confirm the version.
-    t50 done | Draw owl on branch at night |  |  | Saved to `/tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/owl-on-branch-at-night.png`
-    t29 done | Compare city, gravel and e-bikes |  |  | Page: [compare-city-gravel-ebike.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/compare-city-gravel-ebike.html) — comparison table plus “pick X if…”…
-    t6 done | Weekend hills packing list |  |  | Done: [weekend-hills-packing-list.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/weekend-hills-packing-list.html)
-231s web-asks
-    t66 needs_you | Find newest stable Rust version |  | OK to read a page on doc.rust-lang.org? | Finding the newest stable Rust release — I'll check official sources and confirm the version.
-    t50 done | Draw owl on branch at night |  |  | Saved to `/tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/owl-on-branch-at-night.png`
-    t29 done | Compare city, gravel and e-bikes |  |  | Page: [compare-city-gravel-ebike.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/compare-city-gravel-ebike.html) — comparison table plus “pick X if…”…
-    t6 done | Weekend hills packing list |  |  | Done: [weekend-hills-packing-list.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/weekend-hills-packing-list.html)
-235s web-asks
-    t66 needs_you | Find newest stable Rust version |  | OK to read a page on blog.rust-lang.org? | Finding the newest stable Rust release — I'll check official sources and confirm the version.
-    t50 done | Draw owl on branch at night |  |  | Saved to `/tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/owl-on-branch-at-night.png`
-    t29 done | Compare city, gravel and e-bikes |  |  | Page: [compare-city-gravel-ebike.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/compare-city-gravel-ebike.html) — comparison table plus “pick X if…”…
-    t6 done | Weekend hills packing list |  |  | Done: [weekend-hills-packing-list.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/weekend-hills-packing-list.html)
-239s web-asks
-243s web-asks
-    t66 done | Find newest stable Rust version |  |  | **Newest stable Rust: 1.101.0**, released Dec. 24, 2026.
-    t50 done | Draw owl on branch at night |  |  | Saved to `/tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/owl-on-branch-at-night.png`
-    t29 done | Compare city, gravel and e-bikes |  |  | Page: [compare-city-gravel-ebike.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/compare-city-gravel-ebike.html) — comparison table plus “pick X if…”…
-    t6 done | Weekend hills packing list |  |  | Done: [weekend-hills-packing-list.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/weekend-hills-packing-list.html)
-248s web-done
-    t85 working | Helper writes heron line |  |  | Handing the heron line to one helper
-    t66 done | Find newest stable Rust version |  |  | **Newest stable Rust: 1.101.0**, released Dec. 24, 2026.
-    t50 done | Draw owl on branch at night |  |  | Saved to `/tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/owl-on-branch-at-night.png`
-    t29 done | Compare city, gravel and e-bikes |  |  | Page: [compare-city-gravel-ebike.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/compare-city-gravel-ebike.html) — comparison table plus “pick X if…”…
-    t6 done | Weekend hills packing list |  |  | Done: [weekend-hills-packing-list.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/weekend-hills-packing-list.html)
-    t85 done | Helper writes heron line |  |  | **Verbatim helper report:**
-    t66 done | Find newest stable Rust version |  |  | **Newest stable Rust: 1.101.0**, released Dec. 24, 2026.
-    t50 done | Draw owl on branch at night |  |  | Saved to `/tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/owl-on-branch-at-night.png`
-    t29 done | Compare city, gravel and e-bikes |  |  | Page: [compare-city-gravel-ebike.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/compare-city-gravel-ebike.html) — comparison table plus “pick X if…”…
-    t6 done | Weekend hills packing list |  |  | Done: [weekend-hills-packing-list.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/weekend-hills-packing-list.html)
-265s helperfile-done
-279s stop-before
+140s helpers-done
+143s helpers-open
+    t54 needs_you | Draw owl on branch at night |  | OK to make an image? "A small cute owl perched on a tree branch at night, storybook illustration style, soft painted textures, deep navy night…" | Drawing your owl picture now.
+    t22 done | Compare city, gravel and e-bikes |  |  | **Status: complete.** Page created: [bike-comparison.html](bike-comparison.html) — verified it parses cleanly and renders in Chromium at desktop and mobile…
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+162s owl-asks
+    t54 working | Draw owl on branch at night |  |  | Drawing your owl now — I'll check it and share it when it's ready.
+    t22 done | Compare city, gravel and e-bikes |  |  | **Status: complete.** Page created: [bike-comparison.html](bike-comparison.html) — verified it parses cleanly and renders in Chromium at desktop and mobile…
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+    t54 needs_you | Draw owl on branch at night |  | OK to copy files? | Drawing your owl now — I'll check it and share it when it's ready.
+    t22 done | Compare city, gravel and e-bikes |  |  | **Status: complete.** Page created: [bike-comparison.html](bike-comparison.html) — verified it parses cleanly and renders in Chromium at desktop and mobile…
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+207s owl-asks
+    t54 working | Draw owl on branch at night |  |  | Drawing your owl now — I'll check it and share it when it's ready.
+    t22 done | Compare city, gravel and e-bikes |  |  | **Status: complete.** Page created: [bike-comparison.html](bike-comparison.html) — verified it parses cleanly and renders in Chromium at desktop and mobile…
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+    t54 done | Draw owl on branch at night |  |  | Done — your small owl on a branch at night is saved as owl-on-branch.png. I checked it, and it shows the owl with large amber eyes under a crescent moon and…
+    t22 done | Compare city, gravel and e-bikes |  |  | **Status: complete.** Page created: [bike-comparison.html](bike-comparison.html) — verified it parses cleanly and renders in Chromium at desktop and mobile…
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+213s owl-done
+216s owl-open
+    t72 needs_you | Find newest stable Rust version |  | OK to read a page on lite.duckduckgo.com? | Finding the newest stable Rust release — I'll check official sources and verify it on the page itself.
+    t54 done | Draw owl on branch at night |  |  | Done — your small owl on a branch at night is saved as owl-on-branch.png. I checked it, and it shows the owl with large amber eyes under a crescent moon and…
+    t22 done | Compare city, gravel and e-bikes |  |  | **Status: complete.** Page created: [bike-comparison.html](bike-comparison.html) — verified it parses cleanly and renders in Chromium at desktop and mobile…
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+233s web-asks
+    t72 needs_you | Find newest stable Rust version |  | OK to read a page on blog.rust-lang.org? | Finding the newest stable Rust release — I'll check official sources and verify it on the page itself.
+    t54 done | Draw owl on branch at night |  |  | Done — your small owl on a branch at night is saved as owl-on-branch.png. I checked it, and it shows the owl with large amber eyes under a crescent moon and…
+    t22 done | Compare city, gravel and e-bikes |  |  | **Status: complete.** Page created: [bike-comparison.html](bike-comparison.html) — verified it parses cleanly and renders in Chromium at desktop and mobile…
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+237s web-asks
+241s web-asks
+245s web-asks
+    t72 done | Find newest stable Rust version |  |  | **Newest stable Rust: 1.101.0**, released Dec. 24, 2026.
+    t54 done | Draw owl on branch at night |  |  | Done — your small owl on a branch at night is saved as owl-on-branch.png. I checked it, and it shows the owl with large amber eyes under a crescent moon and…
+    t22 done | Compare city, gravel and e-bikes |  |  | **Status: complete.** Page created: [bike-comparison.html](bike-comparison.html) — verified it parses cleanly and renders in Chromium at desktop and mobile…
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+250s web-done
+    t91 working | Helper writes heron line | Working with a helper |  | Helper writing your heron line — I'll delegate it and pass back exactly what it reports.
+    t72 done | Find newest stable Rust version |  |  | **Newest stable Rust: 1.101.0**, released Dec. 24, 2026.
+    t54 done | Draw owl on branch at night |  |  | Done — your small owl on a branch at night is saved as owl-on-branch.png. I checked it, and it shows the owl with large amber eyes under a crescent moon and…
+    t22 done | Compare city, gravel and e-bikes |  |  | **Status: complete.** Page created: [bike-comparison.html](bike-comparison.html) — verified it parses cleanly and renders in Chromium at desktop and mobile…
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+    t91 working | Helper writes heron line |  |  | Helper writing your heron line — I'll delegate it and pass back exactly what it reports.
+    t72 done | Find newest stable Rust version |  |  | **Newest stable Rust: 1.101.0**, released Dec. 24, 2026.
+    t54 done | Draw owl on branch at night |  |  | Done — your small owl on a branch at night is saved as owl-on-branch.png. I checked it, and it shows the owl with large amber eyes under a crescent moon and…
+    t22 done | Compare city, gravel and e-bikes |  |  | **Status: complete.** Page created: [bike-comparison.html](bike-comparison.html) — verified it parses cleanly and renders in Chromium at desktop and mobile…
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+    t91 done | Helper writes heron line |  |  | Status: **failed** — the helper did not create the file.
+    t72 done | Find newest stable Rust version |  |  | **Newest stable Rust: 1.101.0**, released Dec. 24, 2026.
+    t54 done | Draw owl on branch at night |  |  | Done — your small owl on a branch at night is saved as owl-on-branch.png. I checked it, and it shows the owl with large amber eyes under a crescent moon and…
+    t22 done | Compare city, gravel and e-bikes |  |  | **Status: complete.** Page created: [bike-comparison.html](bike-comparison.html) — verified it parses cleanly and renders in Chromium at desktop and mobile…
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+273s helperfile-done
+286s stop-before
 helpers running: 4
-283s stop-after
-helpers running after Stop: 4
-    t93 working | Two bird essays via nested helpers | Working with 2 helpers |  | Helper 1 assigned: heron; Helper 2 assigned: puffin — both dispatched in parallel, each told to dispatch its own nested helper and create no files.
-    t85 done | Helper writes heron line |  |  | **Verbatim helper report:**
-    t66 done | Find newest stable Rust version |  |  | **Newest stable Rust: 1.101.0**, released Dec. 24, 2026.
-    t50 done | Draw owl on branch at night |  |  | Saved to `/tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/owl-on-branch-at-night.png`
-    t29 done | Compare city, gravel and e-bikes |  |  | Page: [compare-city-gravel-ebike.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/compare-city-gravel-ebike.html) — comparison table plus “pick X if…”…
-    t6 done | Weekend hills packing list |  |  | Done: [weekend-hills-packing-list.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/weekend-hills-packing-list.html)
-285s home-end
-287s artefacts-end
-293s schedule
-    t93 working | Two bird essays via nested helpers | Working with 2 helpers |  | Helper 1 assigned: heron; Helper 2 assigned: puffin — both dispatched in parallel, each told to dispatch its own nested helper and create no files.
-    t85 done | Helper writes heron line |  |  | **Verbatim helper report:**
-    t66 done | Find newest stable Rust version |  |  | **Newest stable Rust: 1.101.0**, released Dec. 24, 2026.
-    t50 done | Draw owl on branch at night |  |  | Saved to `/tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/owl-on-branch-at-night.png`
-    t29 done | Compare city, gravel and e-bikes |  |  | Page: [compare-city-gravel-ebike.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/compare-city-gravel-ebike.html) — comparison table plus “pick X if…”…
-    t6 done | Weekend hills packing list |  |  | Done: [weekend-hills-packing-list.html](file:///tmp/tmp.GC4b5BX6Cb/hoomate/channels/general/weekend-hills-packing-list.html)
-hoomate host: listening on 127.0.0.1:7466; state in /tmp/tmp.GC4b5BX6Cb/hoomate
+290s stop-after
+helpers running after Stop: 0
+    t102 stopped | Two helpers write about birds |  |  | Grey Heron helper started — it will use its own nested writer
+    t91 done | Helper writes heron line |  |  | Status: **failed** — the helper did not create the file.
+    t72 done | Find newest stable Rust version |  |  | **Newest stable Rust: 1.101.0**, released Dec. 24, 2026.
+    t54 done | Draw owl on branch at night |  |  | Done — your small owl on a branch at night is saved as owl-on-branch.png. I checked it, and it shows the owl with large amber eyes under a crescent moon and…
+    t22 done | Compare city, gravel and e-bikes |  |  | **Status: complete.** Page created: [bike-comparison.html](bike-comparison.html) — verified it parses cleanly and renders in Chromium at desktop and mobile…
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+293s home-end
+294s artefacts-end
+300s schedule
+    t102 stopped | Two helpers write about birds |  |  | Grey Heron helper started — it will use its own nested writer
+    t91 done | Helper writes heron line |  |  | Status: **failed** — the helper did not create the file.
+    t72 done | Find newest stable Rust version |  |  | **Newest stable Rust: 1.101.0**, released Dec. 24, 2026.
+    t54 done | Draw owl on branch at night |  |  | Done — your small owl on a branch at night is saved as owl-on-branch.png. I checked it, and it shows the owl with large amber eyes under a crescent moon and…
+    t22 done | Compare city, gravel and e-bikes |  |  | **Status: complete.** Page created: [bike-comparison.html](bike-comparison.html) — verified it parses cleanly and renders in Chromium at desktop and mobile…
+    t7 done | Weekend hills packing list |  |  | Done — your one-page hills packing list is ready: `packing-list.md`
+hoomate host: listening on 127.0.0.1:7466; state in /tmp/tmp.xE0gZ49zUj/hoomate
 hoomate host: run `hoomate pair` to pair a device
 hoomate host: hoomate-desktop 0.1.24 (Linux) joined
