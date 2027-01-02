@@ -163,18 +163,43 @@ fn only_starts(text: &str) -> bool {
         "opened",
         "handed",
     ];
-    const UNDER_WAY: [&str; 6] = [
-        " is being ",
-        " are being ",
-        "on its way",
-        "on the way",
-        "coming up",
-        "under way",
+    const MADE: [&str; 6] = [
+        "being prepared",
+        "being made",
+        "being written",
+        "being built",
+        "being drawn",
+        "being created",
     ];
-    const NO_VERB: [&str; 5] = ["nothing", "everything", "something", "anything", "morning"];
+    const DOING: [&str; 22] = [
+        "making",
+        "creating",
+        "building",
+        "writing",
+        "drafting",
+        "preparing",
+        "putting",
+        "comparing",
+        "looking",
+        "finding",
+        "searching",
+        "working",
+        "starting",
+        "setting",
+        "drawing",
+        "generating",
+        "planning",
+        "researching",
+        "checking",
+        "gathering",
+        "collecting",
+        "painting",
+    ];
     const YES: [&str; 6] = ["on it", "sure", "ok", "okay", "got it", "will do"];
     let text = text.trim().to_lowercase().replace('*', "");
-    if text.contains(['?', '\n']) || text.chars().count() > 260 {
+    // A figure is something to read.
+    let figure = text.contains(|c: char| c.is_ascii_digit());
+    if figure || text.contains(['?', '\n']) || text.chars().count() > 260 {
         return false;
     }
     let has = |s: &str, words: &[&str]| words.iter().any(|w| s.contains(w));
@@ -185,9 +210,14 @@ fn only_starts(text: &str) -> bool {
         if has(s, &MORE) {
             return false;
         }
-        let first = s.split(' ').next().unwrap_or("");
-        let doing = first.len() > 5 && first.ends_with("ing") && !NO_VERB.contains(&first);
-        if doing || has(s, &UNDER_WAY) || s.contains("task") && has(s, &BEGINS) {
+        // "Planning a trip is cheaper in May" tells something: it has a verb of its own.
+        let doing = DOING.contains(&s.split(' ').next().unwrap_or(""))
+            && !has(
+                s,
+                &[" is ", " are ", " was ", " were ", " costs ", " takes "],
+            );
+        let coming = s.ends_with("coming up") || s.contains("your ") && s.contains("on its way");
+        if doing || coming || has(s, &MADE) || s.contains("task") && has(s, &BEGINS) {
             starts = true;
         } else if !(YES.contains(&s) || s.contains("result") && has(s, &["will", "when"])) {
             return false;
@@ -1103,6 +1133,11 @@ mod tests {
             "I've started a task for the list. Rain is likely, so pack a coat.",
             "It rains on Monday.",
             "Nothing is planned for Monday.",
+            "Spring planting starts in March.",
+            "A storm is on its way.",
+            "Your bus is being replaced by a train.",
+            "Planning a trip is cheaper in May.",
+            "Comparing them, the blue one costs $40.",
             "Making it now. It rains on Monday, so pack a coat.",
             "Starting on it, but the folder is empty.",
         ] {
