@@ -234,7 +234,10 @@ struct NowSheet: View {
                 if let now = store.now {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Text("Now").font(.title2.weight(.bold)).accessibilityAddTraits(.isHeader)
-                        Text(now.line).font(.subheadline).foregroundStyle(Palette.muted)
+                        // With nothing at work, the card below says what waits.
+                        if now.waits == 0 || !now.working.isEmpty {
+                            Text(now.line).font(.subheadline).foregroundStyle(Palette.muted)
+                        }
                     }
                     .padding(.top, 22)
                     if !now.working.isEmpty {
