@@ -208,7 +208,7 @@ mod tests {
         assert!(!tasks(&ws, "garden", 0).iter().any(|l| l.contains("[x]")));
         assert!(
             tasks(&ws, "hoomate", 0)
-                .contains(&"- [t] Task t (Stopped): Failed: no such file.".to_string())
+                .contains(&"- [t] Task t (Stopped): Failed: No such file.".to_string())
         );
     }
 }
