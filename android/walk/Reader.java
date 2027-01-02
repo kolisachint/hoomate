@@ -39,7 +39,7 @@ public final class Reader {
             try {
                 forget(phone);
                 AccessibilityNodeInfo top = phone.getRootInActiveWindow();
-                if (top != null) add(said, top);
+                if (top != null) add(said, top, false);
             } catch (RuntimeException e) {
                 // The window went away meanwhile: the walk asks again.
                 said.setLength("<screen>".length());
@@ -66,7 +66,8 @@ public final class Reader {
         }
     }
 
-    private static void add(StringBuilder to, AccessibilityNodeInfo node) {
+    private static void add(StringBuilder to, AccessibilityNodeInfo node, boolean web) {
+        web = web || "android.webkit.WebView".contentEquals(String.valueOf(node.getClassName()));
         Rect box = new Rect();
         node.getBoundsInScreen(box);
         if (!box.intersect(0, 0, w, h)) box.setEmpty();
@@ -79,7 +80,9 @@ public final class Reader {
             .append("\" bounds=\"").append(box.left + "," + box.top + "," + box.right + "," + box.bottom).append("\">");
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo child = node.getChild(i);
-            if (child != null && child.isVisibleToUser()) add(to, child);
+            if (child == null && web) to.append("<node text=\"NULL CHILD\" bounds=\"1,1,2,2\"/>");
+            if (child != null && web && !child.isVisibleToUser()) to.append("<node text=\"NOT SEEN\" bounds=\"1,1,2,2\"/>");
+            if (child != null && (web || child.isVisibleToUser())) add(to, child, web);
         }
         to.append("</node>");
     }
