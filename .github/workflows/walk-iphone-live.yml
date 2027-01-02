@@ -13,13 +13,13 @@ jobs:
       - uses: actions/checkout@v7
         with: {path: tools}
       - uses: actions/checkout@v7
-        with: {ref: fix/clear-words, path: app}
+        with: {ref: fix/hoocode-1.0.33, path: app}
       - run: |
           rustup toolchain install
           rustup target add aarch64-apple-ios-sim
           cat ../tools/live.swift >> ios/HoomateUITests/HoomateWalkTests.swift
           cargo build --locked -p hoomate-cli
-          npm install -g hoocode@1.0.32
+          npm install -g hoocode@1.0.33
           hoocode --version
         working-directory: app
       - name: iOS | install xcodegen
