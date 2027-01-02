@@ -125,6 +125,12 @@ pub fn stop_reason(t: &Task) -> String {
             if s.is_empty() {
                 s = "It failed".into();
             }
+            // "you declined the change" begins a line here. The names stay as they are.
+            if !["hoomate", "hoocode"].iter().any(|n| s.starts_with(n))
+                && let Some(c) = s.chars().next()
+            {
+                s.replace_range(..c.len_utf8(), &c.to_uppercase().to_string());
+            }
             format!("{s}.")
         }
         None => "You stopped it.".into(),
@@ -1064,6 +1070,14 @@ mod tests {
 
     #[test]
     fn a_failure_leaves_out_the_number() {
+        let mut t = task("t", "garden", TaskState::Stopped, 1);
+        for (why, said) in [
+            ("you declined the change", "You declined the change."),
+            ("hoomate restarted", "hoomate restarted."),
+        ] {
+            t.failure = Some(why.into());
+            assert_eq!(stop_reason(&t), said);
+        }
         assert_eq!(without_status("400 No such model"), "No such model");
         assert_eq!(without_status("3 of 5 tests fail"), "3 of 5 tests fail");
     }
